@@ -468,7 +468,7 @@ class ManagedParseServerConfig(BaseModel):
 class FlashConfig(BaseModel):
     """配置 Flash TXT 根据原生版面伪置信度进行整页回落的门槛。"""
 
-    layout_confidence_threshold: float = Field(default=0.80, ge=0.0, le=1.0, allow_inf_nan=False)
+    layout_confidence_threshold: float = Field(default=0.90, ge=0.0, le=1.0, allow_inf_nan=False)
 
 
 class RenderConfig(BaseModel):

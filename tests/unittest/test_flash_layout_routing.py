@@ -27,11 +27,12 @@ def test_layout_initialization_failure_keeps_native_and_skips_render(monkeypatch
 @pytest.mark.parametrize(
     ("threshold", "selected", "failure"),
     [
-        (0.80, [0, 1, 3], False),
-        (0.70, [1, 3], False),
-        (0.70, [1, 3], True),
-        (0.43, [3], False),
-        (0.4299, [], False),
+        (0.90, [1, 3], False),
+        (0.81, [1, 3], False),
+        (0.81, [1, 3], True),
+        (0.80, [3], False),
+        (0.4301, [3], False),
+        (0.43, [], False),
         (0.0, [], False),
         (1.0, [0, 1, 3], False),
     ],
@@ -39,7 +40,7 @@ def test_layout_initialization_failure_keeps_native_and_skips_render(monkeypatch
 def test_sparse_layout_uses_real_page_and_crops_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, threshold: float, selected: list[int], failure: bool
 ) -> None:
-    """用同一组逐页分数验证阈值边界、满分页保护，以及推理失败页的原生回退。"""
+    """用同一组逐页分数验证严格小于阈值边界、满分页保护，以及推理失败页的原生回退。"""
     path = tmp_path / "input.pdf"
     canvas = Canvas(str(path), pagesize=(200, 200))
     for i in range(4):
@@ -51,7 +52,7 @@ def test_sparse_layout_uses_real_page_and_crops_once(
     def predict(model: PdfModel, document: PDFDocument, *, collect_layout_diagnostics: bool) -> list[list[dict]]:
         """模拟原生模型按页序输出置信度和容易识别的文本。"""
         assert collect_layout_diagnostics and len(document) == 4
-        model.layout_page_confidences = (0.80, 0.70, 1.0, 0.43)
+        model.layout_page_confidences = (0.90, 0.80, 1.0, 0.43)
         return [[{"type": "text", "content": f"baseline-{i}"}] for i in range(4)]
 
     def render(data: bytes, *, document: PDFDocument, start_page_id: int, end_page_id: int) -> list[dict]:
@@ -119,7 +120,7 @@ def test_routing_logs_structured_domain_summary_and_handles_legacy_model(
         canvas.drawString(10, 160, f"Log page {i}")
         canvas.showPage()
     canvas.save()
-    monkeypatch.setattr(get_config().flash, "layout_confidence_threshold", 0.80)
+    monkeypatch.setattr(get_config().flash, "layout_confidence_threshold", 0.90)
 
     def run_once(*, with_assessments: bool, with_order_repairs: bool = False) -> tuple[list[str], list[str]]:
         info_logs: list[str] = []

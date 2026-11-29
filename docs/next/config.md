@@ -59,10 +59,10 @@ token 以 `SecretStr` 保存，repr/JSON 完全脱敏；不得放入运行时 `/
 
 ```yaml
 flash:
-  layout_confidence_threshold: 0.80
+  layout_confidence_threshold: 0.90
 ```
 
-环境变量 `MINERU_FLASH_LAYOUT_CONFIDENCE_THRESHOLD` 优先于 YAML，取值为 0 到 1。DocVortex 按页提供版面伪置信度，MinerU 在分数小于 1 且小于或等于阈值时运行 PP-DocLayoutV2。调高阈值会纳入更多有结构冲突的页；满分 1 始终保留原生版面。
+环境变量 `MINERU_FLASH_LAYOUT_CONFIDENCE_THRESHOLD` 优先于 YAML，取值为 0 到 1。DocVortex 按页提供版面伪置信度，MinerU 在分数小于 1 且严格小于阈值时运行 PP-DocLayoutV2。调高阈值会纳入更多有结构冲突的页；满分 1 始终保留原生版面。
 
 ### 远程 VLM {#remote-vlm}
 
@@ -183,7 +183,7 @@ MinerU VLM 的跨页单元格检测保持关闭。任一功能启用时，`api_k
 | 全局日志 | `log.level` | `info` | Loguru 默认 stderr sink 级别；可用 `MINERU_LOG_LEVEL` 覆盖 |
 | CLI 更新检查 | `update_check.enabled` | `auto` | `auto` / `true` / `false`；自动模式仅交互式、非 CI 命令启用；环境变量 `MINERU_UPDATE_CHECK_ENABLED` |
 | CLI 更新来源 | `update_check.source` | `auto` | `auto` 并发查询 PyPI 和清华镜像，也可限定 `pypi` / `tuna`；环境变量 `MINERU_UPDATE_CHECK_SOURCE` |
-| Flash PDF | `flash.layout_confidence_threshold` | `0.80` | 原生版面回落阈值，范围 0–1；环境变量 `MINERU_FLASH_LAYOUT_CONFIDENCE_THRESHOLD` |
+| Flash PDF | `flash.layout_confidence_threshold` | `0.90` | 原生版面回落阈值（严格小于触发），范围 0–1；环境变量 `MINERU_FLASH_LAYOUT_CONFIDENCE_THRESHOLD` |
 | UDS | `doclib.uds.enabled` | `auto` | `auto` / `true` / `false`；`auto` 时当前 Python runtime 支持 UDS 则启用，否则关闭 |
 | UDS | `doclib.uds.path` | `~/.mineru/doclib.sock` | CLI / doclib 通信 socket，默认取 `$MINERU_HOME/doclib.sock` |
 | UDS | `doclib.uds.permission` | `0o600` | socket 权限 |

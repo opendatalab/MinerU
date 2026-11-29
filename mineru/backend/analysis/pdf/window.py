@@ -817,7 +817,7 @@ def process_pdf_windows(
             assessments = getattr(model, "layout_page_assessments", ())
             has_assessments = len(assessments) == len(model.layout_page_confidences)
             for index, confidence in enumerate(model.layout_page_confidences):
-                if confidence < 1.0 and confidence <= threshold:
+                if confidence < 1.0 and confidence < threshold:
                     indices.append(index)
                     if has_assessments:
                         assessment = assessments[index]
@@ -825,7 +825,7 @@ def process_pdf_windows(
                         flagged_domains[domain] = flagged_domains.get(domain, 0) + 1
                         reasons = "; ".join(getattr(assessment, "reasons", ()))
                         logger.debug(
-                            "Flash layout page {}: confidence {} <= {} (domain={}, reasons={})",
+                            "Flash layout page {}: confidence {} < {} (domain={}, reasons={})",
                             index + 1,
                             confidence,
                             threshold,
@@ -833,7 +833,7 @@ def process_pdf_windows(
                             reasons,
                         )
                     else:
-                        logger.debug("Flash layout page {}: confidence {} <= {}", index + 1, confidence, threshold)
+                        logger.debug("Flash layout page {}: confidence {} < {}", index + 1, confidence, threshold)
         else:
             # 已发布的 DocVortex 0.6.26 仅提供原生版面。
             model_list = model.predict(document)

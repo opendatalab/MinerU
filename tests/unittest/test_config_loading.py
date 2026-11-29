@@ -59,7 +59,7 @@ assert not hasattr(module, "config")
 
 def test_flash_layout_threshold_uses_mineru_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """验证逐页回落的默认值、YAML 配置和环境变量的覆盖顺序。"""
-    assert config_module.load_config().config.flash.layout_confidence_threshold == 0.80
+    assert config_module.load_config().config.flash.layout_confidence_threshold == 0.90
     (tmp_path / "config.yaml").write_text("flash:\n  layout_confidence_threshold: 0.43\n", encoding="utf-8")
     assert config_module.load_config().config.flash.layout_confidence_threshold == 0.43
     monkeypatch.setenv("MINERU_FLASH_LAYOUT_CONFIDENCE_THRESHOLD", "0.6999")
