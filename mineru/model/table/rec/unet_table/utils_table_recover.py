@@ -694,12 +694,16 @@ def _build_table_grid(logic_points: np.ndarray):
 def join_cell_lines(lines: Iterable[str]) -> str:
     """拼接同一单元格内的 OCR 行，仅在相邻行以 ASCII 数字相接时补一个空格。"""
     parts: list[str] = []
+    previous_tail = ""
     for line in lines:
         if not line:
             continue
-        if parts and "0" <= parts[-1][-1] <= "9" and "0" <= line[0] <= "9":
+        # 加粗标签是显示样式；图片、公式等独立 token 保留各自的边界。
+        first = line.removeprefix("<b>")[:1]
+        if "0" <= previous_tail <= "9" and "0" <= first <= "9":
             parts.append(" ")
         parts.append(line)
+        previous_tail = line.removesuffix("</b>")[-1:]
     return "".join(parts)
 
 

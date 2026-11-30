@@ -165,17 +165,19 @@ class TableMatch:
         if len(indices) == 1:
             return ocr_contents[indices[0]][0]
 
+        _, order = sorted_ocr_boxes([dt_boxes[index] for index in indices], threhold=0.3)
         fragments = []
-        for index in indices:
-            content = ocr_contents[index][0].removeprefix("<b>").removesuffix("</b>")
-            if content:
-                fragments.append([list(dt_boxes[index]), content])
-        _, order = sorted_ocr_boxes([box for box, _ in fragments], threhold=0.3)
-        rows = gather_ocr_list_by_row([fragments[index] for index in order], threhold=0.3, space_between_fragments=True)
+        for offset in order:
+            index = indices[offset]
+            text = ocr_contents[index][0]
+            if text:
+                fragments.append([list(dt_boxes[index]), text])
+        # 旧格式可用单独的起始标记声明整格加粗；片段自带的标签保持其原有范围。
+        bold_cell = bool(fragments) and fragments[0][1] == "<b>"
+        fragments = [fragment for fragment in fragments if fragment[1] not in ("<b>", "</b>")]
+        rows = gather_ocr_list_by_row(fragments, threhold=0.3, space_between_fragments=True)
         content = join_cell_lines(text for _, text in rows)
-        if "<b>" in ocr_contents[indices[0]]:
-            return f"<b>{content}</b>"
-        return content
+        return f"<b>{content}</b>" if bold_cell else content
 
     def get_pred_html(
         self,
