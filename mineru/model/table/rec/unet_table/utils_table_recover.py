@@ -1,5 +1,6 @@
 # Copyright (c) Opendatalab. All rights reserved.
 import re
+from collections.abc import Iterable
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 import numpy as np
@@ -593,11 +594,8 @@ def match_ocr_cell(
     return matched, not_match_orc_boxes
 
 
-def gather_ocr_list_by_row(ocr_list: List[Any], threhold: float = 0.2) -> List[Any]:
-    """
-    :param ocr_list: [[[xmin,ymin,xmax,ymax], text]]
-    :return:
-    """
+def gather_ocr_list_by_row(ocr_list: List[Any], threhold: float = 0.2, *, space_between_fragments: bool = False) -> List[Any]:
+    """按纵向重叠合并同行片段，有线表依据横向间距，无线表沿用单个词间空格。"""
     threshold = 10
     for i in range(len(ocr_list)):
         if not ocr_list[i]:
@@ -612,8 +610,11 @@ def gather_ocr_list_by_row(ocr_list: List[Any], threhold: float = 0.2) -> List[A
             next_box = next[0]
             c_idx = is_single_axis_contained(cur[0], next[0], axis="y", threhold=threhold)
             if c_idx:
-                dis = max(next_box[0] - cur_box[2], 0)
-                blank_str = int(dis / threshold) * " "
+                if space_between_fragments:
+                    blank_str = "" if cur[1][-1:].isspace() or next[1][:1].isspace() else " "
+                else:
+                    dis = max(next_box[0] - cur_box[2], 0)
+                    blank_str = int(dis / threshold) * " "
                 cur[1] = cur[1] + blank_str + next[1]
                 xmin = min(cur_box[0], next_box[0])
                 xmax = max(cur_box[2], next_box[2])
@@ -690,9 +691,25 @@ def _build_table_grid(logic_points: np.ndarray):
     return grid, max_row, max_col
 
 
+def join_cell_lines(lines: Iterable[str]) -> str:
+    """拼接同一单元格内的 OCR 行，仅在相邻行以 ASCII 数字相接时补一个空格。"""
+    parts: list[str] = []
+    previous_tail = ""
+    for line in lines:
+        if not line:
+            continue
+        # 加粗标签是显示样式；图片、公式等独立 token 保留各自的边界。
+        first = line.removeprefix("<b>")[:1]
+        if "0" <= previous_tail <= "9" and "0" <= first <= "9":
+            parts.append(" ")
+        parts.append(line)
+        previous_tail = line.removesuffix("</b>")[-1:]
+    return "".join(parts)
+
+
 def _cell_text(cell_text_map: Dict[int, List[str]], cell_idx: int) -> str:
-    """获取 cell 文本；没有 OCR 命中的结构 cell 返回空字符串。"""
-    return "".join(cell_text_map.get(cell_idx, []))
+    """读取已匹配的单元格文本，结构单元格没有 OCR 命中时返回空字符串。"""
+    return join_cell_lines(cell_text_map.get(cell_idx, ()))
 
 
 def _cell_has_visible_text(cell_text_map: Dict[int, List[str]], cell_idx: int) -> bool:
