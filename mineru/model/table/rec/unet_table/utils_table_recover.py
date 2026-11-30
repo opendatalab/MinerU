@@ -1,9 +1,10 @@
 # Copyright (c) Opendatalab. All rights reserved.
 import re
-from collections.abc import Iterable
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 import numpy as np
+
+from .....integrations.table_text import join_cell_lines
 
 
 def calculate_iou(box1: Union[np.ndarray, List], box2: Union[np.ndarray, List]) -> float:
@@ -689,22 +690,6 @@ def _build_table_grid(logic_points: np.ndarray):
             for col in range(col_start, col_end + 1):
                 grid[row][col] = (i, row_start, row_end, col_start, col_end)
     return grid, max_row, max_col
-
-
-def join_cell_lines(lines: Iterable[str]) -> str:
-    """拼接同一单元格内的 OCR 行，仅在相邻行以 ASCII 数字相接时补一个空格。"""
-    parts: list[str] = []
-    previous_tail = ""
-    for line in lines:
-        if not line:
-            continue
-        # 加粗标签是显示样式；图片、公式等独立 token 保留各自的边界。
-        first = line.removeprefix("<b>")[:1]
-        if "0" <= previous_tail <= "9" and "0" <= first <= "9":
-            parts.append(" ")
-        parts.append(line)
-        previous_tail = line.removesuffix("</b>")[-1:]
-    return "".join(parts)
 
 
 def _cell_text(cell_text_map: Dict[int, List[str]], cell_idx: int) -> str:
