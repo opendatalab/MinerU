@@ -728,10 +728,10 @@ def _cell_line_boundary(context: str, previous: str, following: str) -> tuple[st
         return context, ""
     continuation = following.strip()
     if continuation.isascii() and continuation.isdecimal():
-        # 只认独立的数值或型号词元，避免把两个完整小数或汉字后的数字误当窄格续行。
+        # 独立的小数接纯数字尾段；两个完整小数仍各占一个词。末位数字可来自任意语言的编号。
         if re.search(r"(?<!\w)[+−-]?(?:[0-9][0-9,]*\.[0-9]*|\.[0-9]+)$", previous):
             return context, ""
-        if len(continuation) == 1 and re.search(r"(?<!\w)[A-Za-z0-9_-]*[0-9]$", previous):
+        if len(continuation) == 1 and tail.isascii() and tail.isdigit():
             return context, ""
     if previous.strip() in ("+", "-", "−") or (tail in ",;" and not re.search(r"[A-Za-z]{3,}", previous)):
         return context, ""
