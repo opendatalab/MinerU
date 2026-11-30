@@ -728,8 +728,8 @@ def _cell_line_boundary(context: str, previous: str, following: str) -> tuple[st
         return context, ""
     continuation = following.strip()
     if continuation.isascii() and continuation.isdecimal():
-        # 独立的小数接纯数字尾段；两个完整小数仍各占一个词。末位数字可来自任意语言的编号。
-        if re.search(r"(?<!\w)[+−-]?(?:[0-9][0-9,]*\.[0-9]*|\.[0-9]+)$", previous):
+        # 小数后缀接纯数字尾段；两个完整小数仍各占一个词。末位数字可来自任意语言的编号。
+        if re.search(r"(?:[0-9][0-9,]*\.[0-9]*|\.[0-9]+)$", previous):
             return context, ""
         if len(continuation) == 1 and tail.isascii() and tail.isdigit():
             return context, ""
@@ -739,7 +739,7 @@ def _cell_line_boundary(context: str, previous: str, following: str) -> tuple[st
 
 
 def join_cell_lines(lines: Iterable[str]) -> str:
-    """按正文词界拼接单元格物理行，只在原 HTML 的文字节点上删除共享规则判定的断词符。"""
+    """按正文词界拼接单元格物理行，只在原 HTML 文字节点上删除明确的行末软连字符 U+00AD。"""
     rows = [line for line in lines if line]
     if len(rows) < 2:
         return "".join(rows)
