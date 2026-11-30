@@ -5,7 +5,7 @@ from collections.abc import Iterable
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 import numpy as np
-from docvortex.content.text import is_hyphen_at_line_end, resolve_text_line_boundary
+from docvortex.content.text import resolve_text_line_boundary
 
 
 def calculate_iou(box1: Union[np.ndarray, List], box2: Union[np.ndarray, List]) -> float:
@@ -717,22 +717,25 @@ def _cell_line_boundary(context: str, previous: str, following: str) -> tuple[st
     """采用正文词界；窄格中的小数、分组数字及拆到下一行的单个数字仍紧连。"""
     if context[-1].isspace() or following[0].isspace():
         return context, ""
-    processed, separator = resolve_text_line_boundary(context, next_content=following)
+    # 表格中的可见连字符可能是型号或复合词的一部分。只有显式软连字符才可删除。
+    if context.endswith("\u00ad"):
+        return context[:-1], ""
+    _, separator = resolve_text_line_boundary(context, next_content=following)
     if not separator or not following[0].isdigit():
-        return processed, separator
+        return context, separator
     tail = previous[-1]
     if tail.isdigit() and not (tail.isascii() and following[0].isascii()):
-        return processed, ""
+        return context, ""
     continuation = following.strip()
     if continuation.isascii() and continuation.isdecimal():
         # 只认独立的数值或型号词元，避免把两个完整小数或汉字后的数字误当窄格续行。
         if re.search(r"(?<!\w)[+−-]?(?:[0-9][0-9,]*\.[0-9]*|\.[0-9]+)$", previous):
-            return processed, ""
+            return context, ""
         if len(continuation) == 1 and re.search(r"(?<!\w)[A-Za-z0-9_-]*[0-9]$", previous):
-            return processed, ""
+            return context, ""
     if previous.strip() in ("+", "-", "−") or (tail in ",;" and not re.search(r"[A-Za-z]{3,}", previous)):
-        return processed, ""
-    return processed, separator
+        return context, ""
+    return context, separator
 
 
 def join_cell_lines(lines: Iterable[str]) -> str:
@@ -748,7 +751,7 @@ def join_cell_lines(lines: Iterable[str]) -> str:
         runs, last_index = _cell_line_text_runs(chunks)
         if context and runs[0]:
             processed, separator = _cell_line_boundary(context, previous, runs[0])
-            if processed == context[:-1] and last_text is not None and is_hyphen_at_line_end(context):
+            if processed != context and last_text is not None:
                 raw = output[last_text]
                 # 源字符可能写成 HTML 实体，截掉原来的断词符，保留周围的转义拼写。
                 entity = raw.rfind("&") if raw.endswith(";") else -1
