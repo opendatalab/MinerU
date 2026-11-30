@@ -73,7 +73,7 @@ def _strip_quotes(value: str) -> str:
 def _interpolation_replace(match: re.Match[str]) -> str:
     var_name, raw_default = match.group(1), match.group(2)
     value = os.environ.get(var_name)
-    if value is not None:
+    if value is not None and (value or raw_default is None):
         return value
     if raw_default is not None:
         return _strip_quotes(raw_default)
