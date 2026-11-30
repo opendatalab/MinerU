@@ -14,7 +14,8 @@
 # limitations under the License.
 import numpy as np
 
-from ..unet_table.utils_table_recover import gather_ocr_list_by_row, join_cell_lines, sorted_ocr_boxes
+from .....integrations.table_text import join_cell_lines
+from ..unet_table.utils_table_recover import gather_ocr_list_by_row, sorted_ocr_boxes
 from .matcher_utils import compute_iou, distance
 
 
