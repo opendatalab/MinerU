@@ -22,6 +22,7 @@ from scripts.check_transformers5_dependencies import check_backend_dependencies,
     ],
 )
 def test_webgpu_dependency_matches_linux_wheel_platforms(sys_platform: str, machine: str, expected: bool) -> None:
+    """基础包仅在有 WebGPU 插件 wheel 的 Linux 架构上声明该依赖。"""
     pyproject = Path(__file__).resolve().parents[2] / "pyproject.toml"
     dependencies = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]["dependencies"]
     requirements = map(Requirement, dependencies)

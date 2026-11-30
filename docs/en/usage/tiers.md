@@ -39,7 +39,9 @@ The API startup `--tier` is a ceiling including itself and lower tiers; `--tier 
 | Windows, accelerator and `full` | Torch | LMDeploy |
 | CPU environment | ONNX / CPU | llama.cpp |
 
-Automatic selection uses installed dependencies and available devices. An explicit choice with missing dependencies fails instead of silently selecting another backend. `model.onnx_device=auto|cpu|gpu` controls ONNX devices independently of the VLM. `MINERU_MODEL_ONNX_DEVICE` overrides file configuration without persisting the override.
+Automatic selection uses installed dependencies and available devices. An explicit choice with missing dependencies fails instead of silently selecting another backend. `model.onnx_device=auto|cpu|gpu` controls ONNX device selection. `MINERU_MODEL_ONNX_DEVICE` overrides file configuration without persisting the override.
+
+On Linux and Windows, when small models use ONNX, llama.cpp follows the ONNX CPU/GPU decision by default and selects the specific GPU through its native runtime. Explicit llama.cpp device settings take precedence.
 
 The base package installs DirectML on Windows x64 and the Vulkan-backed WebGPU plugin on Linux x86_64 and aarch64. Compatible, confirmed discrete GPUs have priority. In auto mode, integrated or unclassified GPUs undergo applicable calibration; insufficient gains or unreliable execution select CPU. Linux uses CPU for older Intel/Xe-LP and unidentified Intel architectures, even with explicit gpu selection. Other systems, unavailable GPUs, or initialization failures log CPU fallback reasons.
 

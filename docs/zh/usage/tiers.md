@@ -39,7 +39,9 @@ API 启动 `--tier` 表示开放上限，包含自身和较低档位；`--tier s
 | Windows，有加速器并安装 `full` | Torch | LMDeploy |
 | CPU 环境 | ONNX / CPU | llama.cpp |
 
-自动选择依据已安装依赖和可用设备；显式指定的后端缺依赖时会报错，不会静默改用另一种。ONNX 设备由 `model.onnx_device=auto|cpu|gpu` 控制，VLM 设备独立选择。环境变量 `MINERU_MODEL_ONNX_DEVICE` 高于文件配置，且不会将覆盖值写回文件。
+自动选择依据已安装依赖和可用设备；显式指定的后端缺依赖时会报错，不会静默改用另一种。ONNX 设备由 `model.onnx_device=auto|cpu|gpu` 控制。环境变量 `MINERU_MODEL_ONNX_DEVICE` 高于文件配置，且不会将覆盖值写回文件。
+
+在 Linux 和 Windows 上，当小模型使用 ONNX 时，llama.cpp 默认沿用 ONNX 选择的 CPU 或 GPU 模式，具体显卡由 llama.cpp 原生运行时选择。显式指定的 llama.cpp 设备设置优先。
 
 基础包在 Windows x64 安装 DirectML 运行时，在 Linux x86_64 和 aarch64 安装 WebGPU 插件（经 Vulkan 执行）。兼容且确认的独显优先；auto 下的集显或类型未知设备按需校准，收益不足或运行不可靠时使用 CPU。Linux 的旧 Intel/Xe-LP 及未识别架构使用 CPU；显式 gpu 也遵守兼容性限制。其他系统、GPU 不可用或初始化失败时记录 CPU 回退原因。
 
