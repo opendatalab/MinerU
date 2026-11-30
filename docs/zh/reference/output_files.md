@@ -86,6 +86,9 @@ from mineru.render import RenderMode, render_markdown
 full_markdown = render_markdown(result.middle_json, mode=RenderMode.FULL)
 ```
 
+`RenderMode.FULL` 还会输出识别到的页码和旁注，在页间插入 `---` 分隔线，并保留跨页段落和表格在原文中的分页。
+若只需提取合同编号，可直接读取 `result.structured_content()` 中的 `header` 或 `footer` 块。
+
 ## 中间 JSON
 
 `ModelJson` 保存分析结果 `pages` 和 `page_index_map`；`MiddleJson` 保存后处理后的有序页面和语义块。JSON 消费端通过序列化后的 `schema` 与 `schema_version` 两个键识别数据（`docvortex.model` 或 `docvortex.middle`，协议版本 `2.0`）。协议身份在 Python 类型中的属性名为 `schema_id`，但序列化键名是 `schema`；读写 JSON 时一律使用序列化键。不要只根据版本数字判断文档种类。

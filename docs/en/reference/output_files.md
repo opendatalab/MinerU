@@ -91,6 +91,11 @@ from mineru.render import RenderMode, render_markdown
 full_markdown = render_markdown(result.middle_json, mode=RenderMode.FULL)
 ```
 
+`RenderMode.FULL` also includes detected page numbers and marginal notes, inserts
+a `---` separator between pages, and keeps paragraphs and tables split at page
+breaks. If you only need a contract number, read the `header` or `footer` blocks
+in `result.structured_content()` directly.
+
 ## Intermediate JSON
 
 `ModelJson` holds analysis `pages` and `page_index_map`; `MiddleJson` holds ordered postprocessed pages and semantic blocks. JSON consumers identify the payload through the serialized `schema` and `schema_version` keys (`docvortex.model` or `docvortex.middle`, protocol `2.0`). The schema identity is named `schema_id` as a Python attribute, but it serializes as `schema`; when reading or writing JSON, always use the serialized keys. Do not identify a document type from its version number alone.
