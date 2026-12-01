@@ -22,6 +22,8 @@ MESSAGES: dict[str, tuple[str, str]] = {
     "code": ("Code", "代码"),
     "model": ("Models", "模型"),
     "paper": ("Papers", "论文"),
+    "docs": ("Docs", "文档"),
+    "docs_url": ("https://opendatalab.github.io/MinerU/", "https://opendatalab.github.io/MinerU/zh/"),
     "homepage": ("Homepage", "主页"),
     "download": ("Download", "下载"),
     "upload": ("Select a document to parse", "请选择要解析的文件"),

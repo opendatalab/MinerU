@@ -2,11 +2,27 @@
 
 ## SDK and HTTP interfaces {#table-of-contents}
 
-| Interface | When to use it | Reference |
-| --- | --- | --- |
-| Python SDK | Parse locally or connect to a service from Python and receive a `ParseResult` | [Examples and parameters](../usage/sdk_api.md) |
-| Tasks API | Submit one or more files, track their status, cancel work, and download per-file results | [First HTTP request](../usage/http_api.md) · [Fields, states, and errors](../usage/tasks.md) |
-| file-parse | Upload one file to the separate service, wait for an attachment, or resume with a request ID | [Form fields and recovery](../usage/file_parse.md) |
+<div class="grid cards" markdown>
+
+-   :material-language-python:{ .lg .middle } **Python SDK**
+
+    Parse locally or connect to a service from Python and receive a `ParseResult`
+
+    :octicons-arrow-right-24: [Examples and parameters](../usage/sdk_api.md)
+
+-   :material-api:{ .lg .middle } **Tasks API**
+
+    Submit one or more files, track their status, cancel work, and download per-file results
+
+    :octicons-arrow-right-24: [First HTTP request](../usage/http_api.md) · [Fields, states, and errors](../usage/tasks.md)
+
+-   :material-file-download-outline:{ .lg .middle } **file-parse**
+
+    Upload one file to the separate service, wait for an attachment, or resume with a request ID
+
+    :octicons-arrow-right-24: [Form fields and recovery](../usage/file_parse.md)
+
+</div>
 
 ## Outputs and developer reference {#documentation-overview}
 

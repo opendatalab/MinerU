@@ -44,7 +44,7 @@
   .mineru-demo-header .mineru-header-links {
     width: 100%;
   }
-  /* 窄屏直接使用两列，避免自动换行产生三加一或第二行缩进。 */
+  /* 窄屏使用两列，最后一个按钮居中并保持与其他按钮等宽。 */
   .mineru-demo-header .publication-links {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -54,8 +54,13 @@
     margin: 0 auto;
   }
   .mineru-demo-header.is-wide .publication-links {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    max-width: 520px;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    max-width: 650px;
+  }
+  .mineru-demo-header:not(.is-wide) .publication-links > .link-block:last-child {
+    grid-column: 1 / -1;
+    justify-self: center;
+    width: calc((100% - 10px) / 2);
   }
   /* 链接与菜单触发器共用整格宽度和点击高度，图标不再额外携带右边距。 */
   .mineru-demo-header .link-block {
@@ -326,6 +331,19 @@
               <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M7 7h10v10"/><path d="M7 17 17 7"/></svg>
             </a>
           </span>
+        </span>
+
+        <!-- 文档入口与界面语言同步，使用独立的文字节点保留书本图标。 -->
+        <span class="link-block">
+          <a href="{{HEADER_DOCS_URL}}" target="_blank" rel="noopener noreferrer" class="external-link button is-normal is-rounded is-dark" data-mineru-i18n-key="docs_url" data-mineru-i18n-attr="href">
+            <span class="icon" aria-hidden="true">
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" focusable="false">
+                <path d="M12 7v14"/>
+                <path d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z"/>
+              </svg>
+            </span>
+            <span class="mineru-header-label">{{HEADER_DOCS_LINK}}</span>
+          </a>
         </span>
 
         <!-- Homepage Link. -->
