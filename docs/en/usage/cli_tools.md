@@ -32,6 +32,28 @@ To rotate a token, stop the service, edit or remove `doclib.auth.token`, then st
 integrations. The configuration file is restricted with POSIX `0600` permissions or a protected
 Windows DACL; startup fails if these protections cannot be enforced.
 
+### Parse server settings {#parse-server-settings}
+
+`mineru config` reads and overrides the document library's parse-server settings. The local server must be running while you change them. Overrides are stored in the document library database, not in `config.yaml`; the effective value is the override when present, otherwise the built-in default.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `parse_server.local.mode` | `disabled` | Local V1 parse server: `disabled`, `managed` (the library starts and supervises one), or `self_hosted` (an existing service behind `self_hosted_url`). |
+| `parse_server.local.managed_tier` | `standard` | Startup tier ceiling for the managed local server: `basic`, `standard`, or `advanced`. |
+| `parse_server.local.self_hosted_url` | empty | Base URL of a self-hosted V1 API service used in `self_hosted` mode. |
+| `parse_server.local.self_hosted_api_key` | empty | Bearer key for the self-hosted service. |
+| `parse_server.remote.url` | `https://mineru.net/api` | Base URL of the official remote parse service. |
+| `parse_server.remote.api_key` | empty | API key for the official remote service. |
+
+```bash
+mineru config show --json
+mineru config set parse_server.remote.api_key <KEY>
+mineru config get parse_server.remote.api_key --json
+mineru config unset parse_server.remote.api_key
+```
+
+`config show` lists every key with its source (`default` or `override`). URL keys must be `http`/`https`, and `mode`/`managed_tier` accept only the values listed above. Setting a key to its default value removes the override. `config unset` restores the default and reports `unchanged` when there was no override.
+
 Run `mineru <command> --help` for the authoritative options of each command.
 
 ## Parsing, reading, exporting, and waiting

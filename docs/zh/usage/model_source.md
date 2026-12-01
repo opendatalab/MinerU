@@ -92,7 +92,7 @@ MinerU 会连接三类不同的远程服务，它们互不通用——不要把�
 
 | 连接对象 | 用途 | 配置位置 |
 | --- | --- | --- |
-| V1 文档解析服务 | 上传文档、提交解析任务、下载结果（自部署 `mineru-kit api-server`、router 或官方云服务） | 每个客户端的 `MINERU_API_URL` / `MINERU_API_KEY`，或 SDK 的 `MinerUApiParser(api_url=..., api_key=...)`。文档库的默认远端目标是库内运行时设置，不在 `config.yaml` |
+| V1 文档解析服务 | 上传文档、提交解析任务、下载结果（自部署 `mineru-kit api-server`、router 或官方云服务） | 每个客户端的 `MINERU_API_URL` / `MINERU_API_KEY`，或 SDK 的 `MinerUApiParser(api_url=..., api_key=...)`。文档库的默认远端目标是库内运行时设置，不在 `config.yaml`；见[解析服务设置](cli_tools.md#parse-server-settings) |
 | 远程 VLM 推理服务 | 为本地解析流程（Standard/Advanced）提供模型推理，OpenAI 兼容 | `config.yaml` 的 `model.vlm.server_url` / `api_key` / `model` |
 | LLM 辅助后处理 | 标题分级、跨页表格单元格续接 | `config.yaml` 的 `llm_aided.api_key` / `base_url` / `model`；两个功能默认关闭 |
 

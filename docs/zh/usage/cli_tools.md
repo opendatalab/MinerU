@@ -30,6 +30,28 @@ UDS/TCP 的全部 HTTP 接口（包括状态、导出和 shutdown）都要求 Be
 `doclib.auth.token`，最后启动；集成程序同步更新凭证。配置文件需限制其他普通账户访问，
 POSIX 使用 `0600`、Windows 使用受保护 DACL，权限无法落实时服务拒绝启动。
 
+### 解析服务设置 {#parse-server-settings}
+
+`mineru config` 读取并覆盖文档库的解析服务设置。修改时本地服务必须处于运行状态。覆盖值保存在文档库数据库中，不在 `config.yaml` 里；存在覆盖时以覆盖值为准，否则使用内置默认值。
+
+| 键 | 默认值 | 含义 |
+| --- | --- | --- |
+| `parse_server.local.mode` | `disabled` | 本地 V1 解析服务：`disabled`、`managed`（由文档库启动并托管）或 `self_hosted`（使用 `self_hosted_url` 指向的现有服务）。 |
+| `parse_server.local.managed_tier` | `standard` | 托管本地服务的启动档位上限：`basic`、`standard` 或 `advanced`。 |
+| `parse_server.local.self_hosted_url` | 空 | `self_hosted` 模式下自部署 V1 API 服务的基础地址。 |
+| `parse_server.local.self_hosted_api_key` | 空 | 自部署服务的 Bearer 密钥。 |
+| `parse_server.remote.url` | `https://mineru.net/api` | 官方远程解析服务的基础地址。 |
+| `parse_server.remote.api_key` | 空 | 官方远程服务的 API 密钥。 |
+
+```bash
+mineru config show --json
+mineru config set parse_server.remote.api_key <KEY>
+mineru config get parse_server.remote.api_key --json
+mineru config unset parse_server.remote.api_key
+```
+
+`config show` 列出全部键及来源（`default` 或 `override`）。URL 类键必须是 `http`/`https`，`mode`/`managed_tier` 只接受上表列出的取值。把键设回默认值会移除覆盖；`config unset` 恢复默认值，原先没有覆盖时报告 `unchanged`。
+
 各命令的权威参数以 `mineru <command> --help` 为准。
 
 ## 解析、阅读、导出与等待
