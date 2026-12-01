@@ -289,6 +289,7 @@ def _render_header() -> str:
     """渲染响应式按钮与统一资源菜单的 Header。"""
     template = _resource_text("gradio_header.html")
     values = {
+        "{{HEADER_DOCS_URL}}": MESSAGES["docs_url"][1],
         "{{HEADER_MODEL_HUGGINGFACE_LINK}}": "Hugging Face",
         "{{HEADER_MODEL_MODELSCOPE_LINK}}": "ModelScope",
         "{{HEADER_PAPER_MINERU_REPORT}}": "MinerU",
@@ -302,6 +303,7 @@ def _render_header() -> str:
         "HEADER_CODE_LINK": "code",
         "HEADER_MODEL_LINK": "model",
         "HEADER_PAPER_LINK": "paper",
+        "HEADER_DOCS_LINK": "docs",
         "HEADER_HOMEPAGE_LINK": "homepage",
     }.items():
         template = template.replace("{{" + placeholder + "}}", localized_text(key))
