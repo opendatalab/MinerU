@@ -66,11 +66,31 @@ def test_native_environment_selectors(monkeypatch: pytest.MonkeyPatch) -> None:
     resolve.assert_called_once_with(n_gpu_layers=99, device_names=("Vulkan1",))
 
 
-def test_offline_prohibits_calibration_download(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ("args", "offline_env"),
+    [(["--offline"], None), ([], "1"), ([], "true")],
+    ids=["flag", "env-1", "env-true"],
+)
+def test_offline_prohibits_calibration_download(
+    monkeypatch: pytest.MonkeyPatch, args: list[str], offline_env: str | None
+) -> None:
+    if offline_env is not None:
+        monkeypatch.setenv("LLAMA_ARG_OFFLINE", offline_env)
     resolve = Mock(return_value=LlamaSelection())
     monkeypatch.setattr(server, "resolve_llama_device", resolve)
-    server._device_policy(["--offline"])
+    server._device_policy(args)
     resolve.assert_called_once_with(n_gpu_layers=None, device_names=None, allow_download=False)
+
+
+@pytest.mark.parametrize("offline_env", ["0", "false", "off", "disabled"])
+def test_falsy_offline_env_allows_calibration_download(
+    monkeypatch: pytest.MonkeyPatch, offline_env: str
+) -> None:
+    monkeypatch.setenv("LLAMA_ARG_OFFLINE", offline_env)
+    resolve = Mock(return_value=LlamaSelection())
+    monkeypatch.setattr(server, "resolve_llama_device", resolve)
+    server._device_policy([])
+    resolve.assert_called_once_with(n_gpu_layers=None, device_names=None)
 
 
 @pytest.mark.parametrize("source", ["cli", "env"])
