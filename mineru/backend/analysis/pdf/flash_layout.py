@@ -147,11 +147,9 @@ def _check_pp_replacement_safety(
             return f"uncovered_text_loss({uncovered_chars}/{total_native_chars}={uncovered_ratio:.0%})"
 
     if native_confidence is not None and native_confidence > _REVERSAL_MIN_NATIVE_CONF and pp_blocks:
-        try:
-            from docvortex.analyzers.native.pdf.layout_risk_scoring import assess_layout_pages
-        except ImportError:
-            return None
-        pp_assessment = assess_layout_pages([pp_blocks])[0]
+        from docvortex.analyzers.pdf import assess_layout_page
+
+        pp_assessment = assess_layout_page(pp_blocks)
         if (
             pp_assessment.confidence <= _REVERSAL_MAX_PP_CONF
             and pp_assessment.confidence <= native_confidence - _REVERSAL_MIN_DROP
