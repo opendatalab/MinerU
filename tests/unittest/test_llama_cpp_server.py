@@ -378,18 +378,27 @@ def test_main_env_model_source_skips_partitioned_parallel(
 
 
 @pytest.mark.parametrize(
-    ("offline_args", "offline_env"),
-    [(["--offline"], ""), ([], "1")],
-    ids=["flag", "env"],
+    ("offline_args", "offline_env", "expected_source"),
+    [
+        pytest.param(["--offline"], "", {"source": "local"}, id="flag"),
+        pytest.param(["--offline"], "false", {"source": "local"}, id="flag-overrides-false-env"),
+        pytest.param([], "1", {"source": "local"}, id="env-one"),
+        pytest.param([], "true", {"source": "local"}, id="env-true"),
+        pytest.param([], "on", {"source": "local"}, id="env-on"),
+        pytest.param([], "enabled", {"source": "local"}, id="env-enabled"),
+        pytest.param([], "0", {}, id="env-zero"),
+        pytest.param([], "false", {}, id="env-false"),
+    ],
 )
-def test_main_offline_uses_local_verification_only(
+def test_main_offline_selects_default_model_source(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     offline_args: list[str],
     offline_env: str,
+    expected_source: dict[str, str],
 ) -> None:
-    """--offline 禁止网络访问：默认模型只做本地校验（ensure(source="local")），不走远端下载。"""
+    """仅启用离线模式时，默认模型限制为本地校验。"""
     ensure_calls: list[dict[str, object]] = []
 
     def _ensure(**kwargs: object) -> Path:
@@ -397,12 +406,11 @@ def test_main_offline_uses_local_verification_only(
         return tmp_path / "repo"
 
     repo = SimpleNamespace(name="mineru-test-model", ensure=_ensure, paths={"main": "main.gguf", "mmproj": "mmproj.gguf"})
-    if offline_env:
-        monkeypatch.setenv("LLAMA_ARG_OFFLINE", offline_env)
+    monkeypatch.setenv("LLAMA_ARG_OFFLINE", offline_env)
 
     argv, _, _ = _run_main(monkeypatch, tmp_path, capsys, offline_args, repo=repo)
 
-    assert ensure_calls == [{"source": "local"}]
+    assert ensure_calls == [expected_source]
     assert argv[argv.index("-m") + 1] == str(tmp_path / "repo" / "main.gguf")
 
 
