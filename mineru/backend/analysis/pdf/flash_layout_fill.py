@@ -107,8 +107,13 @@ def _line_fragment(line: PDFTextLine, chars: list[Char], *, code: bool) -> PDFTe
     return PDFTextLine(bbox, line.angle, text, tuple(chars), line.row_index)
 
 
-def _assign_native_lines(lines: tuple[PDFTextLine, ...], regions: list[_LayoutRegion]) -> None:
-    """按字形墨迹中心分配行成员，优先使用重叠区域中范围更具体的 PP 框。"""
+def _assign_native_lines(
+    lines: tuple[PDFTextLine, ...],
+    regions: list[_LayoutRegion],
+    page_size: tuple[float, float],
+    unassigned_char_centers: list[tuple[float, float]] | None,
+) -> None:
+    """按墨迹中心分配字符，需要校验内容损失时同时记录没有 PP 区域接住的可见字符。"""
     ordered = sorted(regions, key=lambda region: (region.bbox[2] - region.bbox[0]) * (region.bbox[3] - region.bbox[1]))
     for line in lines:
         lx0, ly0, lx1, ly1 = line.bbox
@@ -117,7 +122,7 @@ def _assign_native_lines(lines: tuple[PDFTextLine, ...], regions: list[_LayoutRe
             for region in ordered
             if region.bbox[0] < lx1 and lx0 < region.bbox[2] and region.bbox[1] < ly1 and ly0 < region.bbox[3]
         ]
-        if not candidates:
+        if not candidates and unassigned_char_centers is None:
             continue
         members: dict[int, list[Char]] = {}
         previous_index = None
@@ -139,6 +144,9 @@ def _assign_native_lines(lines: tuple[PDFTextLine, ...], regions: list[_LayoutRe
                     members.setdefault(index, []).append(char)
                     previous_index = index
                     break
+            if previous_index is None and unassigned_char_centers is not None and not char["char"].isspace():
+                center = (cx / page_size[0], cy / page_size[1])
+                unassigned_char_centers.extend(center for ch in char["char"] if not ch.isspace())
         for index, chars in members.items():
             region = candidates[index]
             block_type = region.block["type"]
@@ -208,10 +216,22 @@ def fill_flash_layout_page(
     page: PDFPage, layout_items: list[dict[str, Any]], image_size: tuple[int, int]
 ) -> list[dict[str, Any]]:
     """按 PP 区域和顺序回填单页可复制原生文字、表格和行内语义。"""
+    blocks, _ = fill_flash_layout_page_with_coverage(page, layout_items, image_size, measure_text_loss=False)
+    return blocks
+
+
+def fill_flash_layout_page_with_coverage(
+    page: PDFPage,
+    layout_items: list[dict[str, Any]],
+    image_size: tuple[int, int],
+    *,
+    measure_text_loss: bool,
+) -> tuple[list[dict[str, Any]], list[tuple[float, float]] | None]:
+    """返回回填块及未归属字符的归一化中心；无需计数或缺少原生字形时返回 None。"""
     page_size = page.size
     regions = _layout_regions(layout_items, page_size, image_size)
-    if not any(region.block["type"] not in _IMAGE_TYPES for region in regions):
-        return [region.block for region in regions]
+    if not regions or (not measure_text_loss and all(region.block["type"] in _IMAGE_TYPES for region in regions)):
+        return [region.block for region in regions], None
 
     # PP 框来自实际渲染页，正文和表格共用同一份裁剪、遮盖后的字符几何。
     snapshot = page.get_snapshot(visible_only=True)
@@ -223,7 +243,8 @@ def fill_flash_layout_page(
         table_regions=[region.bbox for region in tables],
         include_lines=True,
     )
-    _assign_native_lines(evidence.lines, regions)
+    unassigned_char_centers: list[tuple[float, float]] | None = [] if measure_text_loss and evidence.lines else None
+    _assign_native_lines(evidence.lines, regions, page_size, unassigned_char_centers)
     for region in regions:
         if region.lines and not region.explicit_angle:
             # 原生行角度已经包含页面 /Rotate，不再重复旋转视觉几何。
@@ -251,7 +272,7 @@ def fill_flash_layout_page(
 
     blocks = optimize_hybrid_formula_number_blocks([region.block for region in regions])
     apply_text_evidence(blocks, evidence)
-    return blocks
+    return blocks, unassigned_char_centers
 
 
-__all__ = ["fill_flash_layout_page"]
+__all__ = ["fill_flash_layout_page", "fill_flash_layout_page_with_coverage"]

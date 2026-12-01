@@ -15,6 +15,8 @@ from loguru import logger
 
 from ....model.runtime.execution import acquire_document, local_model_stage, release_document
 from ....model.runtime.memory import clean_memory
+from ....types import BBox
+from .constants import MODEL_JSON_VISUAL_BLOCK_TYPES
 from .images import load_images_from_pdf_bytes_range
 
 if TYPE_CHECKING:
@@ -71,7 +73,6 @@ _HTML_TAG_RE = re.compile(r"<[^>]+>")
 _EMPTY_PP_MIN_NATIVE_CHARS = 50
 _UNCOVERED_MIN_CHARS = 150
 _UNCOVERED_MIN_RATIO = 0.30
-_BLOCK_COVERED_THRESHOLD = 0.50
 _REVERSAL_MIN_NATIVE_CONF = 0.60
 _REVERSAL_MAX_PP_CONF = 0.40
 _REVERSAL_MIN_DROP = 0.25
@@ -88,9 +89,7 @@ def _visible_nonws_chars(block: dict[str, Any]) -> int:
     return sum(not ch.isspace() for ch in text)
 
 
-def _union_coverage_unit(
-    target: tuple[float, float, float, float], covers: list[tuple[float, float, float, float]]
-) -> float:
+def _union_coverage_unit(target: BBox, covers: list[BBox]) -> float:
     """按 x 切片计算多个 PP 区域并集对目标块面积的精确覆盖，不重复计重叠部分。"""
     intersections = [
         (max(target[0], box[0]), max(target[1], box[1]), min(target[2], box[2]), min(target[3], box[3]))
@@ -110,43 +109,76 @@ def _union_coverage_unit(
     return area
 
 
+def _count_uncovered_native_chars(
+    native_content: list[tuple[dict[str, Any], int]],
+    pp_boxes: list[BBox],
+    unassigned_char_centers: list[tuple[float, float]] | None,
+) -> int:
+    """统计完全遗漏块的原文及部分覆盖块内落空的字形，重叠区域只认领一次落空字形。"""
+    uncovered_chars = 0
+    missing_boxes = []
+    partial_boxes = []
+    partial_chars = 0
+    for block, chars in native_content:
+        box = normalize_bbox(block.get("bbox"))
+        if box is None or not chars:
+            continue
+        area = (box[2] - box[0]) * (box[3] - box[1])
+        covered = _union_coverage_unit(box, pp_boxes)
+        if covered == 0:
+            uncovered_chars += chars
+            missing_boxes.append(box)
+        elif covered < area:
+            if unassigned_char_centers is None:
+                # 只有块几何时以未覆盖面积估算；实际回填使用逐字归属。
+                uncovered_chars += round(chars * (1 - covered / area))
+            else:
+                lines = [
+                    bbox
+                    for line in block.get("lines") or ()
+                    if isinstance(line, dict) and (bbox := normalize_bbox(line.get("bbox"))) is not None
+                ]
+                partial_boxes.extend(lines or [box])
+                partial_chars += chars
+    if partial_boxes and unassigned_char_centers:
+        lost_in_partial = sum(
+            any(x0 <= x <= x1 and y0 <= y <= y1 for x0, y0, x1, y1 in partial_boxes)
+            and not any(x0 <= x <= x1 and y0 <= y <= y1 for x0, y0, x1, y1 in missing_boxes)
+            for x, y in unassigned_char_centers
+        )
+        uncovered_chars += min(partial_chars, lost_in_partial)
+    return uncovered_chars
+
+
 def _check_pp_replacement_safety(
     native_blocks: list[dict[str, Any]],
     pp_blocks: list[dict[str, Any]],
     *,
     native_confidence: float | None = None,
+    unassigned_char_centers: list[tuple[float, float]] | None = None,
 ) -> str | None:
     """拦截 PP 严重漏检正文或对边界页造成反向重度碎裂的替换，返回拒绝原因或 None。"""
-    total_native_chars = 0
-    native_content: list[tuple[tuple[float, float, float, float] | None, int]] = []
-    for block in native_blocks:
-        if block.get("type") not in _CONTENT_BLOCK_TYPES:
-            continue
-        chars = _visible_nonws_chars(block)
-        if chars <= 0:
-            continue
-        total_native_chars += chars
-        native_content.append((normalize_bbox(block.get("bbox")), chars))
+    native_content = [
+        (block, _visible_nonws_chars(block)) for block in native_blocks if block.get("type") in _CONTENT_BLOCK_TYPES
+    ]
+    total_native_chars = sum(chars for _, chars in native_content)
 
-    if not pp_blocks and total_native_chars >= _EMPTY_PP_MIN_NATIVE_CHARS:
-        return f"empty_pp_output(native_chars={total_native_chars})"
+    if not pp_blocks:
+        has_visual = any(
+            block.get("type") in MODEL_JSON_VISUAL_BLOCK_TYPES or block.get("type") == "image_block" for block in native_blocks
+        )
+        if has_visual or total_native_chars >= _EMPTY_PP_MIN_NATIVE_CHARS:
+            return f"empty_pp_output(native_chars={total_native_chars}, native_visual={has_visual})"
+        return None
 
     if total_native_chars >= _UNCOVERED_MIN_CHARS:
         pp_boxes = [box for block in pp_blocks if (box := normalize_bbox(block.get("bbox"))) is not None]
-        uncovered_chars = 0
-        for box, chars in native_content:
-            if box is None:
-                continue
-            area = (box[2] - box[0]) * (box[3] - box[1])
-            if area <= 0:
-                continue
-            if _union_coverage_unit(box, pp_boxes) / area < _BLOCK_COVERED_THRESHOLD:
-                uncovered_chars += chars
+        uncovered_chars = _count_uncovered_native_chars(native_content, pp_boxes, unassigned_char_centers)
         uncovered_ratio = uncovered_chars / total_native_chars
         if uncovered_chars >= _UNCOVERED_MIN_CHARS and uncovered_ratio >= _UNCOVERED_MIN_RATIO:
             return f"uncovered_text_loss({uncovered_chars}/{total_native_chars}={uncovered_ratio:.0%})"
 
-    if native_confidence is not None and native_confidence > _REVERSAL_MIN_NATIVE_CONF and pp_blocks:
+    if native_confidence is not None and native_confidence > _REVERSAL_MIN_NATIVE_CONF:
         from docvortex.analyzers.pdf import assess_layout_page
 
         pp_assessment = assess_layout_page(pp_blocks)
@@ -168,7 +200,7 @@ def replace_flash_layout_pages(
     native_confidences: dict[int, float] | None = None,
 ) -> set[int]:
     """只渲染命中的物理页；回填、防退化校验及素材裁切全部通过后才替换该页的原生块。"""
-    from .flash_layout_fill import fill_flash_layout_page
+    from .flash_layout_fill import fill_flash_layout_page_with_coverage
 
     try:
         device, layout_model = _load_layout_model()
@@ -194,13 +226,22 @@ def replace_flash_layout_pages(
                     continue
                 for (index, image), items in _predict_pages(layout_model, device, rendered):
                     try:
-                        blocks = fill_flash_layout_page(document[index], items, image["img_pil"].size)
+                        native_blocks = native_pages[index]
+                        native_chars = sum(
+                            _visible_nonws_chars(block) for block in native_blocks if block.get("type") in _CONTENT_BLOCK_TYPES
+                        )
+                        blocks, unassigned_char_centers = fill_flash_layout_page_with_coverage(
+                            document[index],
+                            items,
+                            image["img_pil"].size,
+                            measure_text_loss=native_chars >= _UNCOVERED_MIN_CHARS,
+                        )
                     except Exception as exc:
                         logger.warning("Flash TXT kept native layout for page {} after refill failure: {}", index + 1, exc)
                         continue
                     native_conf = native_confidences.get(index) if native_confidences else None
                     if reject_reason := _check_pp_replacement_safety(
-                        native_pages[index], blocks, native_confidence=native_conf
+                        native_blocks, blocks, native_confidence=native_conf, unassigned_char_centers=unassigned_char_centers
                     ):
                         logger.info(
                             "Flash TXT kept native layout for page {} after PP quality guard: {}",

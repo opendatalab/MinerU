@@ -1,6 +1,8 @@
 """验证 Flash/TXT 页清单的批处理、成品替换与异常隔离。"""
 
 import weakref
+from base64 import b64decode
+from io import BytesIO
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -42,9 +44,7 @@ def test_single_page_retries_release_failed_batch_allocation() -> None:
     model = MagicMock(batch_predict=predict)
     with Image.new("L", (1, 1)) as first, Image.new("L", (1, 1)) as second:
         rendered = [(0, {"img_pil": first}), (1, {"img_pil": second})]
-        assert list(flash_layout._predict_pages(model, "cpu", rendered)) == [
-            (entry, [{"label": "text"}]) for entry in rendered
-        ]
+        assert list(flash_layout._predict_pages(model, "cpu", rendered)) == [(entry, [{"label": "text"}]) for entry in rendered]
 
 
 @pytest.mark.parametrize(
@@ -273,8 +273,8 @@ def test_replace_flash_layout_pages_keeps_native_when_guard_rejects(monkeypatch:
         MagicMock(return_value=[{"img_pil": Image.new("RGB", (200, 200))}]),
     )
     monkeypatch.setattr(
-        "mineru.backend.analysis.pdf.flash_layout_fill.fill_flash_layout_page",
-        MagicMock(return_value=[{"type": "text", "bbox": [0.0, 0.0, 0.05, 0.05], "content": "tiny"}]),
+        "mineru.backend.analysis.pdf.flash_layout_fill.fill_flash_layout_page_with_coverage",
+        MagicMock(return_value=([{"type": "text", "bbox": [0.0, 0.0, 0.05, 0.05], "content": "tiny"}], None)),
     )
     attach_mock = MagicMock()
     monkeypatch.setattr(flash_layout, "attach_visual_block_images", attach_mock)
@@ -284,3 +284,86 @@ def test_replace_flash_layout_pages_keeps_native_when_guard_rejects(monkeypatch:
     assert completed == set()
     assert native_pages[0][0]["content"] == "a" * 400
     attach_mock.assert_not_called()
+
+
+@pytest.mark.parametrize("kind", ["image", "chart", "table", "equation", "image_block"])
+def test_empty_pp_keeps_native_visual_for_final_crop(kind: str) -> None:
+    """PP 没有检测框时，含可裁图视觉块的页继续走原生补图。"""
+    blocks = [{"type": kind, "bbox": [0.1, 0.2, 0.8, 0.6], "content": ""}]
+    assert "empty_pp_output" in (flash_layout._check_pp_replacement_safety(blocks, []) or "")
+    assert flash_layout._check_pp_replacement_safety([], []) is None
+
+
+def test_empty_pp_does_not_skip_native_image_crop(monkeypatch: pytest.MonkeyPatch) -> None:
+    """强制图片页进入 PP，空预测时验证最终原生裁图及关闭源文档后的像素。"""
+    buffer = BytesIO()
+    pdf = Canvas(buffer, pagesize=(100, 100))
+    with Image.new("RGB", (60, 50), "red") as bitmap:
+        pdf.drawInlineImage(bitmap, 20, 25)
+    pdf.save()
+    native_predict = PdfModel.predict
+
+    def flag_image_page(model: PdfModel, document: PDFDocument, *, collect_layout_diagnostics: bool) -> list[list[dict]]:
+        """使用真实原生块，仅替换用于进入 PP 路由的页分数。"""
+        pages = native_predict(model, document, collect_layout_diagnostics=collect_layout_diagnostics)
+        model.layout_page_confidences = (0.75,)
+        return pages
+
+    monkeypatch.setattr(get_config().flash, "layout_confidence_threshold", 0.9)
+    monkeypatch.setattr(PdfModel, "predict", flag_image_page)
+    model = MagicMock(batch_predict=MagicMock(return_value=[[]]))
+    monkeypatch.setattr(flash_layout, "_load_layout_model", MagicMock(return_value=("cpu", model)))
+    with PDFDocument(buffer.getvalue()) as document:
+        pages = window.process_pdf_windows(
+            document.bytes,
+            document,
+            effort="flash",
+            parse_mode="txt",
+            image_analysis=False,
+            flash_txt_mode=True,
+            hybrid_model=None,
+            vlm_predictor=None,
+        )
+
+    model.batch_predict.assert_called_once()
+    (block,) = pages[0]
+    assert block["type"] == "image"
+    with Image.open(BytesIO(b64decode(block["image_base64"].split(",", 1)[1]))) as crop:
+        assert crop.getpixel((crop.width // 2, crop.height // 2)) == pytest.approx((255, 0, 0), abs=2)
+
+
+@pytest.mark.parametrize(
+    ("kept_lines", "tail_chars", "visual_tail", "accepted"),
+    [(6, 60, False, False), (7, 60, False, False), (8, 60, False, True), (6, 6, False, True), (6, 60, True, True)],
+)
+def test_pp_refill_measures_missing_text_in_a_partial_paragraph(
+    kept_lines: int, tail_chars: int, visual_tail: bool, accepted: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """按缺字数区分长尾行与短尾行，同一区域改由图片承接时仍可替换。"""
+    buffer = BytesIO()
+    pdf = Canvas(buffer, pagesize=(500, 500))
+    pdf.setFont("Courier", 9)
+    for i in range(10):
+        pdf.drawString(20, 470 - 11 * i, "abcdef" * (10 if i < kept_lines else tail_chars // 6))
+    pdf.save()
+    bottom = 23 + 11 * kept_lines
+    items = [{"label": "text", "bbox": [15, 15, 360, bottom]}]
+    if visual_tail:
+        items.append({"label": "image", "bbox": [15, bottom, 360, 140]})
+    model = MagicMock(batch_predict=MagicMock(return_value=[items]))
+    monkeypatch.setattr(flash_layout, "_load_layout_model", MagicMock(return_value=("cpu", model)))
+    monkeypatch.setenv("MINERU_PDF_RENDER_DPI", "72")
+    monkeypatch.setenv("MINERU_PDF_AUTO_UPSCALE", "false")
+    with PDFDocument(buffer.getvalue()) as document:
+        pages = PdfModel().predict(document)
+        native = pages[0]
+        assert len(native) == 1 and len(native[0]["lines"]) == 10
+        assert flash_layout._visible_nonws_chars(native[0]) == kept_lines * 60 + (10 - kept_lines) * tail_chars
+        completed = flash_layout.replace_flash_layout_pages(document, pages, [0], 1)
+    assert completed == ({0} if accepted else set())
+    if accepted:
+        assert flash_layout._visible_nonws_chars(pages[0][0]) == kept_lines * 60
+        if visual_tail:
+            assert pages[0][1]["image_base64"].startswith("data:image/jpeg;base64,")
+    else:
+        assert pages[0] is native
