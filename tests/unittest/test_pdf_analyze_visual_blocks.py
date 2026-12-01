@@ -1758,6 +1758,9 @@ def test_doc_analyze_flash_returns_complete_model_json_and_typed_middle_json(mon
         threads: int | None = None,
         *,
         session: object | None = None,
+        dpi: int,
+        auto_upscale: bool,
+        max_upscale_dpi: int,
     ) -> list[list[tuple[int, object]]]:
         """在当前裁图进程边界提供固定页图，保留真实编码、窗口顺序与释放断言。"""
         page_images = fake_load_images_for_window(
