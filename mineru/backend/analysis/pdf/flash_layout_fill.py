@@ -62,8 +62,10 @@ def _layout_regions(
             "content": "",
             "angle": normalize_quarter_turn_angle(item.get("angle")),
         }
-        if label == "seal":
-            block["sub_type"] = "seal"
+        if label in {"header_image", "footer_image", "seal"}:
+            # Flash 回填在页图释放前裁出这些位图，并用原始标签保留其用途。
+            block["type"] = BlockType.IMAGE
+            block["sub_type"] = label
         regions.append(_LayoutRegion(block, point, item.get("angle") is not None, []))
     return regions
 

@@ -1,3 +1,4 @@
+# Copyright (c) Opendatalab. All rights reserved.
 """仅由控制台入口启用的稳定版检查；网络和缓存操作均不阻塞命令退出。"""
 
 from __future__ import annotations

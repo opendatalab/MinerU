@@ -57,10 +57,13 @@ def _predict_pages(
             logger.warning("Flash TXT kept native layout for page {}: {}", rendered[0][0] + 1, exc)
             return
         logger.warning("Flash layout batch failed; retrying {} pages separately: {}", len(rendered), exc)
-        for entry in rendered:
-            yield from _predict_pages(layout_model, device, [entry])
     else:
         yield from zip(rendered, predictions, strict=True)
+        return
+
+    # 先离开异常处理，让失败前向的栈帧释放张量，再为单页推理分配显存。
+    for entry in rendered:
+        yield from _predict_pages(layout_model, device, [entry])
 
 
 _CONTENT_BLOCK_TYPES = frozenset({"text", "paragraph_title", "doc_title", "code", "list", "table"})

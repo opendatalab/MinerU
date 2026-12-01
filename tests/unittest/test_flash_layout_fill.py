@@ -1,10 +1,14 @@
 # Copyright (c) Opendatalab. All rights reserved.
 """验证按 PP 页级框回填原生内容，并保留 Flash 视觉输出。"""
 
+from base64 import b64decode
 from io import BytesIO
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
+from PIL import Image
+from docvortex.analyzers.native import PdfModel
 from docvortex.document.pdf import PDFDocument
 from docvortex.postprocess.document import model_json_to_middle_json
 from docvortex.render import render_html
@@ -12,12 +16,56 @@ from docvortex.schema import ModelJson
 from reportlab.pdfbase.pdfmetrics import stringWidth
 from reportlab.pdfgen.canvas import Canvas
 
+from mineru.backend.analysis.pdf import flash_layout
 from mineru.backend.analysis.pdf.flash_layout_fill import fill_flash_layout_page
 
 
 def _layout_item(label: str, bbox: tuple[int, int, int, int]) -> dict[str, Any]:
     """构造与 PP 输出字段一致的视觉页面像素框。"""
     return {"label": label, "bbox": list(bbox)}
+
+
+def test_refill_preserves_raster_margins_after_closing_pdf(monkeypatch: pytest.MonkeyPatch) -> None:
+    """原生保留的两张边缘图片经过整页替换后仍可导出，旁边的文字页眉页脚继续回填。"""
+    buffer = BytesIO()
+    pdf = Canvas(buffer, pagesize=(200, 200))
+    for y, color, text in ((175, "red", "Header"), (7, "blue", "Footer")):
+        with Image.new("RGB", (32, 18), color) as bitmap:
+            pdf.drawInlineImage(bitmap, 10, y)
+        pdf.drawString(65, y + 3, text)
+    pdf.drawString(30, 100, "Body")
+    pdf.save()
+
+    items = [
+        _layout_item("header_image", (10, 7, 42, 25)),
+        _layout_item("header", (60, 4, 130, 28)),
+        _layout_item("text", (20, 85, 100, 110)),
+        _layout_item("footer", (60, 172, 130, 196)),
+        _layout_item("footer_image", (10, 175, 42, 193)),
+    ]
+    monkeypatch.setenv("MINERU_PDF_RENDER_DPI", "72")
+    monkeypatch.setenv("MINERU_PDF_AUTO_UPSCALE", "false")
+    layout_model = Mock(batch_predict=Mock(return_value=[items]))
+    monkeypatch.setattr(flash_layout, "_load_layout_model", Mock(return_value=("cpu", layout_model)))
+    with PDFDocument(buffer.getvalue()) as document:
+        pages = PdfModel().predict(document)
+        assert sum(block["type"] == "image" for block in pages[0]) == 2
+        assert flash_layout.replace_flash_layout_pages(document, pages, [0], batch_size=1) == {0}
+
+    model = ModelJson(
+        pages=pages, page_index_map=[], metadata={"file_suffix": "pdf", "producer": {"name": "mineru", "version": "test"}}
+    )
+    html = render_html(model_json_to_middle_json(model), standalone=False)
+    header_image, header, body, footer, footer_image = pages[0]
+    for block, label, color in ((header_image, "header_image", (255, 0, 0)), (footer_image, "footer_image", (0, 0, 255))):
+        assert block["type"] == "image" and block["sub_type"] == label
+        uri = block["image_base64"]
+        assert uri in html
+        with Image.open(BytesIO(b64decode(uri.split(",", 1)[1]))) as crop:
+            assert crop.size == (32, 18)
+            assert crop.getpixel((16, 9)) == pytest.approx(color, abs=2)
+    for block, label, text in ((header, "header", "Header"), (body, "text", "Body"), (footer, "footer", "Footer")):
+        assert block["type"] == label and block["content"] == [{"type": "text", "content": text}]
 
 
 def test_refill_uses_pp_order_native_lines_links_and_tables() -> None:

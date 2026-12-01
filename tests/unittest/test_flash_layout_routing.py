@@ -1,5 +1,6 @@
 """验证 Flash/TXT 页清单的批处理、成品替换与异常隔离。"""
 
+import weakref
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -22,6 +23,28 @@ def test_layout_initialization_failure_keeps_native_and_skips_render(monkeypatch
     assert flash_layout.replace_flash_layout_pages(MagicMock(), pages, [0], 1) == set()
     assert pages == [[{"type": "text", "content": "native text"}]]
     render.assert_not_called()
+
+
+def test_single_page_retries_release_failed_batch_allocation() -> None:
+    """通过弱引用检查批次栈帧占用的资源在每次单页重试前已释放。"""
+    allocation = None
+
+    def predict(images: list[Image.Image], batch_size: int) -> list[list[dict]]:
+        """模拟批量前向分配资源后失败，单页在资源释放后可以正常推理。"""
+        nonlocal allocation
+        if batch_size > 1:
+            batch_tensor = Image.new("L", (1, 1))
+            allocation = weakref.ref(batch_tensor)
+            raise MemoryError("batch too large")
+        assert allocation is not None and allocation() is None
+        return [[{"label": "text"}]]
+
+    model = MagicMock(batch_predict=predict)
+    with Image.new("L", (1, 1)) as first, Image.new("L", (1, 1)) as second:
+        rendered = [(0, {"img_pil": first}), (1, {"img_pil": second})]
+        assert list(flash_layout._predict_pages(model, "cpu", rendered)) == [
+            (entry, [{"label": "text"}]) for entry in rendered
+        ]
 
 
 @pytest.mark.parametrize(
