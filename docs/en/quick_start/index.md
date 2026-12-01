@@ -1,78 +1,92 @@
+---
+hide: [navigation]
+---
+
 # Quick Start
 
-Install MinerU 4.x, verify local parsing with a small file, and open the resulting Markdown.
+Install MinerU 4.x, convert your first PDF, and inspect the resulting Markdown.
 
 ## Install MinerU
 
-The MinerU package supports Python `>=3.11,<3.15`. Python 3.12 is a practical starting point for a new environment. Optional engines such as vLLM, LMDeploy, and Torch have additional wheel, OS, and driver constraints; the package's Python range does not guarantee every engine supports that entire range.
+MinerU supports Python `>=3.11,<3.15`. Python 3.12 is recommended for a new environment.
 
 ```bash
 uv venv --python 3.12 .venv
 ```
 
-Activate on Linux / macOS:
+Activate the environment:
 
-```bash
-source .venv/bin/activate
-```
+=== "Linux / macOS"
 
-Activate in Windows PowerShell:
+    ```bash
+    source .venv/bin/activate
+    ```
 
-```powershell
-.venv\Scripts\Activate.ps1
-```
+=== "Windows PowerShell"
+
+    ```powershell
+    .venv\Scripts\Activate.ps1
+    ```
 
 Install the latest published 4.x base package:
 
-```bash
-uv pip install -U "mineru>=4.0,<5"
-```
+=== "uv (Recommended)"
 
-Alternatively, run `python -m pip install -U "mineru>=4.0,<5"` in the activated environment. A package mirror can be selected with the installer's `-i` option.
+    ```bash
+    uv pip install -U "mineru>=4.0,<5"
+    ```
 
-The base package includes the WebUI, ONNX small-model runtime, and llama.cpp VLM. Apple Silicon automatically includes Torch dependencies. For Torch small models or higher-throughput VLM serving, see [extension modules](extension_modules.md) for the `torch` and `full` extras. Do not use 3.x extras.
+=== "pip"
 
-To identify an accelerator or prepare inference models, see [deployment](../deployment/index.md).
+    ```bash
+    python -m pip install -U "mineru>=4.0,<5"
+    ```
+
+**For most setups, the default installation is all you need**—the base package already bundles the WebUI, ONNX small-model runtime, and llama.cpp VLM (with Torch automatically included on Apple Silicon):
+
+- **Cross-platform support**: Works on **Windows, Linux, and macOS**.
+- **Broad GPU acceleration with CPU fallback**: Accelerates inference on mainstream **discrete and integrated GPUs** from **NVIDIA, AMD, and Intel** (as well as Apple Silicon). When no compatible GPU is available, MinerU runs directly on **CPU**.
+- **High-throughput serving (NVIDIA only)**: Only **NVIDIA GPU** deployments that require high-throughput serving need the `full` extra (or `torch` for Torch small models) via [extension modules](extension_modules.md). Do not use legacy 3.x extras.
+
+!!! tip "Package mirrors and engine compatibility"
+    In mainland China, append `-i https://mirrors.aliyun.com/pypi/simple` to either install command. Optional engines (vLLM, LMDeploy, and Torch) depend on Python version, OS, and driver wheel support. To inspect accelerators or plan a server deployment, see [deployment](../deployment/index.md).
 
 ## First conversion
 
-In an empty directory, create a small document and convert it to Markdown with the stateless CLI. The native HTML parser runs without a model download.
-
-```bash
-python -c "from pathlib import Path; Path('report.html').write_text('<h1>MinerU</h1><p>First conversion.</p>', encoding='utf-8')"
-mineru-kit parse report.html -o report.md --tier flash
-```
-
-Open `report.md` in the same directory. It contains the heading `MinerU` and the text `First conversion.` To convert your own PDF, supply its path and the desired tier.
+Convert a local PDF to Markdown with a single command:
 
 ```bash
 mineru-kit parse document.pdf -o document.md --tier standard
 ```
 
-The first model-backed parse may download weights. For native PDF text extraction without inference models, explicitly select:
-
-```bash
-mineru-kit parse document.pdf -o document.md --tier flash --ocr-mode txt
-```
-
-This reads the PDF text layer and does not add an OCR fallback for scanned pages. Use `--ocr-mode ocr` and prepare the relevant models for scanned PDFs.
-
-Native documents and batch conversion:
+Open `document.md` in the current directory to view the parsed output. `mineru-kit parse` processes all PDF pages by default. Converting office documents or an entire folder works the same way:
 
 ```bash
 mineru-kit parse report.docx -o report.md --tier flash
 mineru-kit parse ./documents -o ./output --format zip
 ```
 
-For directories or multiple inputs, `-o` must be a directory. For single-file Markdown output, use a file path. `mineru-kit parse` defaults to all PDF pages.
+For directories or multiple inputs, `-o` must be a directory; for single-file Markdown output, pass a file path.
+
+!!! info "Model downloads (~2–3 GB)"
+    On the first model-backed run, MinerU automatically downloads the required model weights (**~2–3 GB** in total).
+
+    To download weights ahead of time, choose a mirror, or prepare an offline setup, run the `models` command manually:
+
+    ```bash
+    mineru-kit models download --tier standard
+    ```
+
+    For download sources, custom directories, and offline verification, see [Model downloads and configuration](../usage/model_source.md).
 
 ## Document library and agents
 
-To keep results, search them, or continue reading, use the same `report.html` in the [document library guide](../usage/quick_usage.md) to start the library service and add your first file. The library command `mineru parse` requests the first 10 PDF pages by default.
+To keep results, search across documents, or continue reading by locator, follow the [document library guide](../usage/quick_usage.md) to start the local service and ingest your first file. The library command `mineru parse` requests the first 10 PDF pages by default.
 
 ### Document-library telemetry
 
-Doclib includes usage and diagnostic telemetry, initially enabled. Inspect it with `mineru telemetry status` or `preview`, and use `mineru telemetry disable` to stop collection and sending. Set `MINERU_TELEMETRY_DISABLED=1` before server startup when needed. Document contents, file names, and paths are excluded; see [telemetry details](../../next/telemetry-minimum.md) for scope and controls.
+??? note "Collection and controls"
+    Doclib includes usage and diagnostic telemetry, initially enabled. Inspect it with `mineru telemetry status` or `preview`, and use `mineru telemetry disable` to stop collection and sending. Set `MINERU_TELEMETRY_DISABLED=1` before server startup when needed. Document contents, file names, and paths are excluded; see [telemetry details](../../next/telemetry-minimum.md) for scope and controls.
 
 ## WebUI and API
 
@@ -101,8 +115,22 @@ Confirm a 4.x version; a development checkout may report a prerelease. For NVIDI
 
 ## Next steps
 
-- [Tiers and runtimes](../usage/tiers.md)
-- [Model downloads and configuration](../usage/model_source.md)
-- [3.x → 4.0 migration](../reference/migration_4.md)
-- [4.0.x → 4.1 migration](../reference/migration_4_1.md)
-- [Official application](https://mineru.net/) and [online demos](https://huggingface.co/spaces/opendatalab/MinerU)
+<div class="grid cards mineru-pairs" markdown>
+
+-   :material-layers-outline:{ .lg .middle } **Choose a tier**
+
+    :octicons-arrow-right-24: [Tiers and runtimes](../usage/tiers.md)
+
+-   :material-download-outline:{ .lg .middle } **Prepare models**
+
+    :octicons-arrow-right-24: [Model downloads and configuration](../usage/model_source.md)
+
+-   :material-source-branch:{ .lg .middle } **Migrate an installation**
+
+    :octicons-arrow-right-24: [3.x → 4.0 migration](../reference/migration_4.md) · [4.0.x → 4.1 migration](../reference/migration_4_1.md)
+
+-   :material-web:{ .lg .middle } **Try MinerU online**
+
+    :octicons-arrow-right-24: [Live Demo](../demo/index.md) · [Official application](https://mineru.net/)
+
+</div>

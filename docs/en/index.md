@@ -1,30 +1,140 @@
-# MinerU
+---
+title: MinerU
+hide:
+  - navigation
+  - toc
+---
 
-![MinerU](../images/MinerU-logo.png){ width="300" }
+<section class="mineru-hero" markdown>
 
-MinerU converts PDFs, images, and office documents into Markdown and structured data. Review results alongside the source in a browser, convert a folder locally, or call the parser from your application.
+<span class="mineru-hero__pill">MinerU 4.x · Open-Source Document Parsing Engine</span>
+
+![MinerU](../images/MinerU-logo-light.png#only-light){ .mineru-hero__logo width=1056 height=306 }
+![MinerU](../images/MinerU-logo-dark.png#only-dark){ .mineru-hero__logo width=1056 height=306 }
+
+# Turn complex PDFs, images, and office documents into AI-ready Markdown and structured data { #mineru .mineru-hero__title }
+
+<p class="mineru-hero__subtitle">Inspect results alongside the source in WebUI, convert files locally in batch, integrate via Python SDK or HTTP API, and power Agent workflows with a searchable document library.</p>
+
+<div class="mineru-hero__formats">
+  <span class="mineru-hero__formats-label">Supported Formats</span>
+  <span class="mineru-format-chip mineru-format-chip--primary">PDF</span>
+  <span class="mineru-format-chip mineru-format-chip--primary">Images</span>
+  <span class="mineru-format-chip">Word (DOC/DOCX)</span>
+  <span class="mineru-format-chip">PPT (PPT/PPTX)</span>
+  <span class="mineru-format-chip">Excel (XLS/XLSX)</span>
+  <span class="mineru-format-chip">HTML / MHTML</span>
+  <span class="mineru-format-chip">EPUB</span>
+  <span class="mineru-format-chip">OFD</span>
+  <span class="mineru-format-chip">RTF / ODF</span>
+  <span class="mineru-format-chip">CSV / TSV</span>
+</div>
+
+<p class="mineru-hero__actions" markdown>
+[:material-rocket-launch: Quick Start](quick_start/index.md){ .md-button .md-button--primary }
+[:material-play-circle-outline: Live Demo](demo/index.md){ .md-button }
+[:material-web: Official App](https://mineru.net/){ .md-button target="_blank" rel="noopener" }
+</p>
+
+<p class="mineru-hero__badges" markdown>
+[![GitHub Stars](https://img.shields.io/github/stars/opendatalab/MinerU?style=flat-square&logo=github&color=38bdf8)](https://github.com/opendatalab/MinerU)
+[![PyPI version](https://img.shields.io/pypi/v/mineru?style=flat-square&color=2563eb)](https://pypi.org/project/mineru/)
+[![Python versions](https://img.shields.io/pypi/pyversions/mineru?style=flat-square&color=0f766e)](https://pypi.org/project/mineru/)
+[![License](https://img.shields.io/badge/license-MinerU_Open_Source-475569?style=flat-square)](https://github.com/opendatalab/MinerU/blob/master/LICENSE.md)
+[![MinerU2.5 Pro paper](https://img.shields.io/badge/arXiv-MinerU2.5_Pro-b31b1b?style=flat-square&logo=arxiv)](https://arxiv.org/abs/2604.04771)
+[![Colab demo](https://img.shields.io/badge/Colab-Try_Now-f9ab00?style=flat-square&logo=googlecolab)](https://colab.research.google.com/gist/myhloli/a3cb16570ab3cfeadf9d8f0ac91b4fca/mineru_demo.ipynb)
+</p>
+
+</section>
+
+<figure class="mineru-showcase" markdown>
+<div class="mineru-showcase__bar">MinerU 4.x WebUI · Visual Parsing &amp; Source Tracing</div>
+
+![WebUI walkthrough showing PDF page selection and source tracing](../images/webui_showcase_en.webp){ width=1440 height=864 }
+
+<figcaption class="mineru-showcase__caption" markdown>Follow the [WebUI guide](usage/webui.md) to upload a PDF and trace a parsed passage back to its source.</figcaption>
+</figure>
 
 ## Get started
 
-| What do you want to do? | Where to start |
-| --- | --- |
-| Try a document online | Open the [Hugging Face demo](https://huggingface.co/spaces/opendatalab/MinerU) and follow the [WebUI guide](usage/webui.md) to upload, review, and download the result. |
-| Convert a local file to Markdown | Follow the [quick start](quick_start/index.md) to install the base package, convert a file, and open the resulting `.md`. |
-| Parse documents from an application | Use the [Python SDK](usage/sdk_api.md) in your process, or send your [first HTTP request](usage/http_api.md) to a service. |
-| Search and revisit parsed content | Use the [document library](usage/quick_usage.md) to keep results and read passages by locator. |
+<div class="grid cards mineru-pairs" markdown>
+
+-   :material-file-eye-outline:{ .lg .middle } **Try a document online**
+
+    Upload a PDF, review recognition alongside the original page, and download the result.
+
+    :octicons-arrow-right-24: [Live Demo](demo/index.md) · [WebUI guide](usage/webui.md)
+
+-   :material-console:{ .lg .middle } **Convert a local file to Markdown**
+
+    Install the base package, convert your first file in a terminal, and open the generated `.md`.
+
+    :octicons-arrow-right-24: [Quick start](quick_start/index.md)
+
+-   :material-code-braces:{ .lg .middle } **Parse documents from an application**
+
+    Run the parser inside your Python process or submit files to a separate service.
+
+    :octicons-arrow-right-24: [Python SDK](usage/sdk_api.md) · [First HTTP request](usage/http_api.md)
+
+-   :material-bookshelf:{ .lg .middle } **Search and read with the document library**
+
+    Keep parsed files, find a passage, and give an agent its locator to resume reading.
+
+    :octicons-arrow-right-24: [Document library and agents](usage/quick_usage.md)
+
+</div>
 
 ## Overview
 
-PDFs and images support four parsing tiers. Choose Flash, Basic, Standard, or Advanced according to the layout, available hardware, and speed you need. [Tiers and runtimes](usage/tiers.md)
+<div class="grid cards mineru-pairs" markdown>
 
-MinerU uses DocVortex for local native Flash parsing of DOC/DOCX, PPT/PPTX, XLS/XLSX, RTF, ODT/ODS/ODP, EPUB, OFD, HTML/MHTML, and CSV/TSV. The parsing service, document library, and WebUI each expose their own set of exports. [Output formats](reference/output_files.md)
+-   :material-layers-outline:{ .lg .middle } **Four parsing tiers**
 
-## Releases and project resources
+    Choose Flash, Basic, Standard, or Advanced for PDFs and images based on layout complexity, speed, and hardware.
 
-The [changelog](reference/changelog.md) lists features and compatibility changes by release. For an older deployment, see the [3.x → 4.0](reference/migration_4.md) and [4.0.x → 4.1](reference/migration_4_1.md){#mineru-41-automatic-acceleration-and-updated-parsing-apis} migration guides.
+    :octicons-arrow-right-24: [Compare tiers](usage/tiers.md)
 
-[GitHub](https://github.com/opendatalab/MinerU) · [Official application](https://mineru.net/) · [Colab example](https://colab.research.google.com/gist/myhloli/a3cb16570ab3cfeadf9d8f0ac91b4fca/mineru_demo.ipynb) · [License](https://github.com/opendatalab/MinerU/blob/master/LICENSE.md)
+-   :material-file-multiple-outline:{ .lg .middle } **Native document formats**
 
-Technical reports include [MinerU](https://arxiv.org/abs/2409.18839), [MinerU2.5](https://arxiv.org/abs/2509.22186), and [MinerU2.5 Pro](https://arxiv.org/abs/2604.04771).
+    DocVortex runs local Flash parsing for DOC/DOCX, PPT/PPTX, XLS/XLSX, RTF, ODT/ODS/ODP, EPUB, OFD, HTML/MHTML, CSV/TSV.
 
-[![PyPI version](https://img.shields.io/pypi/v/mineru)](https://pypi.org/project/mineru/) [![Python versions](https://img.shields.io/pypi/pyversions/mineru)](https://pypi.org/project/mineru/)
+    :octicons-arrow-right-24: [Convert a native file](quick_start/index.md)
+
+-   :material-file-export-outline:{ .lg .middle } **Structured outputs and exports**
+
+    Get Markdown, Structured Content, or Middle JSON. HTML, DOCX, LaTeX, EPUB, and PDF exports are available through selected interfaces.
+
+    :octicons-arrow-right-24: [Output formats by interface](reference/output_files.md)
+
+-   :material-server-network:{ .lg .middle } **Flexible deployment**
+
+    Use CPU, CUDA, Apple Silicon MPS, or WebGPU on supported hardware. Deploy with Docker or share multiple GPUs through a Router.
+
+    :octicons-arrow-right-24: [Deployment guide](deployment/index.md)
+
+</div>
+
+## Releases, research, and community {#releases-and-project-resources}
+
+<div class="grid cards mineru-resources" markdown>
+
+-   :material-source-branch:{ .lg .middle } **Releases and migration**
+
+    Read the [changelog](reference/changelog.md) for features and compatibility changes, or pick the guide for your installed version.
+
+    :octicons-arrow-right-24: [3.x → 4.0](reference/migration_4.md) · [4.0.x → 4.1](reference/migration_4_1.md){#mineru-41-automatic-acceleration-and-updated-parsing-apis}
+
+-   :material-text-box-search-outline:{ .lg .middle } **Technical reports**
+
+    Follow the evolution of the parser in [MinerU](https://arxiv.org/abs/2409.18839) · [MinerU2.5](https://arxiv.org/abs/2509.22186) · [MinerU2.5 Pro](https://arxiv.org/abs/2604.04771).
+
+    :octicons-arrow-right-24: [Run the Colab notebook](https://colab.research.google.com/gist/myhloli/a3cb16570ab3cfeadf9d8f0ac91b4fca/mineru_demo.ipynb)
+
+-   :material-account-group-outline:{ .lg .middle } **Open-source community**
+
+    MinerU grew out of InternLM and OpenDataLab. Join us on [GitHub](https://github.com/opendatalab/MinerU) or try the [official app](https://mineru.net/).
+
+    :octicons-arrow-right-24: [Discord](https://discord.gg/Tdedn9GTXq) · [WeChat](https://mineru.net/community-portal/?aliasId=3c430f94) · [License](https://github.com/opendatalab/MinerU/blob/master/LICENSE.md)
+
+</div>

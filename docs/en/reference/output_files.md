@@ -200,3 +200,10 @@ result.save(FileBasedDataWriter("output"))
 PDF `ParseResult.to_dict()` / `to_json()` still omit block `image_base64`, so standalone structural JSON is not a complete result package. `save(writer)` neither recrops nor rotates images and rejects unresolved asset references before writing, without reading the working directory or fetching network resources. With `include_images=True`, the API client restores direct images and images embedded in visual HTML from the ZIP. Gradio reuses those assets; PDF export needs only MiddleJson and the images, without the source PDF or ModelJson. `include_images=False` retains structural-only reading. Regenerate historical incomplete or incorrectly materialized results.
 
 When you check layout in the WebUI, region boxes appear over the source preview. The PDF from the download menu is rendered from the saved result. See [source tracing in the WebUI](../usage/webui.md#source-tracing).
+
+<figure class="mineru-figure mineru-figure--layout" markdown>
+
+![Example PDF page annotated with layout regions and reading-order indices](../../images/layout_example.png){ loading=lazy width=1014 height=1317 }
+
+<figcaption>On this two-column page, pink marks body text, blue marks headings, and green marks equations. Follow the red indices down the left column (1–4), then through the right column (5–16).</figcaption>
+</figure>

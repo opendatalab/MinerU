@@ -186,3 +186,10 @@ result.save(FileBasedDataWriter("output"))
 PDF 的 `ParseResult.to_dict()` / `to_json()` 仍省略块中的 `image_base64`，因此独立结构 JSON 不等于携带素材的结果包。`save(writer)` 不重新裁图或旋转图片；已有路径却缺少字节时在写出前失败，不隐式读取当前目录或网络。API 客户端设置 `include_images=True` 后，从 ZIP 恢复直接图片和视觉 HTML 内嵌图片；Gradio 复用这些素材，PDF 导出只需 MiddleJson 与图片文件，无需源 PDF 或 ModelJson。`include_images=False` 保持结构读取行为。历史错误结果包需要重新生成。
 
 在 WebUI 中核对布局时，区域框直接叠加在原文预览上。下载菜单中的 PDF 由保存的解析结果渲染。操作步骤见 [WebUI 原文定位](../usage/webui.md#source-tracing)。
+
+<figure class="mineru-figure mineru-figure--layout" markdown>
+
+![示例 PDF 上叠加的版面区域和阅读顺序编号](../../images/layout_example.png){ loading=lazy width=1014 height=1317 }
+
+<figcaption>这张双栏页面中，粉色框为正文，蓝色框为标题，绿色框为公式。红色编号标出阅读顺序：先读左栏的 1–4，再读右栏的 5–16。</figcaption>
+</figure>

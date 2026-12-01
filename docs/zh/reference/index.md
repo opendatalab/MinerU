@@ -2,11 +2,27 @@
 
 ## SDK 与 HTTP 接口 {#_2}
 
-| 调用方式 | 何时使用 | 参考 |
-| --- | --- | --- |
-| Python SDK | 在 Python 中直接解析或连接已有服务，得到 `ParseResult` | [示例与参数](../usage/sdk_api.md) |
-| Tasks API | 提交一个或多个文件，逐个查询、取消或下载结果 | [第一次 HTTP 请求](../usage/http_api.md) · [字段、状态与错误](../usage/tasks.md) |
-| file-parse | 向独立服务上传单文件，等待附件或凭请求 ID 恢复 | [表单字段与恢复流程](../usage/file_parse.md) |
+<div class="grid cards" markdown>
+
+-   :material-language-python:{ .lg .middle } **Python SDK**
+
+    在 Python 中直接解析或连接已有服务，得到 `ParseResult`
+
+    :octicons-arrow-right-24: [示例与参数](../usage/sdk_api.md)
+
+-   :material-api:{ .lg .middle } **Tasks API**
+
+    提交一个或多个文件，逐个查询、取消或下载结果
+
+    :octicons-arrow-right-24: [第一次 HTTP 请求](../usage/http_api.md) · [字段、状态与错误](../usage/tasks.md)
+
+-   :material-file-download-outline:{ .lg .middle } **file-parse**
+
+    向独立服务上传单文件，等待附件或凭请求 ID 恢复
+
+    :octicons-arrow-right-24: [表单字段与恢复流程](../usage/file_parse.md)
+
+</div>
 
 ## 输出与开发参考 {#_3}
 

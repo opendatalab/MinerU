@@ -18,6 +18,9 @@ Or install the platform-specific inference engine:
 uv pip install -U "mineru[full]>=4.0,<5"
 ```
 
+!!! note "Windows notes"
+    The base package already supports GPU acceleration on mainstream NVIDIA, AMD, and Intel GPUs on Windows. If you install `mineru[torch]` or `mineru[full]` for **NVIDIA CUDA acceleration or high-throughput serving on Windows**, you must also install **CUDA** and a **CUDA-enabled PyTorch build**—see [Windows CUDA acceleration](../faq/index.md#windows-cuda-acceleration). If you plan to deploy vLLM via WSL2 for peak throughput, read [Deploying with WSL2 on Windows](../faq/index.md#windows-wsl2) first (`full` is required in WSL2).
+
 `all` composes `full`. `core`, `pipeline`, `vlm`, `vllm`, `lmdeploy`, and `gradio` are no longer MinerU 4.0 extras. Tier names are not extras either.
 
 ## Optional engine constraints

@@ -2,13 +2,39 @@
 
 ## 按任务选择入口 {#_2}
 
-| 想得到的结果 | 使用方式 |
-| --- | --- |
-| 一个文件或整个目录的 Markdown、Middle JSON 或 ZIP | 用 `mineru-kit parse` 做[第一次转换](../quick_start/index.md)。命令默认处理 PDF 全部页，将产物写到 `-o` 指定的位置。 |
-| 在浏览器里对照原文检查识别结果 | 打开 [WebUI](webui.md)，选择文件和页范围，点击原文或解析结果双向定位。 |
-| 保存解析缓存、搜索文档并继续阅读 | 用 `mineru parse` 将文件加入[文档库](quick_usage.md)，再用 `mineru search` 和 `mineru read` 访问已有内容。 |
-| 在程序中处理文档 | 选择[本地或远程 Python SDK](sdk_api.md)、[异步 Tasks](tasks.md) 或[单文件同步接口](file_parse.md)。 |
-| 把结果交给现有应用或工作流 | 在[第三方集成](integrations.md)查看 n8n 下载模板和各历史教程的适用范围。 |
+<div class="grid cards" markdown>
+
+-   :material-console:{ .lg .middle } **转换文件或目录**
+
+    用 `mineru-kit parse` 导出 Markdown、Middle JSON 或 ZIP。默认解析 PDF 全部页，`-o` 指定输出位置。
+
+    :octicons-arrow-right-24: [第一次转换](../quick_start/index.md)
+
+-   :material-file-eye-outline:{ .lg .middle } **在浏览器核对原文**
+
+    选择文件和页范围，点击原文或解析结果即可双向定位。
+
+    :octicons-arrow-right-24: [WebUI 操作指南](webui.md)
+
+-   :material-bookshelf:{ .lg .middle } **保存、搜索与续读**
+
+    用 `mineru parse` 将文件入库，再用 `mineru search` 和 `mineru read` 访问缓存内容。
+
+    :octicons-arrow-right-24: [文档库与 Agent 阅读](quick_usage.md)
+
+-   :material-code-braces:{ .lg .middle } **在程序中处理文档**
+
+    Python 可在本地解析或连接远程服务。HTTP 调用可选择异步批次或同步返回单个附件。
+
+    :octicons-arrow-right-24: [Python SDK](sdk_api.md) · [异步 Tasks](tasks.md) · [单文件同步接口](file_parse.md)
+
+-   :material-connection:{ .lg .middle } **接入现有工作流**
+
+    获取 n8n 下载模板，或查看各历史教程适用的版本与场景。
+
+    :octicons-arrow-right-24: [第三方集成](integrations.md)
+
+</div>
 
 ## 参数和排障 {#_3}
 

@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+
+{% block extrahead %}
+  {{ super() }}
+  {# Native prefetch and prerender load the destination's localized header as well as its contents. #}
+  <script type="speculationrules">
+    {
+      "prefetch": [{
+        "where": { "and": [
+          { "href_matches": "/*" },
+          { "selector_matches": "a[href$='/']" }
+        ] },
+        "eagerness": "moderate"
+      }],
+      "prerender": [{
+        "where": { "and": [
+          { "href_matches": "/*" },
+          { "selector_matches": "a[href$='/']" }
+        ] },
+        "eagerness": "conservative"
+      }]
+    }
+  </script>
+{% endblock %}
