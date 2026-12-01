@@ -2,6 +2,16 @@
 
 This document records the release history of MinerU, including major capability changes, compatibility updates, and notable fixes.
 
+## 4.3.0
+
+- **Improve Flash native PDF parsing**: Automatically fall back to a layout model based on per-page pseudo-confidence. About 7% of pages in the sample set use the layout model, significantly improving accuracy on difficult pages with little additional overhead.
+- **Adaptive rendering for small PDF pages**: Automatically increase rendering resolution based on page dimensions to improve recognition of small-format documents.
+- **Improve table parsing**: Refine table structure and cell text recovery, automatically join text across line breaks, and preserve native bold and italic styles.
+- **Improve WebUI**: Add bidirectional scroll synchronization between source documents and parsed results, with conversion concurrency configurable at startup.
+- **Add CLI update notifications**: Check for new stable releases in the background without blocking command execution. Notifications can be disabled.
+
+**Dependency update**: Raise the minimum DocVortex version to `0.7.2`.
+
 ## 4.2.3
 
 - **Add per-file execution timeouts and managed recovery**. WebUI, Router, and API Server support `--task-timeout`, defaulting to `3600` seconds from acquiring an execution slot through parsing and server-side artifact packaging. Timed-out tasks return `task_timeout`. A standalone API stops accepting new work and relies on its deployment host to recreate the service. Router supervises local workers from the parent process, reclaims timed-out workers and model subprocesses, and restarts the service even when execution threads, the event loop, or cancellation cleanup stall.
