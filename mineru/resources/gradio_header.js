@@ -5,10 +5,10 @@
     let activeMenu = null;
     let pinned = false;
 
-    // 以 Header 实际宽度切换四列与两列，并限制窄屏弹层的最大宽度。
+    // 以 Header 实际宽度切换五列与两列，并限制窄屏弹层的最大宽度。
     const resize = () => {
         const width = header.getBoundingClientRect().width;
-        header.classList.toggle("is-wide", width >= 560);
+        header.classList.toggle("is-wide", width >= 700);
         header.style.setProperty("--mineru-header-popover-max-width", `${Math.max(0, width - 32)}px`);
     };
     // 下一帧再写入布局，避免列数变化同时改变高度时触发 ResizeObserver 循环。
