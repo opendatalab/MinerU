@@ -379,8 +379,8 @@ def test_main_env_model_source_skips_partitioned_parallel(
 
 @pytest.mark.parametrize(
     ("offline_args", "offline_env"),
-    [(["--offline"], ""), ([], "1")],
-    ids=["flag", "env"],
+    [(["--offline"], ""), ([], "1"), ([], "true"), ([], "on"), ([], "enabled")],
+    ids=["flag", "env-1", "env-true", "env-on", "env-enabled"],
 )
 def test_main_offline_uses_local_verification_only(
     monkeypatch: pytest.MonkeyPatch,
@@ -404,6 +404,28 @@ def test_main_offline_uses_local_verification_only(
 
     assert ensure_calls == [{"source": "local"}]
     assert argv[argv.index("-m") + 1] == str(tmp_path / "repo" / "main.gguf")
+
+
+@pytest.mark.parametrize("offline_env", ["0", "false", "off", "disabled"])
+def test_main_falsy_offline_env_keeps_online_resolution(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    offline_env: str,
+) -> None:
+    """LLAMA_ARG_OFFLINE=0/false 等非真值对齐 llama.cpp，不触发本地强校验离线模式。"""
+    ensure_calls: list[dict[str, object]] = []
+
+    def _ensure(**kwargs: object) -> Path:
+        ensure_calls.append(kwargs)
+        return tmp_path / "repo"
+
+    repo = SimpleNamespace(name="mineru-test-model", ensure=_ensure, paths={"main": "main.gguf", "mmproj": "mmproj.gguf"})
+    monkeypatch.setenv("LLAMA_ARG_OFFLINE", offline_env)
+
+    _run_main(monkeypatch, tmp_path, capsys, [], repo=repo)
+
+    assert ensure_calls == [{}]
 
 
 def test_main_offline_without_cached_model_fails_fast(
