@@ -49,6 +49,94 @@ def test_interpolate_env_rejects_missing_required_value(monkeypatch: pytest.Monk
         _interpolate_env("${MINERU_TEST_MISSING}")
 
 
+@pytest.mark.parametrize(
+    ("template", "env_value", "expected"),
+    [
+        ("${MINERU_TEST_VAR}", "", ""),
+        ("${MINERU_TEST_VAR}", "custom", "custom"),
+        ("${MINERU_TEST_VAR:-fallback}", None, "fallback"),
+        ("${MINERU_TEST_VAR:-fallback}", "", "fallback"),
+        ("${MINERU_TEST_VAR:-fallback}", " ", " "),
+        ("${MINERU_TEST_VAR:-fallback}", "custom", "custom"),
+        ("${MINERU_TEST_VAR:-'quoted-fallback'}", "", "quoted-fallback"),
+        ("${MINERU_TEST_VAR-fallback}", None, "fallback"),
+        ("${MINERU_TEST_VAR-fallback}", "", ""),
+        ("${MINERU_TEST_VAR-fallback}", " ", " "),
+        ("${MINERU_TEST_VAR-fallback}", "custom", "custom"),
+        ("${MINERU_TEST_VAR-'quoted-fallback'}", None, "quoted-fallback"),
+        ("${MINERU_TEST_VAR-'quoted-fallback'}", "", ""),
+        ("${MINERU_TEST_VAR:-}", None, ""),
+        ("${MINERU_TEST_VAR:-}", "", ""),
+        ("${MINERU_TEST_VAR-}", None, ""),
+        ("${MINERU_TEST_VAR-}", "", ""),
+        ("${MINERU_TEST_VAR:--20000}", None, "-20000"),
+        ("${MINERU_TEST_VAR:--20000}", "", "-20000"),
+        ("${MINERU_TEST_VAR--20000}", None, "-20000"),
+        ("${MINERU_TEST_VAR--20000}", "", ""),
+    ],
+)
+def test_interpolate_env_distinguishes_colon_dash_and_dash_defaults(
+    monkeypatch: pytest.MonkeyPatch,
+    template: str,
+    env_value: str | None,
+    expected: str,
+) -> None:
+    """验证 :- 在未设置或空串时回退默认值，而 - 仅在未设置时回退、空串保留覆盖。"""
+    if env_value is None:
+        monkeypatch.delenv("MINERU_TEST_VAR", raising=False)
+    else:
+        monkeypatch.setenv("MINERU_TEST_VAR", env_value)
+
+    assert _interpolate_env(template) == expected
+
+
+def test_interpolate_env_handles_nested_colon_dash_and_dash_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    """验证嵌套插值同时组合 :- 与 - 时逐层保持各自语义。"""
+    monkeypatch.setenv("MINERU_TEST_OUTER", "")
+    monkeypatch.setenv("MINERU_TEST_INNER", "")
+    assert _interpolate_env("${MINERU_TEST_OUTER:-${MINERU_TEST_INNER-fallback}}") == ""
+    assert _interpolate_env("${MINERU_TEST_OUTER-${MINERU_TEST_INNER:-fallback}}") == ""
+
+    monkeypatch.delenv("MINERU_TEST_INNER", raising=False)
+    assert _interpolate_env("${MINERU_TEST_OUTER:-${MINERU_TEST_INNER-fallback}}") == "fallback"
+
+    monkeypatch.delenv("MINERU_TEST_OUTER", raising=False)
+    monkeypatch.setenv("MINERU_TEST_INNER", "")
+    assert _interpolate_env("${MINERU_TEST_OUTER-${MINERU_TEST_INNER:-fallback}}") == "fallback"
+
+
+def test_load_effective_config_interpolation_empty_env_defaults_and_overrides(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """验证 YAML 中 :- 在空环境变量下回退默认值，- 允许空环境变量清空默认值。"""
+    config_file = tmp_path / "config.yaml"
+    config_file.write_text(
+        """
+doclib:
+  endpoint_path: ${MINERU_TEST_ENDPOINT_PATH:-fallback.endpoint}
+model:
+  vlm:
+    server_url: ${MINERU_TEST_VLM_URL-http://127.0.0.1:30000/v1}
+""",
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("MINERU_DOCLIB_ENDPOINT_PATH", raising=False)
+    monkeypatch.delenv("MINERU_MODEL_VLM_SERVER_URL", raising=False)
+    monkeypatch.setenv("MINERU_HOME", str(tmp_path))
+    monkeypatch.setenv("MINERU_CONFIG", str(config_file))
+    monkeypatch.setenv("MINERU_TEST_ENDPOINT_PATH", "")
+    monkeypatch.setenv("MINERU_TEST_VLM_URL", "")
+
+    loaded = _load_effective_config()
+    assert loaded.config.doclib.endpoint_path == "fallback.endpoint"
+    assert loaded.config.model.vlm.server_url == ""
+
+    monkeypatch.delenv("MINERU_TEST_VLM_URL", raising=False)
+    loaded_default = _load_effective_config()
+    assert loaded_default.config.doclib.endpoint_path == "fallback.endpoint"
+    assert loaded_default.config.model.vlm.server_url == "http://127.0.0.1:30000/"
+
+
 def test_load_config_reads_yaml_and_interpolates_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("MINERU_TEST_DATA", str(tmp_path / "data"))
     config_file = tmp_path / "config.yaml"
