@@ -14,8 +14,7 @@ Open the address printed in the terminal.
     The local WebUI and its managed worker each default to one concurrent conversion.
     For example, `mineru-kit webui --concurrency 4` sets both limits to four.
     With `--api-url`, the existing service schedules requests. An explicit limit
-    applies only to this WebUI. The Hugging Face demo also delegates GPU scheduling to
-    ZeroGPU by default. Set `MINERU_WEBUI_CONCURRENCY` to a positive integer to cap
+    applies only to this WebUI. Set `MINERU_WEBUI_CONCURRENCY` to a positive integer to cap
     the web UI and its Gradio API together. The CLI option takes precedence.
     `--api-server-concurrency` is an alias for `--concurrency`.
 

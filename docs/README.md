@@ -26,6 +26,24 @@ WebUI 操作、Router 部署分别在 `usage/webui.md` 和 `deployment/router.md
 
 ## 验证
 
+### 仓库统计发布
+
+- `Docs` 工作流每 3 小时更新一次 `gh-pages/repo-stats.json`（UTC 0、3、6、9、12、15、18、21 时的第 17 分钟），也支持从 `master` 手动运行。
+  定时任务只提交这个 JSON，数据不变时跳过提交；不会回写 `master` 或重新构建文档。
+- API 读取使用 Actions 的只读 `GITHUB_TOKEN`，发布沿用 `RELEASE_TOKEN`；后者的推送才能触发分支式 Pages 发布。
+- 正常文档发布和统计更新共用 `docs-gh-pages` 排队锁。正常发布在锁内读取上次统计、刷新 JSON 并将快照嵌入 HTML，
+  避免全量部署删除缓存。首次发布没有旧快照且 GitHub 不可用时发布失败；已有有效快照时记录警告并继续文档发布。
+- 定时请求失败会使任务失败，并保留已发布数据。`updated_at` 表示当前统计快照生成时间，内容未变化时保持不变。
+- 浏览器先展示页面内嵌或本地保存的有效快照，再读取同站 JSON；成功结果缓存一小时，失败不清空已有统计。
+  中英文、深层页面和移动导航共用同一个根目录 JSON，浏览器不再请求 GitHub API。
+- 普通本地构建不访问 GitHub；需要验证完整发布产物时，在构建后运行：
+
+```bash
+python scripts/ci/docs_repo_stats.py site/repo-stats.json --embed-site site
+```
+
+### 文档检查
+
 ```bash
 uv pip install -r docs/requirements.txt
 python -m mkdocs build --strict

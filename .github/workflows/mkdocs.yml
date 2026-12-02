@@ -4,18 +4,22 @@ on:
   push:
     branches: [master, dev, next]
   pull_request:
+  schedule:
+    - cron: '17 */3 * * *'
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: docs-${{ github.event.pull_request.number || github.ref }}
+  group: docs-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   # 正式发布不在推送途中被取消；PR 和开发分支只保留最新检查。
   cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
 
 jobs:
   docs-build-check:
     name: Docs build check (no deploy)
+    if: github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
@@ -69,6 +73,8 @@ jobs:
     concurrency:
       group: docs-gh-pages
       cancel-in-progress: false
+      # 保留所有等待中的发布，统计任务不能挤掉文档部署。
+      queue: max
     steps:
       - name: Require release token
         env:
@@ -90,5 +96,66 @@ jobs:
         with:
           python-version: '3.12'
       - uses: astral-sh/setup-uv@v7
+      - name: Refresh repository statistics and embed the fallback snapshot
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git fetch --no-tags --depth=1 origin gh-pages:refs/remotes/origin/gh-pages
+          if git cat-file -e origin/gh-pages:repo-stats.json 2>/dev/null; then
+            git show origin/gh-pages:repo-stats.json > previous-repo-stats.json
+          fi
+          python scripts/ci/docs_repo_stats.py site/repo-stats.json \
+            --previous previous-repo-stats.json --allow-stale --embed-site site
       - name: Publish the verified site without rebuilding
         run: uvx --from ghp-import==2.1.0 ghp-import -n -p -f site
+
+  docs-repo-stats:
+    name: Refresh published repository statistics
+    if: >-
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+      github.ref == 'refs/heads/master' && github.repository == 'opendatalab/MinerU'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: docs-gh-pages
+      cancel-in-progress: false
+      queue: max
+    steps:
+      - name: Require release token
+        env:
+          RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+        run: |
+          if [ -z "$RELEASE_TOKEN" ]; then
+            echo "RELEASE_TOKEN is empty; refusing to skip publishing." >&2
+            exit 1
+          fi
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          path: source
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          ref: gh-pages
+          path: published
+          # GITHUB_TOKEN 推送不会触发 Pages 发布，沿用文档发布令牌。
+          token: ${{ secrets.RELEASE_TOKEN }}
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Refresh the published snapshot
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python source/scripts/ci/docs_repo_stats.py published/repo-stats.json
+      - name: Publish changed statistics only
+        working-directory: published
+        run: |
+          git add -- repo-stats.json
+          if git diff --cached --quiet; then
+            echo "Repository statistics are unchanged."
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'docs: refresh repository statistics'
+          git push origin HEAD:gh-pages
