@@ -139,6 +139,7 @@ def test_launch_setup_closes_its_loop(tmp_path: Path, setup_loops: list[asyncio.
     assert len(setup_loops) == 1 and setup_loops[0].is_closed()
 
 
+@pytest.mark.xdist_group("managed_process")
 def test_real_launch_queue_and_first_interrupt(tmp_path: Path) -> None:
     """独立进程实测上传、并发排队、重新构建和首次 Ctrl+C，避免失败后遗留监听线程。"""
     script = r'''

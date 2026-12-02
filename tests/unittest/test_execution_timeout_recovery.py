@@ -10,6 +10,7 @@ import subprocess
 import sys
 import time
 import zipfile
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -372,6 +373,7 @@ def test_failed_process_cleanup_preserves_worker_ownership(monkeypatch: pytest.M
 
     def fail(*args: object, **kwargs: object) -> None:
         """在真正终止边界模拟系统拒绝回收。"""
+        assert kwargs["timeout_seconds"] == 10
         raise RuntimeError("still alive")
 
     monkeypatch.setattr(workers, "stop_process_tree", fail)
@@ -443,6 +445,7 @@ def test_windows_job_reaps_children_after_parent_exit(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX 托管子进程故障注入")
+@pytest.mark.xdist_group("managed_process")
 @pytest.mark.parametrize("failure", ["await", "cleanup", "event_loop"])
 def test_real_worker_timeout_then_real_pdf_parse(
     tmp_path: Path,
@@ -472,6 +475,8 @@ def test_real_worker_timeout_then_real_pdf_parse(
     app = create_app(settings)
     with TestClient(app) as client:
         worker = app.state.worker_pool.workers[0]
+        # 只缩短这个托管实例的退出预算，仍走真实控制通道、信号升级和进程组回收。
+        monkeypatch.setattr(worker.local_worker, "stop", partial(worker.local_worker.stop, timeout_seconds=2))
         old_pid = worker.local_worker.process.pid
         old_temporary_root = Path(worker.local_worker.temp_dir.name)
         submitted_at = time.monotonic()

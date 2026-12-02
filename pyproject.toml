@@ -91,6 +91,7 @@ test = [
     "lxml>=4.0.0,<7.0.0",
     "pytest",
     "pytest-cov",
+    "pytest-xdist",
     "coverage",
     "fuzzywuzzy",
 ]
