@@ -1,3 +1,4 @@
+# Copyright (c) Opendatalab. All rights reserved.
 """在目标目录内写临时文件，写完后原子替换。"""
 
 from __future__ import annotations
