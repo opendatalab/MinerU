@@ -25,7 +25,7 @@ from mineru.model.runtime import hybrid as hybrid_runtime
 
 def _window_probe(monkeypatch: pytest.MonkeyPatch, failure: str = "") -> SimpleNamespace:
     """隔离推理模型，保留真实数组、表格裁图和素材编码以检查窗口边界。"""
-    probe = SimpleNamespace(arrays=[], crops=[], images=[], events=[])
+    probe = SimpleNamespace(arrays=[], crops=[], images=[], events=[], flash_table_pages=0)
     original_collect = window._collect_table_items
     original_attach = window._attach_visual_block_images
 
@@ -49,11 +49,18 @@ def _window_probe(monkeypatch: pytest.MonkeyPatch, failure: str = "") -> SimpleN
         fail_at("layout")
         return [[{"label": "table", "bbox": [0, 0, 20, 20]}]]
 
-    def collect(layouts: list[list[dict[str, Any]]], arrays: list[np.ndarray]) -> list[dict[str, Any]]:
-        """只用弱引用观察独立页图数组及由真实函数产生的表格裁图。"""
-        probe.arrays.extend(weakref.ref(array) for array in arrays)
-        items = original_collect(layouts, arrays)
-        probe.crops.extend(weakref.ref(item["table_img"]) for item in items)
+    def collect(layouts: list[list[dict[str, Any]]], images: list[np.ndarray | Image.Image]) -> list[dict[str, Any]]:
+        """记录页图类型，并检查 Flash 表格裁片拥有独立像素。"""
+        probe.arrays.extend(weakref.ref(image) for image in images if isinstance(image, np.ndarray))
+        probe.flash_table_pages += sum(isinstance(image, Image.Image) for image in images)
+        items = original_collect(layouts, images)
+        for item in items:
+            crop = item["table_img"]
+            if isinstance(images[item["page_idx"]], Image.Image):
+                assert crop.base is None
+                assert crop.shape == (20, 20, 3)
+                assert tuple(crop[0, 0]) == (255, 0, 0)
+            probe.crops.append(weakref.ref(crop))
         return items
 
     def blocks(*_args: Any, **_kwargs: Any) -> list[list[dict[str, Any]]]:
@@ -68,6 +75,13 @@ def _window_probe(monkeypatch: pytest.MonkeyPatch, failure: str = "") -> SimpleN
         """保持已有块与素材归属，模拟 OCR 异常。"""
         assert len(kwargs["np_images"]) == 1
         assert any(ref() is kwargs["np_images"][0] for ref in probe.arrays)
+        fail_at("ocr")
+        return args[2]
+
+    def flash_text(*args: Any) -> list[list[dict[str, Any]]]:
+        """Flash OCR 接收 PIL 页图，不依赖窗口级 NumPy 副本。"""
+        assert all(isinstance(image["img_pil"], Image.Image) for image in args[0])
+        assert not probe.arrays
         fail_at("ocr")
         return args[2]
 
@@ -97,7 +111,7 @@ def _window_probe(monkeypatch: pytest.MonkeyPatch, failure: str = "") -> SimpleN
     monkeypatch.setattr(stage_tables, "_apply_table_orientations", orient)
     monkeypatch.setattr(window, "_build_vl_style_layout_blocks", blocks)
     monkeypatch.setattr(window, "_process_text_and_formulas", text)
-    monkeypatch.setattr(window, "_process_flash_ocr", text)
+    monkeypatch.setattr(window, "_process_flash_ocr", flash_text)
     monkeypatch.setattr(stage_ocr, "_apply_seal_ocr", lambda *_args: None)
     monkeypatch.setattr(window, "_convert_vlm_results_to_model_list", lambda value: value)
     monkeypatch.setattr(window, "_attach_visual_block_images", attach)
@@ -128,7 +142,9 @@ def test_previous_window_arrays_die_before_next_render(monkeypatch: pytest.Monke
     probe = _window_probe(monkeypatch)
     result = _run_windows(probe, effort=effort)
     assert probe.events == ["render", "trim", "render", "trim"]
-    assert len(probe.arrays) == len(probe.crops) == 2
+    assert len(probe.arrays) == (0 if effort == "flash" else 2)
+    assert probe.flash_table_pages == (2 if effort == "flash" else 0)
+    assert len(probe.crops) == 2
     assert len(result) == 2
     for page in result:
         with Image.open(BytesIO(base64.b64decode(page[0]["image_base64"].split(",", 1)[1]))) as image:

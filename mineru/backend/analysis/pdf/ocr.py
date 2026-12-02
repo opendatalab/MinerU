@@ -5,6 +5,7 @@ from __future__ import annotations
 
 
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -72,7 +73,7 @@ def _restore_normalized_bbox(res: dict[str, Any]) -> None:
 
 
 def _collect_ocr_det_crops(
-    np_images: list[Any],
+    np_images: Iterable[np.ndarray],
     model_list: list[list[dict[str, Any]]],
     mfd_res: list[Any],
     ocr_det_type: set[str],
@@ -145,7 +146,7 @@ def _append_ocr_det_result(
 
 def _ocr_det(
     local_model_context: HybridLocalModelContext,
-    np_images: list[np.ndarray],
+    np_images: Iterable[np.ndarray],
     model_list: list[list[dict[str, Any]]],
     mfd_res: list[Any],
     need_rec_img: bool,

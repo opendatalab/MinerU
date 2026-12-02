@@ -60,20 +60,24 @@ def _get_crop_table_img(
 
 def _collect_table_items(
     images_layout_res: list[list[dict[str, Any]]],
-    np_images: list[np.ndarray],
+    page_images: Iterable[np.ndarray | Image.Image],
 ) -> list[dict[str, Any]]:
     """收集各页有效表格检测项及其裁图，供方向分类阶段批量处理。"""
     table_items = []
-    for page_idx, (layout_res, np_img) in enumerate(zip(images_layout_res, np_images)):
+    for page_idx, (layout_res, page_image) in enumerate(zip(images_layout_res, page_images)):
+        np_img = None
         for table_res in layout_res:
             if table_res.get("label") != "table":
                 continue
+            if np_img is None:
+                np_img = np.asarray(page_image)
             table_img = _get_crop_table_img(np_img=np_img, table_res_bbox=table_res["bbox"])
             if table_img.size == 0:
                 continue
             table_items.append(
                 {
-                    "table_img": table_img,
+                    # PIL 路径仅持有独立表格裁片，避免视图保留整页像素。
+                    "table_img": table_img if isinstance(page_image, np.ndarray) else table_img.copy(),
                     "layout_item": table_res,
                     "page_idx": page_idx,
                 }
