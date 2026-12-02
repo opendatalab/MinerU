@@ -22,7 +22,7 @@ from ..utils.async_utils import run_sync
 from ..utils.logger import configure_global_log_level
 from ..types import FILE_SUFFIXES, FileSuffix, MiddleJson, ModelJson, PageInfo, Tier
 from .base import DocumentParser, ParseResult
-from .pagination import prepare_image_for_mineru, prepare_pdf_for_mineru
+from .pagination import SINGLE_PAGE_IMAGE_PLAN, prepare_image_for_mineru, prepare_pdf_for_mineru
 from .tier import effort_for_tier
 
 logger = logging.getLogger(__name__)
@@ -45,6 +45,18 @@ class _PreparedInput:
     derived_pdf_bytes: bytes | None = None
     pagination_plan_json: str | None = None
     pagination_plan_sha256: str | None = None
+    single_image_plan_json: str | None = None
+
+    def result(self, middle_json: MiddleJson) -> ParseResult:
+        """单页图片记录实际编码计划，供本地或远程结果按原像素重放。"""
+        if self.single_image_plan_json is not None:
+            middle_json.extensions[SINGLE_PAGE_IMAGE_PLAN] = json.loads(self.single_image_plan_json)
+        return ParseResult(
+            middle_json=middle_json,
+            derived_pdf_bytes=self.derived_pdf_bytes,
+            pagination_plan_json=self.pagination_plan_json,
+            pagination_plan_sha256=self.pagination_plan_sha256,
+        )
 
 
 class MinerUParser(DocumentParser):
@@ -92,12 +104,7 @@ class MinerUParser(DocumentParser):
                 prepared.retained_page_indices,
                 prepared.broken_page_indices,
             )
-        return ParseResult(
-            middle_json=middle_json,
-            derived_pdf_bytes=prepared.derived_pdf_bytes,
-            pagination_plan_json=prepared.pagination_plan_json,
-            pagination_plan_sha256=prepared.pagination_plan_sha256,
-        )
+        return prepared.result(middle_json)
 
     async def parse_async(
         self,
@@ -122,12 +129,7 @@ class MinerUParser(DocumentParser):
                 prepared.retained_page_indices,
                 prepared.broken_page_indices,
             )
-        return ParseResult(
-            middle_json=middle_json,
-            derived_pdf_bytes=prepared.derived_pdf_bytes,
-            pagination_plan_json=prepared.pagination_plan_json,
-            pagination_plan_sha256=prepared.pagination_plan_sha256,
-        )
+        return prepared.result(middle_json)
 
     def _run_analysis(self, prepared: _PreparedInput) -> tuple[MiddleJson, ModelJson]:
         """将准备后的输入和实例连接配置传入同步分析入口。"""
@@ -260,6 +262,9 @@ class MinerUParser(DocumentParser):
             derived_pdf_bytes=frozen.pdf_bytes if frozen else None,
             pagination_plan_json=frozen.plan_json if frozen else None,
             pagination_plan_sha256=frozen.plan_sha256 if frozen else None,
+            single_image_plan_json=(
+                pagination.plan_json if pagination and pagination.source_kind == "image" and not pagination.paginated else None
+            ),
         )
 
     def _maybe_adjust_pdf_bytes(

@@ -300,7 +300,7 @@ def test_doclib_screenshots_stay_bound_to_batch(
                 assert expected_page != document.render_image(0, image_format="png").data
             path.unlink()
             forbidden = Mock(side_effect=AssertionError("old batch was repaginated"))
-            monkeypatch.setattr("mineru.doclib.services.content_read_svc.prepare_image_for_mineru", forbidden)
+            monkeypatch.setattr("docvortex.document.image_pagination.prepare_image_pdf", forbidden)
             monkeypatch.setattr("mineru.parser.pagination.prepare_pdf_for_mineru", forbidden)
             reader = create_content_read_service(db, data_dir=str(tmp_path))
             locator = f"doc:{doc['short_id']}/tier:flash/page:2"
@@ -685,12 +685,12 @@ def test_reject_invalid_zip_pagination(tmp_path: Path, monkeypatch: pytest.Monke
         assert error.value.code == "invalid_pagination_sidecar"
 
 
-@pytest.mark.parametrize("corrupt", ["syntax", "missing_key", "both_deleted"])
+@pytest.mark.parametrize("corrupt", ["syntax", "missing_key", "changed_plan", "both_deleted"])
 def test_doclib_stale_sidecars(tmp_path: Path, native_doclib: None, monkeypatch: pytest.MonkeyPatch, corrupt: str) -> None:
     """损坏冻结计划或移除两附件后，重试和截图使用稳定的过期缓存错误。"""
 
     async def scenario() -> None:
-        """先发布真实批次，再破坏附件并访问派生第六页。"""
+        """先发布真实批次，再访问与原件页码重叠及超出原件的派生页。"""
         path, db, services = await _fresh_pdf_queue(tmp_path)
         submitted = await services.queue.request_parse(str(path), tier="flash", page_range="all")
         task = await services.queue.acquire_task()
@@ -700,17 +700,23 @@ def test_doclib_stale_sidecars(tmp_path: Path, native_doclib: None, monkeypatch:
         if corrupt == "both_deleted":
             parse_batch_plan_path(batch).unlink()
             parse_batch_derived_pdf_path(batch).unlink()
+        elif corrupt == "changed_plan":
+            plan = json.loads(parse_batch_plan_path(batch).read_bytes())
+            plan["page_mappings"][1]["source_page_index"] = 0
+            parse_batch_plan_path(batch).write_text(json.dumps(plan))
         else:
             parse_batch_plan_path(batch).write_text("{}" if corrupt == "missing_key" else "!")
         monkeypatch.setenv("MINERU_LONG_PAGE_PAGINATION", "off")
-        await services.queue.request_parse(str(path), tier="flash", page_range="2", force=True)
+        requested = await services.queue.request_parse(str(path), tier="flash", page_range="2")
+        assert not requested.cache_hit
         retry = await services.queue.acquire_task()
         assert not await services.execution.process_doc(retry)
         assert (await services.queue.get_parse_record(retry["id"]))["error"]["code"] == "stale_cache"
         reader = create_content_read_service(db, data_dir=str(tmp_path))
-        with pytest.raises(MineruError) as error:
-            await reader.read_locator(f"doc:{submitted.short_id}/tier:flash/page:6", format="image")
-        assert error.value.code == "stale_cache"
+        for page in (3, 6):
+            with pytest.raises(MineruError) as error:
+                await reader.read_locator(f"doc:{submitted.short_id}/tier:flash/page:{page}", format="image")
+            assert error.value.code == "stale_cache"
 
     asyncio.run(scenario())
 
@@ -778,7 +784,7 @@ def test_multiframe_legacy_first_frame(fmt: str) -> None:
         assert actual.page_count == 1 and actual.render_image(0).data == legacy.render_image(0).data
 
 
-def test_doclib_single_transparent_image_pixels(tmp_path: Path, native_doclib: None) -> None:
+def test_doclib_single_transparent_image_pixels(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, native_doclib: None) -> None:
     """单页透明 PNG 的 Doclib 截图必须逐像素等于解析输入的白底图像。"""
     path = tmp_path / "alpha.png"
     with Image.new("RGBA", (64, 64), (0, 0, 0, 0)) as pixels:
@@ -793,15 +799,118 @@ def test_doclib_single_transparent_image_pixels(tmp_path: Path, native_doclib: N
         receipt = await services.queue.request_parse(str(path), tier="flash")
         assert await services.execution.process_doc(await services.queue.acquire_task())
         assert not list((tmp_path / "parsed").rglob("*.source.pdf"))
+        monkeypatch.setenv("MINERU_LONG_PAGE_PAGINATION", "off")
         reader = create_content_read_service(db, data_dir=str(tmp_path))
         response = await reader.read_locator(f"doc:{receipt.short_id}/tier:flash/page:1", format="image", image_format="png")
         raw = path.read_bytes()
-        with PDFDocument(prepare_image_for_mineru(raw).pdf_bytes) as white, PDFDocument.from_image(raw) as legacy:
+        normalized = prepare_image_for_mineru(raw, options=ImagePaginationOptions())
+        with PDFDocument(normalized.pdf_bytes) as white, PDFDocument.from_image(raw) as legacy:
             expected = white.render_image(0, image_format="png").data
             assert expected != legacy.render_image(0, image_format="png").data
             assert Path(response.asset.path).read_bytes() == expected
 
     asyncio.run(scenario())
+
+
+def test_doclib_legacy_image_keeps_full_page(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, native_doclib: None) -> None:
+    """关闭分页时生成的旧长图缓存，开启分页后仍返回原始整页和相同坐标的块截图。"""
+    path = tmp_path / "legacy.png"
+    path.write_bytes(_image())
+
+    async def scenario() -> None:
+        """通过真实队列写入单页，再通过定位器核对整页和块的像素。"""
+        db = DatabaseManager(str(tmp_path / "library.sqlite"))
+        await db.initialize()
+        services = create_parse_services(db, FTSManager(db), ConfigService(db), str(tmp_path), parse_lock_timeout_sec=60)
+        with monkeypatch.context() as context:
+            context.setenv("MINERU_LONG_PAGE_PAGINATION", "off")
+            receipt = await services.queue.request_parse(str(path), tier="flash")
+            task = await services.queue.acquire_task()
+            assert await services.execution.process_doc(task)
+        row = await services.queue.get_parse_record(task["id"])
+        batch = Path(parse_batch_json_path(str(tmp_path), task["sha256"], "flash", row["page_range"], row["done_at"]))
+        page = ParseResult.from_json(batch.read_text()).pages[0]
+        reader = create_content_read_service(db, data_dir=str(tmp_path))
+        locator = f"doc:{receipt.short_id}/tier:flash/page:1"
+        block = next(block for block in page.blocks if block.index is not None and block.bbox)
+        with PDFDocument.from_image(path.read_bytes()) as legacy:
+            for suffix, bbox in (("", None), (f"/block:{block.index + 1}", block.bbox)):
+                response = await reader.read_locator(locator + suffix, format="image", image_format="png")
+                assert Path(response.asset.path).read_bytes() == legacy.render_image(0, bbox=bbox, image_format="png").data
+        await db.close()
+
+    asyncio.run(scenario())
+
+
+def test_reclaim_during_frozen_retry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, native_doclib: None) -> None:
+    """两个重试共用同一旧批次；其中一个完成并触发回收后，另一个仍能发布原冻结输入。"""
+
+    async def scenario() -> None:
+        """在第一个重试返回推理结果前，执行第二个任务和真实的后台回收。"""
+        path, db, services = await _fresh_pdf_queue(tmp_path)
+        await services.queue.request_parse(str(path), tier="flash", page_range="all")
+        task = await services.queue.acquire_task()
+        assert await services.execution.process_doc(task)
+        old = next((tmp_path / "parsed").rglob("*.source.pdf"))
+        expected = old.read_bytes()
+        assert await services.queue.invalidate(task["sha256"], tier="flash") == 1
+        for page in ("1", "6"):
+            await services.queue.request_parse(str(path), tier="flash", page_range=page)
+        first, second = await services.queue.acquire_task(), await services.queue.acquire_task()
+        parse = services.execution._parse_via_local
+
+        async def reclaim_after_parse(file_row: dict, tier: str, page_range: str) -> ParseResult:
+            """在外层任务仍持有输入时将旧批次及其附件实际删除。"""
+            result = await parse(file_row, tier, page_range)
+            if page_range == first["page_range"]:
+                assert await services.execution.process_doc(second)
+                await Compaction(db, 1, str(tmp_path))._compact()
+                assert not old.exists()
+            return result
+
+        monkeypatch.setattr(services.execution, "_parse_via_local", reclaim_after_parse)
+        assert await services.execution.process_doc(first)
+        copies = list((tmp_path / "parsed").rglob("*.source.pdf"))
+        assert len(copies) == 2 and all(p.read_bytes() == expected for p in copies)
+        await db.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("finished", [2, 3])
+def test_cli_exports_after_waited_batches_are_compacted(
+    tmp_path: Path, request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, native_doclib: None, finished: int
+) -> None:
+    """等待期间部分或全部任务编号被压缩替换后，仍按实际覆盖导出三页。"""
+    from typer.testing import CliRunner
+    from mineru.cli.main import app
+
+    harness = request.getfixturevalue("doclib_harness")
+    path = tmp_path / "short.pdf"
+    path.write_bytes(_pdf(mixed=True, height=200))
+    harness.run(harness.service.ingest.ensure_ingested(str(path)))
+    harness.run(harness.db.execute("DELETE FROM parses WHERE status='pending'"))
+    for page in ("1", "2", "3"):
+        harness.run(harness.service.queue.request_parse(str(path), tier="flash", page_range=page))
+    process_pending = harness.process_pending
+
+    async def compact_first_poll() -> None:
+        """首轮查询前合并已完成的任务，下一轮再完成剩余任务。"""
+        for _ in range(finished):
+            task = await harness.service.queue.acquire_task()
+            assert await harness.service.execution.process_doc(task)
+        assert await Compaction(harness.db, 1, str(tmp_path / "data"))._compact() == finished - 1
+        monkeypatch.setattr(harness, "process_pending", process_pending)
+
+    monkeypatch.setattr(harness, "process_pending", compact_first_poll)
+    output = tmp_path / "out.md"
+    result = CliRunner().invoke(
+        app, ["parse", str(path), "--pages", "all", "--tier", "flash", "--force", "--wait", "10", "-o", str(output)]
+    )
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert harness.output_ranges == ["1-3"]
+    exported = output.read_text()
+    assert all(label in exported for label in ("First short page", "Text row", "Last short page"))
 
 
 @pytest.mark.parametrize("export", [False, True])

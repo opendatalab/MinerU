@@ -17,6 +17,9 @@ if TYPE_CHECKING:
 from ..integrations.docvortex import translate_document_errors
 
 
+SINGLE_PAGE_IMAGE_PLAN = "mineru_single_page_image_plan"
+
+
 @dataclass(frozen=True)
 class PreparedPaginatedPdf:
     """保存独立 PDF 字节和可选冻结计划，页数为零表示未探测。"""
@@ -252,6 +255,7 @@ def prepare_pdf_for_mineru(
 
 
 __all__ = [
+    "SINGLE_PAGE_IMAGE_PLAN",
     "PaginationPlan",
     "PreparedPaginatedPdf",
     "get_pagination_options",

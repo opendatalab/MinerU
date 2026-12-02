@@ -2,23 +2,27 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from ...errors import MineruError
 from ...parser.page_range import format_page_range as _page_numbers_to_range_str, parse_page_range_set
-from ...parser.pagination import PaginationPlan
-from ...types import PageInfo, Tier
+from ...parser.pagination import SINGLE_PAGE_IMAGE_PLAN, PaginationPlan
+from ...types import MiddleJson, PageInfo, Tier
 from ...utils.atomic_file import atomic_output_path
 from ..rows import FileRow, ParseBatchRow, ParseRow
 from ..types import FILE_STATUS_ACTIVE, PARSE_STATUS_DONE, PARSE_STATUS_PENDING, PARSE_STATUS_PARSING, ParseCoverage
 from .db import DatabaseManager
 from .middle_json import read_cached_middle_json
+
+if TYPE_CHECKING:
+    from docvortex.document.image_pagination import ImagePaginationPlan
 
 
 def parse_artifact_directory(data_dir: str, sha256: str, tier: Tier) -> str:
@@ -68,15 +72,18 @@ def parse_batch_plan_path(json_path: str | Path) -> Path:
     return Path(json_path).with_suffix(".pagination.json")
 
 
-def read_batch_plan(path: str | Path, sha256: str) -> tuple[str, PaginationPlan] | None:
+def read_batch_plan(path: str | Path, sha256: str, expected_digest: str | None = None) -> tuple[str, PaginationPlan] | None:
     """读取完整且属于原件的全本冻结计划，损坏或缺一附件均视为过期缓存。"""
     plan_path = parse_batch_plan_path(path)
     frozen = parse_batch_derived_pdf_path(path)
-    if not plan_path.is_file() and not frozen.is_file():
+    if expected_digest is None and not plan_path.is_file() and not frozen.is_file():
         return None
     if not (plan_path.is_file() and frozen.is_file()):
         raise ValueError("Incomplete frozen pagination attachments")
-    raw = plan_path.read_text(encoding="utf-8")
+    plan_bytes = plan_path.read_bytes()
+    if expected_digest is not None and hashlib.sha256(plan_bytes).hexdigest() != expected_digest:
+        raise ValueError("Frozen pagination plan does not match the cached batch")
+    raw = plan_bytes.decode("utf-8")
     plan = PaginationPlan.from_json(raw)
     # 早期本地全本计划没有 scope；原件摘要匹配且逐页覆盖完整时可恢复。
     if plan.scope == "unknown" and len(set(plan.source_pages)) == plan.source_count:
@@ -85,6 +92,20 @@ def read_batch_plan(path: str | Path, sha256: str) -> tuple[str, PaginationPlan]
     if plan.scope != "document" or plan.source_sha256 != sha256:
         raise ValueError("Frozen pagination plan does not identify the document")
     return raw, plan
+
+
+def _batch_image_source(path: str, sha256: str, middle: MiddleJson, frozen: bool) -> Path | ImagePaginationPlan | None:
+    """多页截图使用本批次的冻结 PDF，单页图片用解析时的编码计划重放。"""
+    if frozen:
+        return parse_batch_derived_pdf_path(path)
+    if SINGLE_PAGE_IMAGE_PLAN not in middle.extensions:
+        return None
+    from docvortex.document.image_pagination import ImagePaginationPlan
+
+    plan = ImagePaginationPlan.from_dict(middle.extensions[SINGLE_PAGE_IMAGE_PLAN])
+    if plan.page_count != 1 or plan.source_sha256 != sha256:
+        raise ValueError("Single-page image plan does not match the cached document")
+    return plan
 
 
 def remove_parse_batch(json_path: str | Path) -> None:
@@ -125,7 +146,7 @@ def parse_batch_is_readable(data_dir: str, sha256: str, tier: Tier, batch: Parse
     """将可转换为当前协议且覆盖记录页范围的持久化批次视为有效缓存。"""
     json_path = parse_batch_json_path(data_dir, sha256, tier, batch["page_range"], batch["done_at"])
     try:
-        read_batch_plan(json_path, sha256)
+        read_batch_plan(json_path, sha256, batch.get("pagination_plan_sha256"))
         result = read_cached_middle_json(json_path)
         available = {page.page_idx + 1 for page in result.pages}
         return bool(available) and parse_page_range_set(batch["page_range"]) <= available
@@ -140,7 +161,7 @@ def load_pages_from_done_batches(
     done_rows: Sequence[ParseBatchRow],
     *,
     requested_page_numbers: set[int] | None = None,
-    batch_paths_by_page: dict[int, Path] | None = None,
+    image_sources_by_page: dict[int, Path | ImagePaginationPlan | None] | None = None,
 ) -> list[PageInfo]:
     """读取当前或受支持的历史批次，保留最新重复页；损坏或未知缓存须重新解析。"""
     pages_by_page_idx: dict[int, PageInfo] = {}
@@ -150,13 +171,16 @@ def load_pages_from_done_batches(
         if not os.path.isfile(fpath):
             continue
         try:
-            read_batch_plan(fpath, sha256)
+            saved = read_batch_plan(fpath, sha256, row.get("pagination_plan_sha256"))
             parse_result = read_cached_middle_json(fpath)
+            source = None
+            if image_sources_by_page is not None:
+                source = _batch_image_source(fpath, sha256, parse_result, saved is not None)
             for page in parse_result.pages:
                 pages_by_page_idx[page.page_idx] = page
-                if batch_paths_by_page is not None:
-                    batch_paths_by_page[page.page_idx] = Path(fpath)
-        except (OSError, ValueError, TypeError, RecursionError):
+                if image_sources_by_page is not None:
+                    image_sources_by_page[page.page_idx] = source
+        except (OSError, ValueError, TypeError, KeyError, RecursionError):
             stale_page_numbers.update(parse_page_range_set(row["page_range"]))
     uncovered_stale = stale_page_numbers - {index + 1 for index in pages_by_page_idx}
     if requested_page_numbers is not None:

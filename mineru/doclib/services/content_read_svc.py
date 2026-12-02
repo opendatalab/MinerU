@@ -9,7 +9,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 from docvortex.assets import parse_image_data_uri_strict, transcode_image
 from docvortex.content.tree import iter_image_payloads
@@ -26,7 +26,6 @@ from ...parser.page_range import (
     normalize_page_range_input,
     parse_page_range_set,
 )
-from ...parser.pagination import get_pagination_options, prepare_image_for_mineru
 from ...types import TIERS, BlockBase, BlockType, PageBlock, PageInfo, Tier, select_highest_cached_tier
 from ..core.db import DatabaseManager
 from ..core.parse_artifacts import (
@@ -34,7 +33,6 @@ from ..core.parse_artifacts import (
     filter_pages_by_user_range,
     load_pages_from_done_batches,
     parse_batch_is_readable,
-    parse_batch_derived_pdf_path,
 )
 from ..locators import ContentCursor, block_char_ref, block_ref, page_ref, parse_content_cursor
 from ..rows import DocRow, ParseBatchRow, ParseRow
@@ -50,6 +48,10 @@ from ..types import (
     DocContentResponse,
     ImageFormat,
 )
+
+
+if TYPE_CHECKING:
+    from docvortex.document.image_pagination import ImagePaginationPlan
 
 
 @dataclass(frozen=True)
@@ -77,7 +79,7 @@ class _ReadPlan:
     image_format: ImageFormat = "jpeg"
     target: ContentCursor | None = None
     next_mode: str = "parse"
-    derived_pdf_path: Path | None = None
+    image_source: Path | ImagePaginationPlan | None = None
 
 
 @dataclass(frozen=True)
@@ -330,7 +332,8 @@ class ContentReadService:
             raise InvalidRequestError("invalid_request", "Only markdown is currently implemented.", "format")
         data_dir = self.data_dir
         rows = await self.db.fetchall(
-            "SELECT page_range, done_at FROM parses WHERE sha256=? AND tier=? AND status=? ORDER BY done_at DESC",
+            "SELECT page_range, done_at, pagination_plan_sha256 FROM parses "
+            "WHERE sha256=? AND tier=? AND status=? ORDER BY done_at DESC",
             (sha256, tier, PARSE_STATUS_DONE),
         )
         doc = cast(DocRow | None, await self.db.fetchone("SELECT * FROM docs WHERE sha256=?", (sha256,)))
@@ -371,16 +374,17 @@ class ContentReadService:
         """执行读取计划并构造分页、续读和素材响应。"""
         data_dir = self.data_dir
         rows = await self.db.fetchall(
-            "SELECT page_range, done_at FROM parses WHERE sha256=? AND tier=? AND status=? ORDER BY done_at DESC",
+            "SELECT page_range, done_at, pagination_plan_sha256 FROM parses "
+            "WHERE sha256=? AND tier=? AND status=? ORDER BY done_at DESC",
             (plan.sha256, plan.tier, PARSE_STATUS_DONE),
         )
-        batch_paths: dict[int, Path] = {}
+        image_sources: dict[int, Path | ImagePaginationPlan | None] = {}
         loaded_pages = load_pages_from_done_batches(
             data_dir,
             plan.sha256,
             plan.tier,
             cast(list[ParseBatchRow], rows),
-            batch_paths_by_page=batch_paths if plan.format == "image" else None,
+            image_sources_by_page=image_sources if plan.format == "image" else None,
             requested_page_numbers=parse_page_range_set(plan.page_range) if plan.page_range else None,
         )
         if plan.page_range:
@@ -390,8 +394,8 @@ class ContentReadService:
 
         doc = cast(DocRow | None, await self.db.fetchone("SELECT * FROM docs WHERE sha256=?", (plan.sha256,)))
         if plan.format == "image":
-            if plan.target and plan.target.page_no and (batch := batch_paths.get(plan.target.page_no - 1)):
-                plan = replace(plan, derived_pdf_path=parse_batch_derived_pdf_path(batch))
+            if plan.target and plan.target.page_no:
+                plan = replace(plan, image_source=image_sources.get(plan.target.page_no - 1))
             return await self._render_image_response(plan, loaded_pages)
 
         pages_for_render = _select_context_pages(loaded_pages, plan.target, plan.context)
@@ -524,8 +528,13 @@ class ContentReadService:
         """查找源文件并调用公共图像输出，保留 Doclib 定位与错误协议。"""
         if plan.target is None:
             raise InvalidRequestError("format_not_supported", "image format requires a page or block locator.", "format")
-        if plan.derived_pdf_path is not None and plan.derived_pdf_path.is_file():
-            doc = PDFDocument(plan.derived_pdf_path.read_bytes())
+        if isinstance(plan.image_source, Path):
+            try:
+                doc = PDFDocument(plan.image_source.read_bytes())
+            except FileNotFoundError as exc:
+                raise MineruError(
+                    "stale_cache", "Frozen screenshot source is missing. Reparse the document.", "locator"
+                ) from exc
         else:
             file_row = await accessible_file_for_sha256(self.db, plan.sha256)
             if file_row is None:
@@ -536,11 +545,15 @@ class ContentReadService:
             if source_ext == "pdf":
                 doc = PDFDocument(source_bytes)
             elif source_ext in IMAGE_EXTENSIONS:
-                options = get_pagination_options()
-                if options is None:
+                if plan.image_source is None:
                     doc = PDFDocument.from_image(source_bytes)
                 else:
-                    doc = PDFDocument(prepare_image_for_mineru(source_bytes, options=options).pdf_bytes)
+                    from docvortex.document.image_pagination import replay_image_pdf
+
+                    try:
+                        doc = PDFDocument(replay_image_pdf(source_bytes, plan=plan.image_source).pdf_bytes)
+                    except ValueError as exc:
+                        raise MineruError("stale_cache", "Source image no longer matches its cached plan.", "locator") from exc
             else:
                 raise InvalidRequestError(
                     "format_not_supported",

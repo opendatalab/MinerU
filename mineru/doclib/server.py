@@ -381,7 +381,7 @@ class DoclibServer(AsyncDoclibInterface):
                     _effective_data_dir(self.state, self.config), row["sha256"], row["tier"], row["page_range"], row["done_at"]
                 )
                 try:
-                    saved = read_batch_plan(path, row["sha256"])
+                    saved = read_batch_plan(path, row["sha256"], row.get("pagination_plan_sha256"))
                 except (ValueError, OSError, RecursionError) as exc:
                     raise MineruError("stale_cache", "Pagination attachments changed while reading the batch") from exc
                 if saved and saved[1].kind == "pdf":

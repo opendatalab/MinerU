@@ -181,7 +181,8 @@ class Compaction:
         # 失效后的首次重试仍需最后一份全本坐标；新的冻结批次发布后旧副本即可回收。
         frozen_owner = None
         candidates = await self.db.fetchall(
-            "SELECT p.id, p.tier, p.page_range, p.done_at, d.page_count FROM parses p JOIN docs d ON d.sha256=p.sha256 "
+            "SELECT p.id, p.tier, p.page_range, p.done_at, p.pagination_plan_sha256, d.page_count "
+            "FROM parses p JOIN docs d ON d.sha256=p.sha256 "
             "WHERE p.sha256=? AND d.file_type='pdf' AND p.status IN (?, ?) "
             "ORDER BY (p.status=?) DESC, p.done_at DESC, p.id DESC",
             (sha256, PARSE_STATUS_DONE, PARSE_STATUS_SUPERSEDED, PARSE_STATUS_DONE),
@@ -191,7 +192,7 @@ class Compaction:
                 self.data_dir, sha256, candidate["tier"], candidate["page_range"], candidate["done_at"]
             )
             try:
-                saved = read_batch_plan(path, sha256)
+                saved = read_batch_plan(path, sha256, candidate["pagination_plan_sha256"])
             except (OSError, ValueError, RecursionError):
                 continue
             if saved and saved[1].output_count == candidate["page_count"]:
@@ -223,7 +224,8 @@ class Compaction:
             fpath = parse_batch_json_path(self.data_dir, sha256, tier, row["page_range"], row["done_at"])
             # 每个冻结批次拥有独立页坐标，合并正文会丢失截图来源。
             if (
-                not os.path.isfile(fpath)
+                row.get("pagination_plan_sha256") is not None
+                or not os.path.isfile(fpath)
                 or parse_batch_derived_pdf_path(fpath).is_file()
                 or parse_batch_plan_path(fpath).is_file()
             ):

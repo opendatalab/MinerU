@@ -149,11 +149,12 @@ class _FakeDB:
                     row["updated_at"] = updated_at
                     return _Cursor(1)
         if sql.startswith("UPDATE parses SET status=?, page_range=?, done_at=?"):
-            status, page_range, done_at, via, updated_at, parse_id = params
+            status, page_range, done_at, via, updated_at, plan_digest, parse_id = params
             for row in self.parses:
                 if row["id"] == parse_id:
                     row["status"] = status
                     row["page_range"] = page_range
+                    row["pagination_plan_sha256"] = plan_digest
                     row["done_at"] = done_at
                     row["via"] = via
                     row["locked_at"] = None
@@ -235,10 +236,16 @@ class _FakeDB:
             sha256, tier, status = params
             rows = [row for row in self.parses if row["sha256"] == sha256 and row["tier"] == tier and row["status"] == status]
             return sorted(rows, key=lambda row: row["done_at"] or 0, reverse=True)
-        if sql.startswith("SELECT page_range, done_at FROM parses WHERE sha256=? AND tier=? AND status=?"):
+        if sql.startswith(
+            "SELECT page_range, done_at, pagination_plan_sha256 FROM parses WHERE sha256=? AND tier=? AND status=?"
+        ):
             sha256, tier, status = params
             rows = [
-                {"page_range": row["page_range"], "done_at": row["done_at"]}
+                {
+                    "page_range": row["page_range"],
+                    "done_at": row["done_at"],
+                    "pagination_plan_sha256": row.get("pagination_plan_sha256"),
+                }
                 for row in self.parses
                 if row["sha256"] == sha256 and row["tier"] == tier and row["status"] == status
             ]

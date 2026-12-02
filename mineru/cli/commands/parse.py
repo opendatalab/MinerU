@@ -214,7 +214,7 @@ def _parse(
         time.sleep(interval)
         interval = min(interval * 1.2, 3.0)
         try:
-            # /parses 的默认单页上限为 50；每个等待编号都必须看到终态。
+            # /parses 的默认单页上限为 50，分批查询本次请求的所有编号。
             replies = [client.list_parses(ids=wait_parse_ids[i : i + 50]) for i in range(0, len(wait_parse_ids), 50)]
         except Exception:
             continue
@@ -222,38 +222,26 @@ def _parse(
         wait_id_set = set(wait_parse_ids)
         parse_rows = [row for reply in replies for row in reply.parses if row.id in wait_id_set]
         statuses = {row.status for row in parse_rows}
-        if {row.id for row in parse_rows} == wait_id_set and statuses == {"done"}:
-            st = "done"
-        elif "failed" in statuses:
+        if "failed" in statuses:
             st = "failed"
         elif "parsing" in statuses:
             st = "parsing"
-        else:
+        elif "pending" in statuses:
             st = "pending"
+        else:
+            st = "done"
         if st in ("pending", "parsing"):
             latest_wait_status = st
-        if verbose and not json_mode:
-            _emit_notice(t("  Parse status: {status}", status=st), json_mode=json_mode)
-
         if st == "done":
-            _record_parse_wait(client, wait_parse_ids, "succeeded", wait_started_at)
             done_result = result.model_copy(update={"status": "done"})
             mapping = next((reply.pagination_source_pages for reply in replies if reply.pagination_source_pages), None)
+            verify_coverage = {row.id for row in parse_rows} != wait_id_set or "superseded" in statuses
             if mapping and result.coordinate_page_count == max(mapping):
                 # 对原请求整体换算，涵盖缓存命中的页，也排除复用任务中多余的页。
                 selected = parse_page_range_set(result.page_range)
                 done_result.page_range = format_page_range(i for i, source in enumerate(mapping, 1) if source in selected)
                 completed = {n for row in parse_rows for n in parse_page_range_set(row.page_range)}
-                if parse_page_range_set(done_result.page_range) - completed:
-                    # 先前缓存的源页可能已移位。按新坐标检查覆盖，只等待真正需要重建的缺页。
-                    followup = client.ensure_parse(
-                        ParseRequest(path=file_path, tier=req_tier, page_range=done_result.page_range, remote=remote)
-                    )
-                    if followup.wait_parse_ids:
-                        result = followup
-                        wait_parse_ids = followup.wait_parse_ids
-                        latest_wait_status = followup.status
-                        continue
+                verify_coverage = verify_coverage or not parse_page_range_set(done_result.page_range).issubset(completed)
             elif pages == "all" and is_page_range_parse_extension(file_path):
                 completed = {n for row in parse_rows for n in parse_page_range_set(row.page_range)}
                 done_result.page_range = format_page_range(completed | parse_page_range_set(result.page_range))
@@ -262,6 +250,25 @@ def _parse(
                 done_result.page_range = format_page_range(
                     page_no for row in parse_rows for page_no in parse_page_range_set(row.page_range)
                 )
+            if verify_coverage:
+                # 压缩会替换已完成的编号，分页也可能移动旧缓存。按所请求的坐标复核，避免重复强制解析。
+                scope = None
+                if is_page_range_parse_extension(file_path):
+                    scope = "all" if pages == "all" else done_result.page_range
+                followup = client.ensure_parse(ParseRequest(path=file_path, tier=req_tier, page_range=scope, remote=remote))
+                if followup.sha256 != result.sha256:
+                    raise MineruError("stale_cache", t("Source file changed while waiting for parsing."), "path")
+                if followup.wait_parse_ids:
+                    result = followup
+                    wait_parse_ids = followup.wait_parse_ids
+                    latest_wait_status = followup.status
+                    continue
+                done_result.page_range = followup.page_range
+
+        if verbose and not json_mode:
+            _emit_notice(t("  Parse status: {status}", status=st), json_mode=json_mode)
+        if st == "done":
+            _record_parse_wait(client, wait_parse_ids, "succeeded", wait_started_at)
             return _prepare_parse_result(
                 client,
                 done_result,

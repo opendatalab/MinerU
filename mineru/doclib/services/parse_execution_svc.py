@@ -240,12 +240,15 @@ class ParseExecutionService:
                 json_path,
                 done_at_ms,
             ):
+                plan_digest = None
                 if result.derived_pdf_bytes is not None:
                     with atomic_output_path(parse_batch_derived_pdf_path(json_path)) as temporary:
                         temporary.write_bytes(result.derived_pdf_bytes)
                     if result.pagination_plan_json is not None:
+                        plan_bytes = result.pagination_plan_json.encode("utf-8")
                         with atomic_output_path(parse_batch_plan_path(json_path)) as temporary:
-                            temporary.write_text(result.pagination_plan_json, encoding="utf-8")
+                            temporary.write_bytes(plan_bytes)
+                        plan_digest = hashlib.sha256(plan_bytes).hexdigest()
                 write_parse_payload(json_path, export_payload)
                 published_path = json_path
             # 新解析与缓存重建使用相同的检索表示，在截断前排除图片载荷。
@@ -259,8 +262,9 @@ class ParseExecutionService:
 
             await self._maybe_update_docs_meta(sha256, tier)
             done_update = (
-                "UPDATE parses SET status=?, page_range=?, done_at=?, locked_at=NULL, via=?, updated_at=? WHERE id=?",
-                (PARSE_STATUS_DONE, persisted_page_range, done_at_ms, via, done_at_ms, task["id"]),
+                "UPDATE parses SET status=?, page_range=?, done_at=?, locked_at=NULL, via=?, updated_at=?, "
+                "pagination_plan_sha256=? WHERE id=?",
+                (PARSE_STATUS_DONE, persisted_page_range, done_at_ms, via, done_at_ms, plan_digest, task["id"]),
             )
             statements = [
                 done_update,
@@ -384,13 +388,14 @@ class ParseExecutionService:
             return
         # 两个任务可能都从原件独立生成了冻结计划，页数相同仍须核对切点。
         cursor = await conn.execute(
-            "SELECT tier,page_range,done_at FROM parses WHERE sha256=? AND status IN (?,?) ORDER BY done_at DESC,id DESC",
+            "SELECT tier, page_range, done_at, pagination_plan_sha256 FROM parses WHERE sha256=? AND status IN (?, ?) "
+            "ORDER BY done_at DESC, id DESC",
             (sha, PARSE_STATUS_DONE, PARSE_STATUS_SUPERSEDED),
         )
         for row in await cursor.fetchall():
             path = parse_batch_json_path(self.data_dir, sha, row["tier"], row["page_range"], row["done_at"])
             try:
-                saved = read_batch_plan(path, sha)
+                saved = read_batch_plan(path, sha, row["pagination_plan_sha256"])
             except (OSError, ValueError, RecursionError) as exc:
                 raise ParseFailure("stale_cache", "Invalid frozen pagination plan") from exc
             if saved and saved[1].output_count == count:
@@ -413,7 +418,8 @@ class ParseExecutionService:
 
         # 页数已切换到派生坐标后，后续按页重试或提升档位直接使用已有全本。
         rows = await self.db.fetchall(
-            "SELECT tier, page_range, done_at FROM parses WHERE sha256=? AND status IN (?, ?) ORDER BY done_at DESC, id DESC",
+            "SELECT tier, page_range, done_at, pagination_plan_sha256 FROM parses WHERE sha256=? AND status IN (?, ?) "
+            "ORDER BY done_at DESC, id DESC",
             (sha256, PARSE_STATUS_DONE, PARSE_STATUS_SUPERSEDED),
         )
         stale_error = None
@@ -421,13 +427,14 @@ class ParseExecutionService:
             batch = parse_batch_json_path(self.data_dir, sha256, row["tier"], row["page_range"], row["done_at"])
             frozen = parse_batch_derived_pdf_path(batch)
             try:
-                saved = read_batch_plan(batch, sha256)
+                saved = read_batch_plan(batch, sha256, row["pagination_plan_sha256"])
                 if saved is None:
                     continue
                 raw, plan = saved
                 if plan.output_count != count:
                     continue
-                plan.validate_pdf(frozen.read_bytes())
+                frozen_bytes = frozen.read_bytes()
+                plan.validate_pdf(frozen_bytes)
             except (ValueError, OSError, RecursionError) as exc:
                 stale_error = exc
                 continue
@@ -436,7 +443,7 @@ class ParseExecutionService:
                 resolved = f"1-{plan.output_count}"
             elif coordinate_count == plan.source_count:
                 resolved = plan.translate(page_range)
-            return cast(FileRow, {**file_row, "path": str(frozen)}), resolved, raw
+            return _temporary_pdf_input(file_row, frozen_bytes, stack), resolved, raw
 
         if stale_error is not None:
             raise ParseFailure("stale_cache", "Cached pagination attachments are invalid") from stale_error
@@ -463,9 +470,7 @@ class ParseExecutionService:
         derived_range = PaginationPlan.from_json(prepared.plan_json).translate(page_range)
         if not derived_range:
             raise ParseFailure("page_range_invalid", f"No source pages matched {page_range}")
-        frozen = Path(stack.enter_context(TemporaryDirectory())) / path.name
-        frozen.write_bytes(prepared.pdf_bytes)
-        return cast(FileRow, {**file_row, "path": str(frozen)}), derived_range, prepared.plan_json
+        return _temporary_pdf_input(file_row, prepared.pdf_bytes, stack), derived_range, prepared.plan_json
 
     async def _parse_via_local(
         self,
@@ -716,6 +721,13 @@ class ParseExecutionService:
             await self.telemetry_svc.record_duration_bucket(
                 metric_name, duration_ms=max(0, _now_ms() - start_ms), dimensions=dimensions
             )
+
+
+def _temporary_pdf_input(file_row: FileRow, pdf_bytes: bytes, stack: ExitStack) -> FileRow:
+    """任务独占已校验的全本 PDF，直至推理结束并取回附件；旧批次可独立回收。"""
+    path = Path(stack.enter_context(TemporaryDirectory())) / Path(file_row["path"]).name
+    path.write_bytes(pdf_bytes)
+    return cast(FileRow, {**file_row, "path": str(path)})
 
 
 def _validate_batch_result(
