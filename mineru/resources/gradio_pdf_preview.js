@@ -1,7 +1,7 @@
 // 稳定容器由本控制器独占；Gradio 只传文件回执，不再替换 iframe HTML。
 (action, ...args) => {
     if (!window.__mineruPdfPreview) {
-        const state = { source: "", sourceId: "", revision: 0, conversion: "", result: "", blob: "", frame: null, viewer: null, uploading: false, localSelected: false, readyPath: "", file: null };
+        const state = { source: "", sourceId: "", revision: 0, conversion: "", result: "", blob: "", frame: null, viewer: null, uploading: false, localSelected: false, readyPath: "", preparedFile: null, file: null };
         // 使用全上下文可用的随机数，兼容局域网 HTTP。
         const identity = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), value => value.toString(16).padStart(2, "0")).join("");
         // 文件路径只作为已完成上传的身份，不依据文件名猜测对应关系。
@@ -24,6 +24,7 @@
             state.frame?.remove();
             state.frame = null;
             state.file = null;
+            state.preparedFile = null;
             if (state.blob) URL.revokeObjectURL(state.blob);
             state.blob = "";
             host()?.replaceChildren();
@@ -38,7 +39,7 @@
         };
         // 只为当前源文件挂载一次，上传回执和转换结果不会改变文档 URL。
         const mount = file => {
-            if (file) state.file = file;
+            if (state.preparedFile || file) state.file = state.preparedFile || file;
             file = state.file;
             if (state.frame || !state.viewer || !host() || !window.__mineruI18n || (!state.blob && !file)) return;
             const { text } = window.__mineruI18n;
@@ -133,7 +134,9 @@
                 if (!receipt.path) return "";
                 window.__mineruUpload?.prepared(receipt.error);
                 if (receipt.error) { if (!state.frame) notice(receipt.error, true); return ""; }
-                if (receipt.pdf) mount(receipt.pdf);
+                // 分页后的 PDF 必须替换上传时的本地单页预览。
+                if (receipt.replace_preview) dispose();
+                if (receipt.pdf) { state.preparedFile = receipt.pdf; mount(receipt.pdf); }
                 state.readyPath = receipt.path;
                 return receipt.path;
             }

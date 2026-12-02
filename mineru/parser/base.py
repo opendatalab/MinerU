@@ -5,7 +5,7 @@ from ..integrations.docvortex import validate_mineru_metadata
 import json
 from abc import ABC, abstractmethod
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +26,10 @@ class ParseResult:
     """
 
     middle_json: MiddleJson
+    # 冻结附件不参与文档相等性、日志表示或 Middle JSON 序列化。
+    derived_pdf_bytes: bytes | None = field(default=None, compare=False, repr=False)
+    pagination_plan_json: str | None = field(default=None, compare=False, repr=False)
+    pagination_plan_sha256: str | None = field(default=None, compare=False, repr=False)
 
     @property
     def pages(self) -> list[PageInfo]:

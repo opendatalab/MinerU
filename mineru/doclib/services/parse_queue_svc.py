@@ -111,9 +111,26 @@ class ParseQueueService:
                 file_row.get("error_msg") or "File could not be ingested.",
                 "path",
             )
+        while True:
+            response = await self._queue_current_range(file_row, sha256, tier, page_range, force, remote)
+            if response is None:
+                continue
+            if response.created_parse_ids:
+                return response
+            # 读缓存和复用任务均未写入；确认查询期间没有切换到另一套页坐标。
+            current = await self.db.fetchone("SELECT page_count FROM docs WHERE sha256=?", (sha256,))
+            if current and current["page_count"] == response.coordinate_page_count:
+                return response
+
+    async def _queue_current_range(
+        self, file_row: FileRow, sha256: str, tier: Tier | None, page_range: str | None, force: bool, remote: bool
+    ) -> ParseResponse | None:
+        """仅在页数快照仍有效时入队；分页刚提交则重新计算覆盖。"""
         doc = cast(DocRow | None, await self.db.fetchone("SELECT * FROM docs WHERE sha256=?", (sha256,)))
-        page_count = doc["page_count"] if doc else 1
-        short_id = doc["short_id"] if doc else None
+        if doc is None:
+            raise MineruError("doc_not_found", "The document was removed while queuing the parse.", "path")
+        page_count = doc["page_count"]
+        short_id = doc["short_id"]
         privacy = "remote" if remote else "local"
         ext = file_row["ext"]
 
@@ -177,9 +194,9 @@ class ParseQueueService:
                 for batch in valid_done_batches:
                     needed_page_numbers -= parse_page_range_set(batch["page_range"])
                 if not needed_page_numbers:
-                    return _done_response(sha256, short_id, requested_tier, request_page_range)
+                    return _done_response(sha256, short_id, requested_tier, request_page_range, page_count)
             elif any(needed_page_numbers <= parse_page_range_set(batch["page_range"]) for batch in valid_done_batches):
-                return _done_response(sha256, short_id, requested_tier, request_page_range)
+                return _done_response(sha256, short_id, requested_tier, request_page_range, page_count)
 
         # ── step 2: remove page numbers covered by pending/parsing batches ──
         reused_parse_ids: list[int] = []
@@ -218,6 +235,7 @@ class ParseQueueService:
                     short_id=short_id,
                     tier=requested_tier,
                     page_range=request_page_range,
+                    coordinate_page_count=page_count,
                     status=PARSE_STATUS_PENDING,
                     cache_hit=False,
                     wait_parse_ids=reused_parse_ids,
@@ -229,11 +247,14 @@ class ParseQueueService:
         # ── step 3: enqueue remaining uncovered page numbers ──
         uncovered_page_range = _page_numbers_to_range_str(needed_page_numbers) if supports_page_range else request_page_range
         now = _now_ms()
-        parse_id = await self.db.execute_insert(
+        inserted = await self.db.fetchone_write(
             "INSERT INTO parses (sha256, tier, page_range, status, privacy, priority, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, 1, ?, ?)",
-            (sha256, requested_tier, uncovered_page_range, PARSE_STATUS_PENDING, privacy, now, now),
+            "SELECT ?, ?, ?, ?, ?, 1, ?, ? FROM docs WHERE sha256=? AND page_count IS ? RETURNING id",
+            (sha256, requested_tier, uncovered_page_range, PARSE_STATUS_PENDING, privacy, now, now, sha256, page_count),
         )
+        if inserted is None:
+            return None
+        parse_id = inserted["id"]
         await self._record_count("parse_task.created.count", dimensions={"tier": requested_tier})
         created_parse_ids = [parse_id]
         return ParseResponse(
@@ -241,6 +262,7 @@ class ParseQueueService:
             short_id=short_id,
             tier=requested_tier,
             page_range=request_page_range,
+            coordinate_page_count=page_count,
             status=PARSE_STATUS_PENDING,
             cache_hit=False,
             wait_parse_ids=reused_parse_ids + created_parse_ids,
@@ -269,7 +291,7 @@ class ParseQueueService:
                 "  SELECT id FROM parses WHERE status=? "
                 "  AND (locked_at IS NULL OR locked_at < ?) "
                 "  ORDER BY priority DESC, created_at ASC LIMIT 1"
-                ") RETURNING *",
+                ") RETURNING *, (SELECT page_count FROM docs WHERE docs.sha256=parses.sha256) AS coordinate_page_count",
                 (now, PARSE_STATUS_PARSING, PARSE_STATUS_PENDING, timeout),
             ),
         )
@@ -357,13 +379,14 @@ class ParseQueueService:
             await self.telemetry_svc.record_count(metric_name, value=value, dimensions=dimensions)
 
 
-def _done_response(sha256: str, short_id: str | None, tier: Tier, page_range: str) -> ParseResponse:
+def _done_response(sha256: str, short_id: str | None, tier: Tier, page_range: str, page_count: int | None) -> ParseResponse:
     """生成既有缓存命中回执，不创建额外解析任务。"""
     return ParseResponse(
         sha256=sha256,
         short_id=short_id,
         tier=tier,
         page_range=page_range,
+        coordinate_page_count=page_count,
         status=PARSE_STATUS_DONE,
         cache_hit=True,
         wait_parse_ids=[],

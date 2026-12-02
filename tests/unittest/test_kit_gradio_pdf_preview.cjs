@@ -112,4 +112,29 @@ invoke("source", external, external, viewer);
 assert.equal(state.frame, null);
 assert.equal(host.children[0].attributes.role, "alert");
 events.pagehide();
+
+// 分页回执须从本地单页 Blob 切换到服务端 PDF，迟到的原件预览不能覆盖它。
+state.local({ name: "large.pdf" }, "long-pdf");
+const longSource = file("large.pdf");
+const longBlobFrame = state.frame;
+state.bind(longSource, "long-pdf");
+const longTicket = JSON.parse(invoke("prepare", longSource));
+const derived = file("sources/large.paginated.pdf");
+invoke("prepared", JSON.stringify({ ...longTicket, pdf: derived, replace_preview: true }));
+const derivedFrame = state.frame;
+assert.notEqual(derivedFrame, longBlobFrame);
+assert.equal(new URL(new URLSearchParams(new URL(derivedFrame.src).hash.slice(1)).get("file")).pathname,
+    "/prefix/gradio_api/file=/cache/sources/large.paginated.pdf");
+invoke("source", longSource, longSource, viewer);
+assert.equal(state.frame, derivedFrame);
+
+// 准备回执早于查看器初始化时，迟到的原件通知仍须挂载派生 PDF。
+invoke("clear");
+state.viewer = null;
+const early = file("before-setup.pdf");
+const earlyTicket = JSON.parse(invoke("prepare", early));
+invoke("prepared", JSON.stringify({ ...earlyTicket, pdf: derived, replace_preview: true }));
+assert.equal(state.frame, null);
+invoke("source", early, early, viewer);
+assert.equal(new URLSearchParams(new URL(state.frame.src).hash.slice(1)).get("file"), new URL(derived.url, location).href);
 console.log("Persistent PDF, local upload identity, image preparation and URL checks passed");

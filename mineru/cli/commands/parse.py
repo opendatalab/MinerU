@@ -214,14 +214,15 @@ def _parse(
         time.sleep(interval)
         interval = min(interval * 1.2, 3.0)
         try:
-            s = client.list_parses(ids=wait_parse_ids)
+            # /parses 的默认单页上限为 50；每个等待编号都必须看到终态。
+            replies = [client.list_parses(ids=wait_parse_ids[i : i + 50]) for i in range(0, len(wait_parse_ids), 50)]
         except Exception:
             continue
 
         wait_id_set = set(wait_parse_ids)
-        parse_rows = [row for row in s.parses if row.id in wait_id_set]
+        parse_rows = [row for reply in replies for row in reply.parses if row.id in wait_id_set]
         statuses = {row.status for row in parse_rows}
-        if parse_rows and statuses == {"done"}:
+        if {row.id for row in parse_rows} == wait_id_set and statuses == {"done"}:
             st = "done"
         elif "failed" in statuses:
             st = "failed"
@@ -237,7 +238,26 @@ def _parse(
         if st == "done":
             _record_parse_wait(client, wait_parse_ids, "succeeded", wait_started_at)
             done_result = result.model_copy(update={"status": "done"})
-            if not is_page_range_parse_extension(file_path):
+            mapping = next((reply.pagination_source_pages for reply in replies if reply.pagination_source_pages), None)
+            if mapping and result.coordinate_page_count == max(mapping):
+                # 对原请求整体换算，涵盖缓存命中的页，也排除复用任务中多余的页。
+                selected = parse_page_range_set(result.page_range)
+                done_result.page_range = format_page_range(i for i, source in enumerate(mapping, 1) if source in selected)
+                completed = {n for row in parse_rows for n in parse_page_range_set(row.page_range)}
+                if parse_page_range_set(done_result.page_range) - completed:
+                    # 先前缓存的源页可能已移位。按新坐标检查覆盖，只等待真正需要重建的缺页。
+                    followup = client.ensure_parse(
+                        ParseRequest(path=file_path, tier=req_tier, page_range=done_result.page_range, remote=remote)
+                    )
+                    if followup.wait_parse_ids:
+                        result = followup
+                        wait_parse_ids = followup.wait_parse_ids
+                        latest_wait_status = followup.status
+                        continue
+            elif pages == "all" and is_page_range_parse_extension(file_path):
+                completed = {n for row in parse_rows for n in parse_page_range_set(row.page_range)}
+                done_result.page_range = format_page_range(completed | parse_page_range_set(result.page_range))
+            elif not is_page_range_parse_extension(file_path):
                 # 非 PDF 的初始页数只是估计，完成后以整本任务的实际逻辑页范围为准。
                 done_result.page_range = format_page_range(
                     page_no for row in parse_rows for page_no in parse_page_range_set(row.page_range)

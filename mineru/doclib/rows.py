@@ -48,6 +48,7 @@ class DocRow(TypedDict):
 
 
 class ParseRow(TypedDict):
+    coordinate_page_count: NotRequired[int | None]
     id: int
     sha256: str
     short_id: NotRequired[str]

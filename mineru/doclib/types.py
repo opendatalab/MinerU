@@ -103,6 +103,7 @@ class ParseRequest(DoclibModel):
 
 
 class ParseResponse(DoclibModel):
+    coordinate_page_count: int | None = None
     sha256: str
     short_id: str | None = None
     tier: Tier
@@ -140,6 +141,7 @@ class ParseInfo(DoclibModel):
 
 
 class ListParsesResponse(DoclibModel):
+    pagination_source_pages: list[int] | None = None
     parses: list[ParseInfo] = Field(default_factory=list)
     coverage: ParseCoverage | None = None
     total: int

@@ -4,13 +4,17 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
 
 from ...errors import MineruError
 from ...parser.page_range import format_page_range as _page_numbers_to_range_str, parse_page_range_set
+from ...parser.pagination import PaginationPlan
 from ...types import PageInfo, Tier
+from ...utils.atomic_file import atomic_output_path
 from ..rows import FileRow, ParseBatchRow, ParseRow
 from ..types import FILE_STATUS_ACTIVE, PARSE_STATUS_DONE, PARSE_STATUS_PENDING, PARSE_STATUS_PARSING, ParseCoverage
 from .db import DatabaseManager
@@ -28,9 +32,71 @@ def parse_batch_json_path(data_dir: str, sha256: str, tier: Tier, page_range: st
     return os.path.join(parse_artifact_directory(data_dir, sha256, tier), filename)
 
 
+@contextmanager
+def reserve_parse_batch(data_dir: str, sha256: str, tier: Tier, page_range: str, done_at: int) -> Iterator[tuple[Path, int]]:
+    """独占批次时间戳直至 JSON 发布；跨进程的同毫秒写入也不会覆盖旧截图。"""
+    directory = Path(parse_artifact_directory(data_dir, sha256, tier))
+    directory.mkdir(parents=True, exist_ok=True)
+    while True:
+        path = Path(parse_batch_json_path(data_dir, sha256, tier, page_range, done_at))
+        reservation = path.with_suffix(".pending")
+        try:
+            reservation.touch(exist_ok=False)
+        except FileExistsError:
+            done_at += 1
+            continue
+        try:
+            if not any(p.exists() for p in (path, parse_batch_plan_path(path), parse_batch_derived_pdf_path(path))):
+                try:
+                    yield path, done_at
+                except BaseException:
+                    remove_parse_batch(path)
+                    raise
+                return
+        finally:
+            reservation.unlink()
+        done_at += 1
+
+
+def parse_batch_derived_pdf_path(json_path: str | Path) -> Path:
+    """返回批次实际使用的冻结 PDF，沿用同一页范围与时间身份。"""
+    return Path(json_path).with_suffix(".source.pdf")
+
+
+def parse_batch_plan_path(json_path: str | Path) -> Path:
+    """返回冻结分页计划的批次路径。"""
+    return Path(json_path).with_suffix(".pagination.json")
+
+
+def read_batch_plan(path: str | Path, sha256: str) -> tuple[str, PaginationPlan] | None:
+    """读取完整且属于原件的全本冻结计划，损坏或缺一附件均视为过期缓存。"""
+    plan_path = parse_batch_plan_path(path)
+    frozen = parse_batch_derived_pdf_path(path)
+    if not plan_path.is_file() and not frozen.is_file():
+        return None
+    if not (plan_path.is_file() and frozen.is_file()):
+        raise ValueError("Incomplete frozen pagination attachments")
+    raw = plan_path.read_text(encoding="utf-8")
+    plan = PaginationPlan.from_json(raw)
+    # 早期本地全本计划没有 scope；原件摘要匹配且逐页覆盖完整时可恢复。
+    if plan.scope == "unknown" and len(set(plan.source_pages)) == plan.source_count:
+        plan = replace(plan, scope="document")
+        raw = json.dumps({**json.loads(raw), "scope": "document"}, sort_keys=True, separators=(",", ":"))
+    if plan.scope != "document" or plan.source_sha256 != sha256:
+        raise ValueError("Frozen pagination plan does not identify the document")
+    return raw, plan
+
+
+def remove_parse_batch(json_path: str | Path) -> None:
+    """保留正文占用该批次路径，直至绑定的 PDF 和计划回收完毕。"""
+    parse_batch_derived_pdf_path(json_path).unlink(missing_ok=True)
+    parse_batch_plan_path(json_path).unlink(missing_ok=True)
+    Path(json_path).unlink(missing_ok=True)
+
+
 def write_parse_payload(path: str | Path, payload: dict[str, Any]) -> None:
-    """按现有 JSON 编码写出批次；目录、原子替换和事务时机由调用者协调。"""
-    with open(path, "w", encoding="utf-8") as stream:
+    """完整写入临时 JSON 后原子替换，保留现有编码。"""
+    with atomic_output_path(Path(path)) as temporary, temporary.open("w", encoding="utf-8") as stream:
         json.dump(payload, stream, ensure_ascii=False, indent=2)
 
 
@@ -59,10 +125,11 @@ def parse_batch_is_readable(data_dir: str, sha256: str, tier: Tier, batch: Parse
     """将可转换为当前协议且覆盖记录页范围的持久化批次视为有效缓存。"""
     json_path = parse_batch_json_path(data_dir, sha256, tier, batch["page_range"], batch["done_at"])
     try:
+        read_batch_plan(json_path, sha256)
         result = read_cached_middle_json(json_path)
         available = {page.page_idx + 1 for page in result.pages}
         return bool(available) and parse_page_range_set(batch["page_range"]) <= available
-    except (OSError, ValueError, TypeError):
+    except (OSError, ValueError, TypeError, RecursionError):
         return False
 
 
@@ -73,6 +140,7 @@ def load_pages_from_done_batches(
     done_rows: Sequence[ParseBatchRow],
     *,
     requested_page_numbers: set[int] | None = None,
+    batch_paths_by_page: dict[int, Path] | None = None,
 ) -> list[PageInfo]:
     """读取当前或受支持的历史批次，保留最新重复页；损坏或未知缓存须重新解析。"""
     pages_by_page_idx: dict[int, PageInfo] = {}
@@ -82,10 +150,13 @@ def load_pages_from_done_batches(
         if not os.path.isfile(fpath):
             continue
         try:
+            read_batch_plan(fpath, sha256)
             parse_result = read_cached_middle_json(fpath)
             for page in parse_result.pages:
                 pages_by_page_idx[page.page_idx] = page
-        except (OSError, ValueError, TypeError):
+                if batch_paths_by_page is not None:
+                    batch_paths_by_page[page.page_idx] = Path(fpath)
+        except (OSError, ValueError, TypeError, RecursionError):
             stale_page_numbers.update(parse_page_range_set(row["page_range"]))
     uncovered_stale = stale_page_numbers - {index + 1 for index in pages_by_page_idx}
     if requested_page_numbers is not None:
@@ -122,6 +193,11 @@ __all__ = [
     "filter_pages_by_user_range",
     "load_pages_from_done_batches",
     "parse_artifact_directory",
+    "parse_batch_derived_pdf_path",
+    "parse_batch_plan_path",
+    "read_batch_plan",
+    "remove_parse_batch",
+    "reserve_parse_batch",
     "parse_batch_is_readable",
     "parse_batch_json_path",
     "parse_coverage",

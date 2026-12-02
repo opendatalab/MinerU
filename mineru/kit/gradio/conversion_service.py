@@ -194,19 +194,28 @@ class ConversionService:
             run.publish(STATUS_QUEUED_LOCALLY)
         async with self.slot if self.slot is not None else nullcontext():
             run.publish(STATUS_PREPARING_REQUEST)
+            parse_path = prepared.parse_path if prepared else validated.source_path
+            raw_range = inputs.page_range
+            whole_image = validated.suffix in IMAGE_EXTENSIONS
+            if whole_image:
+                raw_range = "all"
             page_text = await run_sync_output(
                 self.document_io.effective_page_range,
-                prepared.source_path if prepared else validated.source_path,
-                inputs.page_range,
+                parse_path,
+                raw_range,
                 max_pages=self.max_pages,
             )
+            if whole_image:
+                page_text = ""
             result = await self.client.parse_file(
-                prepared.parse_path if prepared else validated.source_path,
+                parse_path,
                 tier=validated.tier,
                 page_range=page_text,
                 ocr_mode="ocr" if validated.suffix in PDF_EXTENSIONS and inputs.force_ocr else "auto",
                 status_callback=emit,
             )
+            if prepared and validated.suffix in PDF_EXTENSIONS and prepared.parse_path != prepared.source_path:
+                result.middle_json.metadata.document = await run_sync_output(prepared.read_pdf_properties)
             # 先消费本轮已发出的解析通知，保持阶段和解析耗时的顺序。
             await asyncio.sleep(0)
             run.publish(STATUS_PROCESSING_OUTPUT)
