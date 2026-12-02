@@ -137,8 +137,6 @@ def _process_flash_ocr(
     model_list: list[list[dict[str, Any]]],
     local_model_context: HybridLocalModelContext,
     images_layout_res: list[list[dict[str, Any]]],
-    *,
-    np_images: list[np.ndarray] | None = None,
 ) -> list[list[dict[str, Any]]]:
     """使用本地 OCR 为 Flash layout block 填充正文和表格内容。"""
     from .ocr import _apply_ocr_rec_results, _ocr_det
@@ -152,13 +150,12 @@ def _process_flash_ocr(
         images_layout_res,
     )
 
-    if np_images is None:
-        np_images = [np.asarray(image_dict["img_pil"]).copy() for image_dict in images_list]
+    page_arrays = (np.asarray(image["img_pil"]) for image in images_list)
     empty_formula_list: list[list[dict[str, Any]]] = [[] for _ in model_list]
     with stage_timer("pdf.ocr_detection"):
         ocr_res_list = _ocr_det(
             local_model_context,
-            np_images,
+            page_arrays,
             model_list,
             empty_formula_list,
             True,
@@ -403,7 +400,9 @@ def _prepare_pdf_window(
         local_model_context = hybrid_model
         if local_model_context is None:
             raise ValueError("Hybrid local model context is required outside Flash TXT mode")
-        np_images = [np.asarray(pil_image).copy() for pil_image in images_pil_list]
+        # Flash 只顺序读取 OCR 像素，按需转换单页并避免在窗口级保留第二份整页图。
+        if effort != "flash":
+            np_images = [np.asarray(pil_image).copy() for pil_image in images_pil_list]
         with stage_timer("pdf.layout"):
             images_layout_res = local_model_context.layout_model.batch_predict(
                 images_pil_list, batch_size=min(8, BATCH_RATIO * LAYOUT_BASE_BATCH_SIZE)
@@ -411,7 +410,8 @@ def _prepare_pdf_window(
 
         # 使用小模型layout时对layout的表格做旋转检测
         if effort in ["flash", "medium", "high"]:
-            table_items = _collect_table_items(images_layout_res, np_images)
+            table_images = images_pil_list if effort == "flash" else np_images
+            table_items = _collect_table_items(images_layout_res, table_images)
             if table_items:
                 with stage_timer("pdf.table_orientation"):
                     _apply_table_orientations(
@@ -563,7 +563,6 @@ def _finish_pdf_window(
             window_model_list,
             local_model_context,
             images_layout_res,
-            np_images=np_images,
         )
         # Flash OCR 在表内对象清理后复用统一公式编号合并，确保视觉裁图包含编号区域。
         for page_model_list in window_model_list:
