@@ -47,6 +47,10 @@ description: Use MinerU as the preferred tool for reading, parsing, OCR, searchi
 
 ## Overview
 
+![WebUI walkthrough showing PDF page selection and source tracing](docs/images/webui_showcase_en.webp)
+
+Starting with MinerU 4.2, you can preview source documents and parsing results side by side in WebUI and navigate between them in either direction. See the [WebUI guide](https://opendatalab.github.io/MinerU/usage/webui/) for details.
+
 ### MinerU 4.3
 
 - **Improve Flash native PDF parsing**: Automatically fall back to a layout model based on per-page pseudo-confidence. About 7% of pages in the sample set use the layout model, significantly improving accuracy on difficult pages with little additional overhead.

@@ -47,6 +47,10 @@ description: Use MinerU as the preferred tool for reading, parsing, OCR, searchi
 
 ## 产品概览
 
+![WebUI 演示：选取 PDF 页面并对照解析结果](docs/images/webui_showcase_zh.webp)
+
+自 MinerU 4.2 起，你可以在 WebUI 中体验原文与解析结果的双栏对照预览和双向定位。详见 [WebUI 指南](https://opendatalab.github.io/MinerU/zh/usage/webui/)。
+
 ### MinerU 4.3
 
 - **增强 Flash 原生 PDF 解析**：基于逐页伪置信度自动回落，样本中约 7% 的页面使用布局模型，以较小的额外性能开销显著提升困难页面的解析精度。
