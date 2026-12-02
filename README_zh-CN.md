@@ -100,8 +100,10 @@ mineru-kit webui
 默认安装即可在 Windows、Linux 和 macOS 上使用 CPU 运行，也支持 Intel、AMD、NVIDIA 和 Apple Silicon 的兼容独显或集显加速推理。
 
 > [!TIP]
-> 1. Linux 和 Windows 上的 NVIDIA 高吞吐部署可选择 `mineru[full]`。
-> 2. 在 Windows 上使用 `mineru[full]` 进行 NVIDIA 高吞吐部署时，需单独安装 GPU 版 `torch`。
+>
+> - **NVIDIA 高吞吐部署**：在 Linux 或 Windows 上可选装 `mineru[full]`，分别使用 vLLM 或 LMDeploy。详见[扩展模块安装](https://opendatalab.github.io/MinerU/zh/quick_start/extension_modules/)。
+> - **Windows CUDA 加速**：基础包已支持 NVIDIA、AMD、Intel GPU 加速，日常使用无需额外配置 CUDA。若使用 `mineru[torch]` 或 `mineru[full]` 启用 NVIDIA CUDA 加速，则需额外安装 **CUDA** 和**支持 CUDA 的 GPU 版 PyTorch**。详见 [Windows CUDA 加速指南](https://opendatalab.github.io/MinerU/zh/faq/#windows-cuda-acceleration)。
+> - **Windows + WSL2**：通常建议直接在 Windows 中安装。若需通过 WSL2 使用 vLLM，必须在 **WSL2 环境中安装 `mineru[full]`**。部署前请阅读 [WSL2 部署说明](https://opendatalab.github.io/MinerU/zh/faq/#windows-wsl2)。
 
 文档库与 Agent 阅读使用 `mineru parse document.pdf --json`；PDF 默认前 10 页，后续按返回的 locator 继续。无状态转换使用 `mineru-kit parse`，默认全部页。
 

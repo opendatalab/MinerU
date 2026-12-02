@@ -100,8 +100,10 @@ mineru-kit webui
 The default installation supports CPU inference on Windows, Linux, and macOS, as well as accelerated inference on compatible Intel, AMD, NVIDIA, and Apple Silicon GPUs, including integrated graphics.
 
 > [!TIP]
-> 1. For high-throughput NVIDIA deployments on Linux and Windows, use `mineru[full]`.
-> 2. On Windows, NVIDIA deployments using `mineru[full]` require a separately installed GPU-enabled build of `torch`.
+>
+> - **High-throughput NVIDIA deployments**: Install `mineru[full]` to use vLLM on Linux or LMDeploy on Windows. See [Extension Modules](https://opendatalab.github.io/MinerU/quick_start/extension_modules/) for installation details.
+> - **CUDA acceleration on Windows**: The base package already supports NVIDIA, AMD, and Intel GPU acceleration, with no extra CUDA setup needed for everyday use. If you use `mineru[torch]` or `mineru[full]` for NVIDIA CUDA acceleration, you must also install **CUDA** and a **CUDA-enabled PyTorch build**. See the [Windows CUDA acceleration guide](https://opendatalab.github.io/MinerU/faq/#windows-cuda-acceleration).
+> - **Windows + WSL2**: Native Windows installation is recommended for most users. To use vLLM through WSL2, you must **install `mineru[full]` inside WSL2**. Read the [WSL2 deployment guide](https://opendatalab.github.io/MinerU/faq/#windows-wsl2) before proceeding.
 
 ### Python SDK
 
