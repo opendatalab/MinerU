@@ -21,7 +21,7 @@ def classify_paths(paths: list[str]) -> dict[str, bool]:
     docs = any(
         path.startswith("docs/")
         or path.startswith("README")
-        or path in {"mkdocs.yml", ".github/workflows/mkdocs.yml", "scripts/ci/changes.py"}
+        or path in {"mkdocs.yml", ".github/workflows/mkdocs.yml", "scripts/ci/changes.py", "scripts/ci/docs_repo_stats.py"}
         for path in paths
     )
     code = any(
