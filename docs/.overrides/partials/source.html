@@ -1,0 +1,8 @@
+{# 使用同站统计，取消 Material 的 source 组件，避免浏览器直连 GitHub API。 #}
+<a href="{{ config.repo_url }}" title="{{ lang.t('source') }}" class="md-source" data-mineru-source>
+  <div class="md-source__icon md-icon">
+    {% set icon = config.theme.icon.repo or "fontawesome/brands/git-alt" %}
+    {% include ".icons/" ~ icon ~ ".svg" %}
+  </div>
+  <div class="md-source__repository">{{ config.repo_name }}</div>
+</a>
