@@ -374,6 +374,44 @@ def test_doclib_screenshots_stay_bound_to_batch(
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize(("source_kind", "filename"), [("pdf", "scan.csv"), ("pdf", "scan.png"), ("image", "scan.csv")])
+def test_doclib_freezes_pagination_for_renamed_files(
+    tmp_path: Path, native_doclib: None, monkeypatch: pytest.MonkeyPatch, source_kind: str, filename: str
+) -> None:
+    """文件名与内容类型不同时，首次整本解析和失效后重试都要保留同一份分页。"""
+    path = tmp_path / filename
+    path.write_bytes(_pdf(mixed=True) if source_kind == "pdf" else _image())
+    expected_pages = 6 if source_kind == "pdf" else 4
+
+    async def scenario() -> None:
+        """真实入库并发布后关闭分页、回收失效批次，逐字节核对重试保留的冻结本。"""
+        db = DatabaseManager(str(tmp_path / "library.sqlite"))
+        await db.initialize()
+        try:
+            services = create_parse_services(db, FTSManager(db), ConfigService(db), str(tmp_path), parse_lock_timeout_sec=60)
+
+            async def parse_frozen_copy() -> bytes:
+                """解析整本并读取与已发布批次绑定的 PDF。"""
+                submitted = await services.queue.request_parse(str(path), tier="flash")
+                task = await services.queue.acquire_task()
+                success = await services.execution.process_doc(task)
+                record = await services.queue.get_parse_record(task["id"])
+                assert success, record["error"]
+                assert record["page_range"] == f"1-{expected_pages}"
+                batch = parse_batch_json_path(str(tmp_path), submitted.sha256, "flash", record["page_range"], record["done_at"])
+                return parse_batch_derived_pdf_path(batch).read_bytes()
+
+            original = await parse_frozen_copy()
+            await services.queue.invalidate(hashlib.sha256(path.read_bytes()).hexdigest())
+            await Compaction(db, 1, str(tmp_path))._compact()
+            monkeypatch.setenv("MINERU_LONG_PAGE_PAGINATION", "off")
+            assert await parse_frozen_copy() == original
+        finally:
+            await db.close()
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("failure", [OSError, asyncio.CancelledError])
 def test_doclib_partial_write_never_publishes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: type[BaseException], native_doclib: None

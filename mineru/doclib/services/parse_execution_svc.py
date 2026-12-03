@@ -29,6 +29,7 @@ from ...filetypes import (
 from ...parser.api_client import _APITransportError, _V1APIError
 from ...integrations.docvortex import read_source_properties
 from ...parser.base import ParseResult
+from ...parser.file_type import guess_suffix_by_path
 from ...parser.pagination import PaginationPlan, get_pagination_options, prepare_pdf_for_mineru
 from ...utils.atomic_file import atomic_output_path
 from ...parser.page_range import (
@@ -136,16 +137,21 @@ class ParseExecutionService:
                 error_code="file_type_unsupported",
             )
             return False
-        file_ext = (file_row.get("ext") or Path(file_row["path"]).suffix.lstrip(".")).lower()
-
         # route parse based on tier
         via = "local"
         execute_start_ms = _now_ms()
         server_dim = "local(flash)" if tier == "flash" else "unknown"
         try:
+            file_ext = await asyncio.to_thread(guess_suffix_by_path, file_row["path"])
+            # 非 PDF 后缀按整本入队，首次入库可能还没有探明真实 PDF 页数。
+            renamed_pdf = file_ext == "pdf" and Path(file_row["path"]).suffix.lower() != ".pdf"
+            uncounted_pdf = renamed_pdf and task.get("coordinate_page_count") is None
+            requested_range = "" if uncounted_pdf else page_range
+            if renamed_pdf:
+                file_row = cast(FileRow, {**file_row, "ext": "pdf"})
             with ExitStack() as stack:
                 parse_file, parse_range, binding = await self._batch_pdf_input(
-                    file_row, page_range, stack, task.get("coordinate_page_count")
+                    file_row, requested_range, stack, task.get("coordinate_page_count"), source_ext=file_ext
                 )
                 if tier == "flash":
                     logger.debug(
@@ -175,7 +181,7 @@ class ParseExecutionService:
                     file_ext=file_ext,
                     source_path=Path(file_row["path"]),
                     sha256=sha256,
-                    page_range=page_range,
+                    page_range=requested_range,
                     parse_range=parse_range,
                     bound=binding is not None,
                 )
@@ -232,7 +238,7 @@ class ParseExecutionService:
 
         persisted_page_range = page_range
         full_document_page_count: int | None = None
-        if file_ext not in PAGE_RANGE_PARSE_EXTENSIONS or result.derived_pdf_bytes is not None:
+        if uncounted_pdf or file_ext not in PAGE_RANGE_PARSE_EXTENSIONS or result.derived_pdf_bytes is not None:
             actual_page_numbers = {page.page_idx + 1 for page in result.pages}
             persisted_page_range = _page_numbers_to_range_str(actual_page_numbers)
             full_document_page_count = plan.output_count if plan else max(actual_page_numbers)
@@ -304,11 +310,14 @@ class ParseExecutionService:
             if (
                 plan is not None
                 or file_ext in IMAGE_EXTENSIONS
+                or uncounted_pdf
                 or (file_ext == "pdf" and task.get("coordinate_page_count") is not None)
             ):
                 validate = partial(
                     self._publish_coordinates,
                     task=task,
+                    source_ext=file_ext,
+                    uncounted_pdf=uncounted_pdf,
                     plan=plan,
                     plan_json=result.pagination_plan_json,
                     persisted_range=persisted_page_range,
@@ -354,6 +363,8 @@ class ParseExecutionService:
         conn: aiosqlite.Connection,
         *,
         task: ParseRow,
+        source_ext: str,
+        uncounted_pdf: bool,
         plan: PaginationPlan | None,
         plan_json: str | None,
         persisted_range: str,
@@ -361,8 +372,7 @@ class ParseExecutionService:
         """在发布锁内核对坐标版本，并在首次切换全本坐标时翻译所有活动批次。"""
         sha = task["sha256"]
         cursor = await conn.execute(
-            "SELECT p.status, p.page_range, d.page_count, d.file_type "
-            "FROM parses p JOIN docs d ON p.sha256=d.sha256 WHERE p.id=?",
+            "SELECT p.status, p.page_range, d.page_count FROM parses p JOIN docs d ON p.sha256=d.sha256 WHERE p.id=?",
             (task["id"],),
         )
         current = await cursor.fetchone()
@@ -372,19 +382,21 @@ class ParseExecutionService:
         claimed = task.get("coordinate_page_count")
         if plan is None:
             # 单页图片可能在另一个档位发布多页计划前已经开始解析。
-            if (current["file_type"] == "image" and (count or 1) > 1) or (claimed is not None and claimed != count):
+            if (source_ext in IMAGE_EXTENSIONS and (count or 1) > 1) or (
+                (uncounted_pdf or claimed is not None) and claimed != count
+            ):
                 raise ParseFailure("stale_cache", "Document pagination changed during parsing")
             return
-        # 图片入库时页数可为空，首次切分前的所有批次都以整张图为一页。
-        single_page_image = plan.kind == "image" and count in (None, 1)
-        if plan.output_count > plan.source_count and (single_page_image or count == plan.source_count):
+        # 整图和未取得页数的整本输入都可能用一页占位，首次发布时以实际全本范围替换。
+        whole_document = (uncounted_pdf and count is None) or (plan.kind == "image" and count in (None, 1))
+        if plan.output_count > plan.source_count and (whole_document or count == plan.source_count):
             cursor = await conn.execute(
                 "SELECT id, page_range, status, tier FROM parses WHERE sha256=? AND status IN (?, ?, ?) AND id<>?",
                 (sha, PARSE_STATUS_PENDING, PARSE_STATUS_PARSING, PARSE_STATUS_DONE, task["id"]),
             )
             for row in await cursor.fetchall():
-                translated = persisted_range if single_page_image else plan.translate(row["page_range"])
-                if not single_page_image and translated == row["page_range"]:
+                translated = persisted_range if whole_document else plan.translate(row["page_range"])
+                if not whole_document and translated == row["page_range"]:
                     continue
                 if row["status"] == PARSE_STATUS_DONE:
                     # 旧正文中的页号已失效，后续请求须在冻结本上补齐这些页。
@@ -393,7 +405,7 @@ class ParseExecutionService:
                 else:
                     await conn.execute("UPDATE parses SET page_range=? WHERE id=?", (translated, row["id"]))
             return
-        if single_page_image:
+        if whole_document:
             return
         if count != plan.output_count or (plan.kind == "pdf" and current["page_range"] != persisted_range):
             raise ParseFailure("stale_cache", "Batch page coordinates changed during parsing")
@@ -418,11 +430,10 @@ class ParseExecutionService:
         raise ParseFailure("stale_cache", "Document pagination binding is no longer available")
 
     async def _batch_pdf_input(
-        self, file_row: FileRow, page_range: str, stack: ExitStack, coordinate_count: int | None
+        self, file_row: FileRow, page_range: str, stack: ExitStack, coordinate_count: int | None, *, source_ext: str
     ) -> tuple[FileRow, str, str | None]:
         """复用图片和 PDF 的已发布全本坐标，首次局部 PDF 解析按原件选页。"""
         path = Path(file_row["path"])
-        source_ext = (file_row.get("ext") or path.suffix.lstrip(".")).lower()
         is_image = source_ext in IMAGE_EXTENSIONS
         if not is_image and source_ext != "pdf":
             return file_row, page_range, None
