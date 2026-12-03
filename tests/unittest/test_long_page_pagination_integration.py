@@ -932,6 +932,9 @@ def test_doclib_stale_sidecars(tmp_path: Path, native_doclib: None, monkeypatch:
         else:
             parse_batch_plan_path(batch).write_text("{}" if corrupt == "missing_key" else "!")
         monkeypatch.setenv("MINERU_LONG_PAGE_PAGINATION", "off")
+        with pytest.raises(MineruError) as expired:
+            await services.queue.request_parse(str(path), tier="flash", page_range="2", coordinate_page_count=3)
+        assert expired.value.code == "stale_cache" and await services.queue.get_queue_length() == 0
         requested = await services.queue.request_parse(str(path), tier="flash", page_range="2")
         assert not requested.cache_hit
         retry = await services.queue.acquire_task()
@@ -1260,6 +1263,49 @@ def test_cli_resolves_original_partial_range(
     assert ("First short page" in result.stdout) == (cached_source == 1)
     assert ("Last short page" in result.stdout) == (cached_source == 3)
     assert "Text row" in result.stdout
+
+
+@pytest.mark.parametrize("reclaim", [False, True])
+def test_cli_retries_superseded_source_page(
+    tmp_path: Path, request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, native_doclib: None, reclaim: bool
+) -> None:
+    """另一档位发布分页后，旧任务编号即使被回收，也要导出源页的全部切片。"""
+    from typer.testing import CliRunner
+    from mineru.cli.main import app
+
+    harness = request.getfixturevalue("doclib_harness")
+    path = tmp_path / "mixed.pdf"
+    path.write_bytes(_pdf(mixed=True))
+    harness.run(harness.service.ingest.ensure_ingested(str(path)))
+    harness.run(harness.db.execute("DELETE FROM parses WHERE status='pending'"))
+    process_pending = harness.process_pending
+
+    async def publish_before_poll() -> None:
+        """先按源页完成 Flash 任务，再让 Basic 发布冻结计划，最后才允许 CLI 查询状态。"""
+        task = await harness.service.queue.acquire_task()
+        assert task["page_range"] == "2"
+        with monkeypatch.context() as legacy:
+            legacy.setenv("MINERU_LONG_PAGE_PAGINATION", "off")
+            assert await harness.service.execution.process_doc(task)
+        current = MinerUParser(tier="flash", parse_mode="txt").parse(path)
+        with_mineru_metadata(current.middle_json, MinerUMetadata(tier="basic", parse_mode="txt"))
+        monkeypatch.setattr(harness.service.execution, "_parse_via_api", AsyncMock(return_value=(current, "local")))
+        await harness.service.queue.request_parse(str(path), tier="basic", page_range="all")
+        await process_pending()
+        assert (await harness.service.queue.get_parse_record(task["id"]))["status"] == "superseded"
+        if reclaim:
+            await Compaction(harness.db, 1, str(tmp_path / "data"))._compact()
+            assert await harness.service.queue.get_parse_record(task["id"]) is None
+        monkeypatch.setattr(harness, "process_pending", process_pending)
+
+    monkeypatch.setattr(harness, "process_pending", publish_before_poll)
+    output = tmp_path / "page2.md"
+    result = CliRunner().invoke(app, ["parse", str(path), "--tier", "flash", "--pages", "2", "-o", str(output)])
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert harness.output_ranges == ["2-5"]
+    content = output.read_text(encoding="utf-8")
+    assert all(f"Text row {y}" in content for y in range(14, 948, 22))
+    assert "First short page" not in content and "Last short page" not in content
 
 
 def test_all_broken_selection_cannot_return_unselected_pdf(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -240,6 +240,7 @@ def _parse(
                 # 对原请求整体换算，涵盖缓存命中的页，也排除复用任务中多余的页。
                 selected = parse_page_range_set(result.page_range)
                 done_result.page_range = format_page_range(i for i, source in enumerate(mapping, 1) if source in selected)
+                done_result.coordinate_page_count = len(mapping)
                 completed = {n for row in parse_rows for n in parse_page_range_set(row.page_range)}
                 verify_coverage = verify_coverage or not parse_page_range_set(done_result.page_range).issubset(completed)
             elif pages == "all" and is_page_range_parse_extension(file_path):
@@ -251,11 +252,12 @@ def _parse(
                     page_no for row in parse_rows for page_no in parse_page_range_set(row.page_range)
                 )
             if verify_coverage:
-                # 压缩会替换已完成的编号，分页也可能移动旧缓存。按所请求的坐标复核，避免重复强制解析。
-                scope = None
+                followup_request = ParseRequest(path=file_path, tier=req_tier, remote=remote)
                 if is_page_range_parse_extension(file_path):
-                    scope = "all" if pages == "all" else done_result.page_range
-                followup = client.ensure_parse(ParseRequest(path=file_path, tier=req_tier, page_range=scope, remote=remote))
+                    # 把原请求的页数与范围一并交给队列，即使旧编号已回收也能按当前冻结计划换算。
+                    followup_request.page_range = "all" if pages == "all" else result.page_range
+                    followup_request.coordinate_page_count = result.coordinate_page_count
+                followup = client.ensure_parse(followup_request)
                 if followup.sha256 != result.sha256:
                     raise MineruError("stale_cache", t("Source file changed while waiting for parsing."), "path")
                 if followup.wait_parse_ids:
@@ -264,6 +266,7 @@ def _parse(
                     latest_wait_status = followup.status
                     continue
                 done_result.page_range = followup.page_range
+                done_result.coordinate_page_count = followup.coordinate_page_count
 
         if verbose and not json_mode:
             _emit_notice(t("  Parse status: {status}", status=st), json_mode=json_mode)

@@ -98,6 +98,9 @@ class ParseRequest(DoclibModel):
     path: str
     tier: Tier | None = None
     page_range: str | None = Field(default=None, description=PAGE_RANGE_DESCRIPTION)
+    coordinate_page_count: int | None = Field(
+        default=None, ge=1, description="Page count against which the PDF range was selected."
+    )
     force: bool = False
     remote: bool = False
 

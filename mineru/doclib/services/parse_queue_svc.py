@@ -30,6 +30,7 @@ from ..parse_server_state import ParseServerHealth
 from ..core.fts import FTSManager
 from ..core.fts_content import rebuild_fts_from_cache
 from ..core.parse_artifacts import (
+    find_current_batch_plan,
     parse_batch_is_readable,
     parse_coverage,
 )
@@ -84,6 +85,7 @@ class ParseQueueService:
         *,
         tier: Tier | None = None,
         page_range: str | None = None,
+        coordinate_page_count: int | None = None,
         force: bool = False,
         remote: bool = False,
     ) -> ParseResponse:
@@ -112,7 +114,7 @@ class ParseQueueService:
                 "path",
             )
         while True:
-            response = await self._queue_current_range(file_row, sha256, tier, page_range, force, remote)
+            response = await self._queue_current_range(file_row, sha256, tier, page_range, coordinate_page_count, force, remote)
             if response is None:
                 continue
             if response.created_parse_ids:
@@ -123,7 +125,14 @@ class ParseQueueService:
                 return response
 
     async def _queue_current_range(
-        self, file_row: FileRow, sha256: str, tier: Tier | None, page_range: str | None, force: bool, remote: bool
+        self,
+        file_row: FileRow,
+        sha256: str,
+        tier: Tier | None,
+        page_range: str | None,
+        coordinate_page_count: int | None,
+        force: bool,
+        remote: bool,
     ) -> ParseResponse | None:
         """仅在页数快照仍有效时入队；分页刚提交则重新计算覆盖。"""
         doc = cast(DocRow | None, await self.db.fetchone("SELECT * FROM docs WHERE sha256=?", (sha256,)))
@@ -172,10 +181,19 @@ class ParseQueueService:
 
         # ── expand page range ──
         supports_page_range = ext in PAGE_RANGE_PARSE_EXTENSIONS
+        plan = None
+        if supports_page_range and coordinate_page_count is not None and coordinate_page_count != page_count:
+            binding = await find_current_batch_plan(self.db, self.data_dir, sha256)
+            plan = binding[1] if binding else None
+            if plan is None or plan.kind != "pdf" or plan.source_count != coordinate_page_count:
+                raise MineruError("stale_cache", "Cannot map the requested PDF pages to the current pagination.", "page_range")
+        selection_count = plan.source_count if plan else page_count
         requested_page_range_input = page_range or (
-            parse_policy.default_parse_range(page_count) if supports_page_range else None
+            parse_policy.default_parse_range(selection_count) if supports_page_range else None
         )
-        request_page_range = expand_page_range(requested_page_range_input, page_count or 1)
+        request_page_range = expand_page_range(requested_page_range_input, selection_count or 1)
+        if plan:
+            request_page_range = plan.translate(request_page_range)
         needed_page_numbers = parse_page_range_set(request_page_range)
 
         # ── step 1: remove page numbers covered by valid done batches ──

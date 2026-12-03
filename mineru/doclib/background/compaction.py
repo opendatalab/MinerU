@@ -19,10 +19,10 @@ from ..core.db import DatabaseManager
 from ..core.middle_json import read_cached_middle_json
 from ..rows import ParseBatchRow, ParseGroupRow, ParseRow
 from ..core.parse_artifacts import (
+    find_current_batch_plan,
     parse_batch_json_path,
     parse_batch_derived_pdf_path,
     parse_batch_plan_path,
-    read_batch_plan,
     remove_parse_batch,
     reserve_parse_batch,
     write_parse_payload,
@@ -179,25 +179,8 @@ class Compaction:
         if not rows:
             return
         # 失效后的首次重试仍需最后一份全本坐标；新的冻结批次发布后旧副本即可回收。
-        frozen_owner = None
-        candidates = await self.db.fetchall(
-            "SELECT p.id, p.tier, p.page_range, p.done_at, p.pagination_plan_sha256, d.page_count "
-            "FROM parses p JOIN docs d ON d.sha256=p.sha256 "
-            "WHERE p.sha256=? AND d.file_type IN ('pdf', 'image') AND p.status IN (?, ?) "
-            "ORDER BY (p.status=?) DESC, p.done_at DESC, p.id DESC",
-            (sha256, PARSE_STATUS_DONE, PARSE_STATUS_SUPERSEDED, PARSE_STATUS_DONE),
-        )
-        for candidate in candidates:
-            path = parse_batch_json_path(
-                self.data_dir, sha256, candidate["tier"], candidate["page_range"], candidate["done_at"]
-            )
-            try:
-                saved = read_batch_plan(path, sha256, candidate["pagination_plan_sha256"])
-            except (OSError, ValueError, RecursionError):
-                continue
-            if saved and saved[1].output_count == candidate["page_count"]:
-                frozen_owner = candidate["id"]
-                break
+        binding = await find_current_batch_plan(self.db, self.data_dir, sha256)
+        frozen_owner = binding[0] if binding else None
         for row in rows:
             if row["id"] == frozen_owner:
                 continue

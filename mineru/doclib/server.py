@@ -318,6 +318,7 @@ class DoclibServer(AsyncDoclibInterface):
                 request.path,
                 tier=request.tier,
                 page_range=request.page_range,
+                coordinate_page_count=request.coordinate_page_count,
                 force=request.force,
                 remote=request.remote,
             )

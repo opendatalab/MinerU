@@ -17,7 +17,14 @@ from ...parser.pagination import SINGLE_PAGE_IMAGE_PLAN, PaginationPlan
 from ...types import MiddleJson, PageInfo, Tier
 from ...utils.atomic_file import atomic_output_path
 from ..rows import FileRow, ParseBatchRow, ParseRow
-from ..types import FILE_STATUS_ACTIVE, PARSE_STATUS_DONE, PARSE_STATUS_PENDING, PARSE_STATUS_PARSING, ParseCoverage
+from ..types import (
+    FILE_STATUS_ACTIVE,
+    PARSE_STATUS_DONE,
+    PARSE_STATUS_PENDING,
+    PARSE_STATUS_PARSING,
+    PARSE_STATUS_SUPERSEDED,
+    ParseCoverage,
+)
 from .db import DatabaseManager
 from .middle_json import read_cached_middle_json
 
@@ -92,6 +99,26 @@ def read_batch_plan(path: str | Path, sha256: str, expected_digest: str | None =
     if plan.scope != "document" or plan.source_sha256 != sha256:
         raise ValueError("Frozen pagination plan does not identify the document")
     return raw, plan
+
+
+async def find_current_batch_plan(db: DatabaseManager, data_dir: str, sha256: str) -> tuple[int, PaginationPlan] | None:
+    """按文档当前页数跨档位查找冻结计划，优先使用有效批次，必要时复用待回收的最后一份。"""
+    candidates = await db.fetchall(
+        "SELECT p.id, p.tier, p.page_range, p.done_at, p.pagination_plan_sha256, d.page_count "
+        "FROM parses p JOIN docs d ON d.sha256=p.sha256 "
+        "WHERE p.sha256=? AND d.file_type IN ('pdf', 'image') AND p.status IN (?, ?) "
+        "ORDER BY (p.status=?) DESC, p.done_at DESC, p.id DESC",
+        (sha256, PARSE_STATUS_DONE, PARSE_STATUS_SUPERSEDED, PARSE_STATUS_DONE),
+    )
+    for row in candidates:
+        path = parse_batch_json_path(data_dir, sha256, row["tier"], row["page_range"], row["done_at"])
+        try:
+            saved = read_batch_plan(path, sha256, row["pagination_plan_sha256"])
+        except (OSError, ValueError, RecursionError):
+            continue
+        if saved and saved[1].output_count == row["page_count"]:
+            return row["id"], saved[1]
+    return None
 
 
 def _batch_image_source(path: str, sha256: str, middle: MiddleJson, frozen: bool) -> Path | ImagePaginationPlan | None:
@@ -214,6 +241,7 @@ def parse_coverage(request_page_range: str, rows: list[ParseRow]) -> ParseCovera
 
 __all__ = [
     "accessible_file_for_sha256",
+    "find_current_batch_plan",
     "filter_pages_by_user_range",
     "load_pages_from_done_batches",
     "parse_artifact_directory",
