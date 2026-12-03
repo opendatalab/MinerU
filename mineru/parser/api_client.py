@@ -183,11 +183,12 @@ class MinerUApiParser(DocumentParser):
                     "file_name": path.name,
                     "bytes": path.stat().st_size,
                     "sha256sum": _sha256_file(path),
-                    "page_range": page_range,
                 }
             ],
             "output_formats": ["default"],
         }
+        if page_range:
+            payload["files"][0]["page_range"] = page_range
         if self.tier is not None:
             payload["tier"] = self.tier
         if self.ocr_mode is not None:

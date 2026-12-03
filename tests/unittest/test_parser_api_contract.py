@@ -562,6 +562,17 @@ def test_api_client_constructor_exposes_request_ocr_without_legacy_options() -> 
     assert "image_analysis" not in parameters
 
 
+def test_api_client_omits_empty_page_range(tmp_path: Path) -> None:
+    """全文请求按 Tasks 契约省略 page_range，而非发送空值。"""
+    source = tmp_path / "document.pdf"
+    source.write_bytes(b"%PDF-1.4\n")
+    parser = MinerUApiParser(api_url="https://example.invalid")
+
+    payload = parser._payload(source, "")
+
+    assert "page_range" not in payload["files"][0]
+
+
 def test_api_client_accepts_middle_json_current_pages() -> None:
     """验证 API client 恢复严格 2.0 pages envelope；legacy pdf_info 由 accepts_remote_pdf_info 系列覆盖。"""
     pages = _pages_from_middle_json(_current_payload([{"page_idx": 2, "blocks": []}]))
