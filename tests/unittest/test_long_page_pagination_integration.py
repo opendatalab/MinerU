@@ -235,6 +235,61 @@ def test_gradio_caps_the_previewed_document(tmp_path: Path, ext: str) -> None:
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("selection", ["", "2"])
+def test_gradio_preview_uses_server_pagination(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, selection: str) -> None:
+    """WebUI 关闭分页、V1 开启分页时，整本和局部选区都预览服务端实际解析的切片。"""
+    from mineru.kit.gradio.conversion_ui import build_conversion_receipt
+
+    path = tmp_path / "server-split.pdf"
+    path.write_bytes(_pdf(mixed=bool(selection)))
+    monkeypatch.setenv("MINERU_LONG_PAGE_PAGINATION", "off")
+    bundle = tmp_path / "api" / "result.zip"
+
+    async def parse_at_server(source: Path, *, tier: str, page_range: str, **kwargs: object) -> ParseResult:
+        """用服务端分页设置解析实际上传文件，并经过默认 ZIP 的打包和客户端解包。"""
+        assert page_range == selection
+        with monkeypatch.context() as server:
+            server.setenv("MINERU_LONG_PAGE_PAGINATION", "auto")
+            result = MinerUParser(tier=tier, parse_mode="txt").parse(source, page_range=page_range)
+        assert build_task_output(result, ["default"], bundle.parent) == bundle
+        return _parse_result_from_zip_bytes(bundle, include_images=True)
+
+    async def scenario() -> None:
+        """从上传预览到浏览器回执核对路径、字节和解析页号，保留独立的上传选区。"""
+        client = SimpleNamespace(parse_file=parse_at_server)
+        service = ConversionService(client, tier_choices=("flash",), output_root=tmp_path, max_pages=None, slot=None)
+        prepared = await service.sources.prepare("session", path, "a" * 32, 1)
+        with PDFDocument(prepared.preview_pdf_path.read_bytes()) as before:
+            assert before.page_count == (3 if selection else 1)
+        request = ConversionInput(str(path), 0, selection, False, "session", prepared.source_id)
+        outcome = await service.execute(ConversionRun("run"), request, public_base_url="http://test.local")
+        assert isinstance(outcome, ConversionSuccess)
+        with zipfile.ZipFile(bundle) as archive:
+            expected = archive.read("pagination/source.pdf")
+        output = outcome.output
+        preview = output.preview.pdf_path
+        assert preview.is_relative_to(output.artifacts.root)
+        assert preview.read_bytes() == expected
+        assert prepared.preview_pdf_path.read_bytes() == path.read_bytes()
+        pages = ParseResult.from_json(output.artifacts.middle_json_path.read_text()).pages
+        with PDFDocument(preview.read_bytes()) as document:
+            assert [page.page_idx for page in pages] == list(range(document.page_count)) == list(range(4))
+        receipt = json.loads(
+            build_conversion_receipt(
+                outcome,
+                status_html="",
+                run_id="run",
+                sequence=1,
+                output_root=tmp_path,
+                public_base_url="http://test.local",
+                download_formats=(),
+            )
+        )
+        assert receipt["outputs"][2]["value"]["path"] == str(preview)
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("ext", ["png", "pdf"])
 def test_gradio_atomic_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ext: str) -> None:
     """注入第二次原子替换失败，原件和已提升的 PDF 均随准备目录回收。"""
@@ -355,6 +410,110 @@ def test_doclib_partial_write_never_publishes(
             await services.queue.request_parse(str(path), tier="flash")
             retry = await services.queue.acquire_task()
             assert retry and await services.execution.process_doc(retry)
+        finally:
+            await db.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("retry", ["force", "invalidate", "upgrade"])
+def test_doclib_reuses_frozen_image(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, native_doclib: None, retry: str) -> None:
+    """长图改变切片高度后，同档重试、失效回收和升档均使用首次解析的整本坐标。"""
+    path = tmp_path / "scan.png"
+    path.write_bytes(_image())
+
+    async def scenario() -> None:
+        """核对真实队列、冻结文件、末页截图，以及升级请求实际传给 API 的输入。"""
+        db = DatabaseManager(str(tmp_path / "library.sqlite"))
+        await db.initialize()
+        try:
+            services = create_parse_services(db, FTSManager(db), ConfigService(db), str(tmp_path), parse_lock_timeout_sec=60)
+            receipt = await services.queue.request_parse(str(path), tier="flash")
+            assert await services.execution.process_doc(await services.queue.acquire_task())
+            saved_pdf = next((tmp_path / "parsed").rglob("*.source.pdf")).read_bytes()
+            saved_plan = next((tmp_path / "parsed").rglob("*.pagination.json")).read_bytes()
+            with PDFDocument(saved_pdf) as frozen:
+                assert frozen.page_count == 4
+                last_page = frozen.render_image(3, image_format="png").data
+            monkeypatch.setenv("MINERU_LONG_PAGE_MAX_HEIGHT_PX", "160")
+            assert prepare_image_for_mineru(path.read_bytes()).output_page_count == 7
+            if retry == "invalidate":
+                assert await services.queue.invalidate(receipt.sha256) == 1
+                await Compaction(db, 1, str(tmp_path))._compact()
+            tier = "basic" if retry == "upgrade" else "flash"
+            if retry == "upgrade":
+                from mineru.parser.api_client import MinerUApiParser
+
+                services.execution.health.local.probe.tiers = [tier]
+                monkeypatch.setattr(
+                    services.execution, "_resolve_api_target", AsyncMock(return_value=("http://test", None, "local"))
+                )
+
+                async def parse_api(_client: MinerUApiParser, source: str, *, page_range: str) -> ParseResult:
+                    """仅替换 API 传输，核对上传的是冻结 PDF 且整本图片不传局部选区。"""
+                    upload = Path(source)
+                    assert upload.suffix == ".pdf" and upload.read_bytes() == saved_pdf
+                    assert page_range == ""
+                    return MinerUParser(tier="flash", parse_mode="txt").parse(upload)
+
+                monkeypatch.setattr(MinerUApiParser, "parse_async", parse_api)
+            await services.queue.request_parse(str(path), tier=tier, force=retry == "force")
+            task = await services.queue.acquire_task()
+            assert await services.execution.process_doc(task)
+            row = await services.queue.get_parse_record(task["id"])
+            assert row["page_range"] == "1-4"
+            batch = Path(parse_batch_json_path(str(tmp_path), receipt.sha256, tier, row["page_range"], row["done_at"]))
+            assert parse_batch_derived_pdf_path(batch).read_bytes() == saved_pdf
+            assert parse_batch_plan_path(batch).read_bytes() == saved_plan
+            result = ParseResult.from_json(batch.read_text())
+            assert [page.page_idx for page in result.pages] == list(range(4))
+            assert result.middle_json.metadata.document.page_count is None
+            assert (await db.fetchone("SELECT page_count FROM docs"))["page_count"] == 4
+            reader = create_content_read_service(db, data_dir=str(tmp_path))
+            screenshot = await reader.read_locator(
+                f"doc:{receipt.short_id}/tier:{tier}/page:4", format="image", image_format="png"
+            )
+            assert Path(screenshot.asset.path).read_bytes() == last_page
+        finally:
+            await db.close()
+
+    asyncio.run(scenario())
+
+
+def test_single_image_worker_cannot_replace_published_slices(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, native_doclib: None
+) -> None:
+    """单页推理在另一档位发布切片后返回时，不能把全本坐标改回一页。"""
+    path = tmp_path / "concurrent.png"
+    path.write_bytes(_image())
+
+    async def scenario() -> None:
+        """在旧任务已拿到单页推理结果但尚未发布时，完成第二个任务的多页发布。"""
+        db = DatabaseManager(str(tmp_path / "library.sqlite"))
+        await db.initialize()
+        try:
+            services = create_parse_services(db, FTSManager(db), ConfigService(db), str(tmp_path), parse_lock_timeout_sec=60)
+            await services.queue.request_parse(str(path), tier="flash")
+            first = await services.queue.acquire_task()
+            await services.queue.request_parse(str(path), tier="basic")
+            second = await services.queue.acquire_task()
+            slices = MinerUParser(tier="flash", parse_mode="txt").parse(path)
+            monkeypatch.setattr(services.execution, "_parse_via_api", AsyncMock(return_value=(slices, "local")))
+            parse = services.execution._parse_via_local
+
+            async def finish_single(file_row: dict, tier: str, page_range: str) -> ParseResult:
+                """分别使用单页与分页设置，按发布顺序重放两个在途解析。"""
+                with monkeypatch.context() as original:
+                    original.setenv("MINERU_LONG_PAGE_PAGINATION", "off")
+                    single = await parse(file_row, tier, page_range)
+                assert len(single.pages) == 1 and await services.execution.process_doc(second)
+                return single
+
+            monkeypatch.setattr(services.execution, "_parse_via_local", finish_single)
+            assert not await services.execution.process_doc(first)
+            assert (await services.queue.get_parse_record(first["id"]))["error"]["code"] == "stale_cache"
+            assert (await services.queue.get_parse_record(second["id"]))["page_range"] == "1-4"
+            assert (await db.fetchone("SELECT page_count FROM docs"))["page_count"] == 4
         finally:
             await db.close()
 

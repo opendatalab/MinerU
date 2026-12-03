@@ -17,6 +17,7 @@ from urllib.parse import urlparse
 import aiosqlite
 
 from docvortex.options import LatexDelimitersConfig
+from docvortex.schema import DocumentProperties
 
 from ...filetypes import (
     IMAGE_EXTENSIONS,
@@ -135,7 +136,7 @@ class ParseExecutionService:
                 error_code="file_type_unsupported",
             )
             return False
-        file_ext = file_row.get("ext") or Path(file_row["path"]).suffix.lower().lstrip(".")
+        file_ext = (file_row.get("ext") or Path(file_row["path"]).suffix.lstrip(".")).lower()
 
         # route parse based on tier
         via = "local"
@@ -164,7 +165,11 @@ class ParseExecutionService:
                     result.derived_pdf_bytes = Path(parse_file["path"]).read_bytes()
                     result.pagination_plan_json = binding
                     result.pagination_plan_sha256 = hashlib.sha256(binding.encode()).hexdigest()
-                    result.middle_json.metadata.document = read_source_properties(Path(file_row["path"]).read_bytes(), "pdf")
+                    result.middle_json.metadata.document = (
+                        DocumentProperties()
+                        if file_ext in IMAGE_EXTENSIONS
+                        else read_source_properties(Path(file_row["path"]).read_bytes(), "pdf")
+                    )
                 plan = _validate_batch_result(
                     result,
                     file_ext=file_ext,
@@ -296,7 +301,11 @@ class ParseExecutionService:
                     ),
                 )
 
-            if plan is not None or (file_ext == "pdf" and task.get("coordinate_page_count") is not None):
+            if (
+                plan is not None
+                or file_ext in IMAGE_EXTENSIONS
+                or (file_ext == "pdf" and task.get("coordinate_page_count") is not None)
+            ):
                 validate = partial(
                     self._publish_coordinates,
                     task=task,
@@ -352,7 +361,8 @@ class ParseExecutionService:
         """在发布锁内核对坐标版本，并在首次切换全本坐标时翻译所有活动批次。"""
         sha = task["sha256"]
         cursor = await conn.execute(
-            "SELECT p.status, p.page_range, d.page_count FROM parses p JOIN docs d ON p.sha256=d.sha256 WHERE p.id=?",
+            "SELECT p.status, p.page_range, d.page_count, d.file_type "
+            "FROM parses p JOIN docs d ON p.sha256=d.sha256 WHERE p.id=?",
             (task["id"],),
         )
         current = await cursor.fetchone()
@@ -361,7 +371,8 @@ class ParseExecutionService:
         count = current["page_count"]
         claimed = task.get("coordinate_page_count")
         if plan is None:
-            if claimed is not None and claimed != count:
+            # 单页图片可能在另一个档位发布多页计划前已经开始解析。
+            if (current["file_type"] == "image" and (count or 1) > 1) or (claimed is not None and claimed != count):
                 raise ParseFailure("stale_cache", "Document pagination changed during parsing")
             return
         if plan.kind == "pdf" and count == plan.source_count and count != plan.output_count:
@@ -407,13 +418,17 @@ class ParseExecutionService:
     async def _batch_pdf_input(
         self, file_row: FileRow, page_range: str, stack: ExitStack, coordinate_count: int | None
     ) -> tuple[FileRow, str, str | None]:
-        """为局部 PDF 批次绑定全本坐标，避免不同选区的第一页覆盖同一缓存页。"""
+        """复用图片和 PDF 的已发布全本坐标，首次局部 PDF 解析按原件选页。"""
         path = Path(file_row["path"])
-        if (file_row.get("ext") or path.suffix.lstrip(".")).lower() != "pdf":
+        source_ext = (file_row.get("ext") or path.suffix.lstrip(".")).lower()
+        is_image = source_ext in IMAGE_EXTENSIONS
+        if not is_image and source_ext != "pdf":
             return file_row, page_range, None
         sha256 = file_row["sha256"]
         doc = await self.db.fetchone("SELECT page_count FROM docs WHERE sha256=?", (sha256,))
         if not doc or not (count := doc.get("page_count")):
+            return file_row, page_range, None
+        if is_image and count == 1:
             return file_row, page_range, None
 
         # 页数已切换到派生坐标后，后续按页重试或提升档位直接使用已有全本。
@@ -431,6 +446,8 @@ class ParseExecutionService:
                 if saved is None:
                     continue
                 raw, plan = saved
+                if (plan.kind == "image") != is_image:
+                    raise ValueError("Frozen pagination plan has a different source type")
                 if plan.output_count != count:
                     continue
                 frozen_bytes = frozen.read_bytes()
@@ -439,7 +456,10 @@ class ParseExecutionService:
                 stale_error = exc
                 continue
             resolved = page_range
-            if page_range in {"", "all"}:
+            if is_image:
+                # 图片只支持整本，入队时的估计范围不能截断已有切片。
+                resolved = ""
+            elif page_range in {"", "all"}:
                 resolved = f"1-{plan.output_count}"
             elif coordinate_count == plan.source_count:
                 resolved = plan.translate(page_range)
@@ -447,6 +467,8 @@ class ParseExecutionService:
 
         if stale_error is not None:
             raise ParseFailure("stale_cache", "Cached pagination attachments are invalid") from stale_error
+        if is_image:
+            raise ParseFailure("stale_cache", "Multi-page image requires the missing frozen PDF")
         if rows:
             # 两个附件同时丢失时，源 PDF 页数仍可证明派生坐标不能用于原件。
             from docvortex.document.pdf import PDFDocument
@@ -725,9 +747,9 @@ class ParseExecutionService:
 
 def _temporary_pdf_input(file_row: FileRow, pdf_bytes: bytes, stack: ExitStack) -> FileRow:
     """任务独占已校验的全本 PDF，直至推理结束并取回附件；旧批次可独立回收。"""
-    path = Path(stack.enter_context(TemporaryDirectory())) / Path(file_row["path"]).name
+    path = Path(stack.enter_context(TemporaryDirectory())) / Path(file_row["path"]).with_suffix(".pdf").name
     path.write_bytes(pdf_bytes)
-    return cast(FileRow, {**file_row, "path": str(path)})
+    return cast(FileRow, {**file_row, "path": str(path), "ext": "pdf", "filename": path.name})
 
 
 def _validate_batch_result(
@@ -767,7 +789,7 @@ def _validate_batch_result(
         except (ValueError, RecursionError) as exc:
             raise ParseFailure("invalid_pagination_sidecar", str(exc)) from exc
     expected = None
-    if plan and not bound:
+    if plan and (not bound or plan.kind == "image"):
         expected = range(1, plan.output_count + 1)
     elif file_ext in PAGE_RANGE_PARSE_EXTENSIONS and parse_range not in ("", "all"):
         expected = sorted(parse_page_range_set(parse_range))

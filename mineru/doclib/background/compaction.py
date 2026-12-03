@@ -183,7 +183,7 @@ class Compaction:
         candidates = await self.db.fetchall(
             "SELECT p.id, p.tier, p.page_range, p.done_at, p.pagination_plan_sha256, d.page_count "
             "FROM parses p JOIN docs d ON d.sha256=p.sha256 "
-            "WHERE p.sha256=? AND d.file_type='pdf' AND p.status IN (?, ?) "
+            "WHERE p.sha256=? AND d.file_type IN ('pdf', 'image') AND p.status IN (?, ?) "
             "ORDER BY (p.status=?) DESC, p.done_at DESC, p.id DESC",
             (sha256, PARSE_STATUS_DONE, PARSE_STATUS_SUPERSEDED, PARSE_STATUS_DONE),
         )

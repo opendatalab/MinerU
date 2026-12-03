@@ -1,7 +1,7 @@
 // 稳定容器由本控制器独占；Gradio 只传文件回执，不再替换 iframe HTML。
 (action, ...args) => {
     if (!window.__mineruPdfPreview) {
-        const state = { source: "", sourceId: "", revision: 0, conversion: "", result: "", blob: "", frame: null, viewer: null, uploading: false, localSelected: false, readyPath: "", preparedFile: null, file: null };
+        const state = { source: "", sourceId: "", revision: 0, conversion: "", result: "", blob: "", frame: null, viewer: null, uploading: false, localSelected: false, readyPath: "", file: null };
         // 使用全上下文可用的随机数，兼容局域网 HTTP。
         const identity = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), value => value.toString(16).padStart(2, "0")).join("");
         // 文件路径只作为已完成上传的身份，不依据文件名猜测对应关系。
@@ -18,13 +18,12 @@
             const path = /^[a-z]:[\\/]|^\\\\/i.test(file.path) ? file.path.replace(/\\/g, "/") : file.path;
             return route.slice(0, route.indexOf(marker) + marker.length) + path.split("/").map(encodeURIComponent).join("/");
         };
-        // 切换输入才销毁旧 PDF；先停止使用再撤销 Blob URL。
+        // 切换预览文件时先停止使用旧 PDF，再撤销 Blob URL。
         const dispose = () => {
             try { state.frame?.contentWindow?.__mineruPdfDisposePreview?.(); } catch {}
             state.frame?.remove();
             state.frame = null;
             state.file = null;
-            state.preparedFile = null;
             if (state.blob) URL.revokeObjectURL(state.blob);
             state.blob = "";
             host()?.replaceChildren();
@@ -37,9 +36,9 @@
             node.textContent = message;
             host().replaceChildren(node);
         };
-        // 只为当前源文件挂载一次，上传回执和转换结果不会改变文档 URL。
+        // 同一份预览保留已挂载的查看器和浏览位置。
         const mount = file => {
-            if (state.preparedFile || file) state.file = state.preparedFile || file;
+            if (file) state.file = file;
             file = state.file;
             if (state.frame || !state.viewer || !host() || !window.__mineruI18n || (!state.blob && !file)) return;
             const { text } = window.__mineruI18n;
@@ -134,26 +133,29 @@
                 if (!receipt.path) return "";
                 window.__mineruUpload?.prepared(receipt.error);
                 if (receipt.error) { if (!state.frame) notice(receipt.error, true); return ""; }
-                // 分页后的 PDF 必须替换上传时的本地单页预览。
-                if (receipt.replace_preview) dispose();
-                if (receipt.pdf) { state.preparedFile = receipt.pdf; mount(receipt.pdf); }
+                // 已显示结果时，迟到的上传准备回执只更新就绪状态。
+                if (!state.result && receipt.pdf) {
+                    if (receipt.replace_preview) dispose();
+                    mount(receipt.pdf);
+                }
                 state.readyPath = receipt.path;
                 return receipt.path;
             }
             if (operation === "begin") {
                 window.__mineruTrace?.reset();
                 state.conversion = state.sourceId;
-                state.result = "";
                 return [];
             }
             const [file, source, viewer, runId] = values;
             if (viewer) state.viewer = viewer;
             if (!state.source || key(source) !== state.source) return skip();
             if (operation === "source") {
-                if (!state.result && file && key(file) === key(source)) mount(file);
+                if (!state.result && file && key(file) === key(source)) mount(state.file || file);
             } else if (operation === "result" && runId && state.conversion === state.sourceId) {
                 state.result = runId;
                 if (file) {
+                    // 结果返回不同的 PDF 表示页坐标已切换，标框须绑定新查看器。
+                    if (key(file) !== key(state.file)) dispose();
                     mount(file);
                     window.__mineruTrace?.activate(runId, state.sourceId);
                 }

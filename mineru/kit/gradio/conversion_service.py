@@ -24,6 +24,7 @@ from ...filetypes import (
 )
 from ...parser.base import ParseResult
 from ...types import Tier
+from ...utils.atomic_file import atomic_output_path
 from .artifacts import RunArtifacts, render_html_preview
 from .conversion import (
     ConversionCancelled,
@@ -228,6 +229,10 @@ class ConversionService:
                 page_range=page_text,
             )
             artifacts.prepared_source = prepared
+            if result.derived_pdf_bytes is not None:
+                # 服务端可能再次分页。直接保存回传字节，避免宿主序列化语义树时丢失预览。
+                with atomic_output_path(artifacts.paginated_pdf_path) as temporary:
+                    await run_sync_output(temporary.write_bytes, result.derived_pdf_bytes)
             rendered_html = await run_sync_output(render_html_preview, artifacts, public_base_url=public_base_url)
             structured_json = await run_sync_output(artifacts.structured_content_path.read_text, encoding="utf-8")
             run.artifacts = artifacts.as_state()
@@ -258,7 +263,9 @@ def _prepare_preview(suffix: str, artifacts: RunArtifacts) -> PreviewPlan:
     """仅描述结果预览数据，保留已有 Office、OFD、EPUB 和网页源预览。"""
     if suffix in OFFICE_EXTENSIONS | HTML_EXTENSIONS | MHTML_EXTENSIONS | {"ofd", "epub"}:
         return PreviewPlan(preserve_source=True)
-    preview_path = artifacts.prepared_source.preview_pdf_path if artifacts.prepared_source else None
+    preview_path: Path | None = artifacts.paginated_pdf_path
+    if not preview_path.is_file():
+        preview_path = artifacts.prepared_source.preview_pdf_path if artifacts.prepared_source else None
     return PreviewPlan(
         preserve_source=False,
         pdf_path=preview_path,
