@@ -324,7 +324,11 @@ class ParseExecutionService:
         )
         try:
             file_ext = file_row.get("ext") or Path(file_row["path"]).suffix.lower().lstrip(".")
-            parser_page_range = page_range if file_ext in PAGE_RANGE_PARSE_EXTENSIONS else ""
+            parser_page_range = ""
+            if file_ext in PAGE_RANGE_PARSE_EXTENSIONS:
+                sha256 = file_row.get("sha256")
+                doc = await self.db.fetchone("SELECT page_count FROM docs WHERE sha256=?", (sha256,)) if sha256 else None
+                parser_page_range = _api_page_range(page_range, doc.get("page_count") if doc else None)
             result = await parser.parse_async(file_row["path"], page_range=parser_page_range)
         except _APITransportError as exc:
             if via == "remote":
@@ -539,6 +543,13 @@ class ParseExecutionService:
             )
 
 
+def _api_page_range(page_range: str, page_count: int | None) -> str:
+    """全文请求省略范围，避免托管端拒绝覆盖全文的显式区间。"""
+    if page_count is not None and parse_page_range_set(page_range) == set(range(1, page_count + 1)):
+        return ""
+    return page_range
+
+
 def _remap_api_result_pages_to_page_range(result: ParseResult, page_range: str) -> None:
     """先校验全部映射，再同时更新正文与布局几何的源页号。"""
     if not result.pages:
@@ -546,6 +557,40 @@ def _remap_api_result_pages_to_page_range(result: ParseResult, page_range: str) 
     requested_page_numbers = sorted(parse_page_range_set(page_range))
     actual_page_numbers = [page.page_idx + 1 for page in result.pages]
     if actual_page_numbers == requested_page_numbers:
+        return
+    if result.middle_json.is_full_document:
+        from docvortex.document.pdf.layout import LAYOUT_EXTENSION, remap_layout_geometry
+
+        requested_page_number_set = set(requested_page_numbers)
+        if len(set(actual_page_numbers)) != len(actual_page_numbers) or not requested_page_number_set <= set(
+            actual_page_numbers
+        ):
+            raise ParseFailure(
+                "parse_page_remap_failed",
+                (
+                    "Full parse result does not cover requested page_range: "
+                    f"requested={page_range}, returned={actual_page_numbers}"
+                ),
+            )
+        extensions = result.middle_json.extensions
+        geometry = None
+        if LAYOUT_EXTENSION in extensions:
+            try:
+                geometry = remap_layout_geometry(extensions[LAYOUT_EXTENSION], list(range(len(result.pages))))
+                geometry_by_page_idx = {page["page_idx"]: page for page in geometry["pages"]}
+                geometry["pages"] = [geometry_by_page_idx[page_no - 1] for page_no in requested_page_numbers]
+            except (ValueError, TypeError, KeyError) as exc:
+                raise ParseFailure(
+                    "parse_page_remap_failed",
+                    f"Cannot crop PDF layout geometry for page_range={page_range}: {exc}",
+                ) from exc
+
+        pages_by_page_number = {page.page_idx + 1: page for page in result.pages}
+        selected_pages = [pages_by_page_number[page_no] for page_no in requested_page_numbers]
+        result.middle_json.pages[:] = selected_pages
+        result.middle_json.is_full_document = False
+        if geometry is not None:
+            extensions[LAYOUT_EXTENSION] = geometry
         return
     if len(requested_page_numbers) != len(result.pages):
         raise ParseFailure(

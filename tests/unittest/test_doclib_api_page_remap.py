@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from mineru.doclib.services.parse_errors import ParseFailure
-from mineru.doclib.services.parse_execution_svc import _remap_api_result_pages_to_page_range
+from mineru.doclib.services.parse_execution_svc import _api_page_range, _remap_api_result_pages_to_page_range
 
 from copy import deepcopy
 from io import BytesIO
@@ -54,6 +54,57 @@ def _api_result() -> ParseResult:
             },
         )
     )
+
+
+@pytest.mark.parametrize(
+    "page_range,page_count,expected",
+    [("1-6", 6, ""), ("1-5", 6, "1-5"), ("2-6", 6, "2-6"), ("1-6", None, "1-6")],
+)
+def test_api_page_range_omits_only_full_document_requests(page_range: str, page_count: int | None, expected: str) -> None:
+    """只有覆盖已知全文的请求省略范围，子集和未知页数仍显式传范围。"""
+    assert _api_page_range(page_range, page_count) == expected
+
+
+def test_api_full_document_result_is_cropped_to_requested_pages() -> None:
+    """远端忽略子集范围并返回全文时，只保存请求页且保留源页号和布局。"""
+    result = _api_result()
+    result.middle_json.is_full_document = True
+    original_geometry = deepcopy(result.middle_json.extensions[LAYOUT_EXTENSION])
+
+    _remap_api_result_pages_to_page_range(result, "2-3")
+
+    assert result.middle_json.is_full_document is False
+    assert [page.page_idx for page in result.pages] == [1, 2]
+    assert [page.blocks[0].content[0].content for page in result.pages] == ["Source page 1", "Source page 2"]
+    assert result.middle_json.extensions[LAYOUT_EXTENSION] == {
+        "version": 1,
+        "pages": [original_geometry["pages"][1], original_geometry["pages"][2]],
+    }
+
+
+def test_api_full_document_crop_preserves_missing_unrequested_geometry() -> None:
+    """未请求页的几何缺失不影响裁剪，布局记录仍按源页号筛选。"""
+    result = _api_result()
+    result.middle_json.is_full_document = True
+    del result.middle_json.extensions[LAYOUT_EXTENSION]["pages"][0]
+
+    _remap_api_result_pages_to_page_range(result, "2-3")
+
+    assert [page.page_idx for page in result.pages] == [1, 2]
+    assert [page["page_idx"] for page in result.middle_json.extensions[LAYOUT_EXTENSION]["pages"]] == [1, 2]
+
+
+def test_api_full_document_crop_rejects_missing_requested_page_without_mutation() -> None:
+    """全文结果未覆盖请求页时拒绝裁剪，不能保存不完整批次。"""
+    result = _api_result()
+    result.middle_json.is_full_document = True
+    before = deepcopy(result.to_dict())
+
+    with pytest.raises(ParseFailure) as exc:
+        _remap_api_result_pages_to_page_range(result, "2-4")
+
+    assert exc.value.code == "parse_page_remap_failed"
+    assert result.to_dict() == before
 
 
 @pytest.mark.parametrize("page_range,expected", [("2-4", [1, 2, 3]), ("11,13-14", [10, 12, 13])])

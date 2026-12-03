@@ -108,6 +108,63 @@ def test_two_queues_claim_unique_batches_in_priority_order(tmp_path: Path) -> No
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize(
+    "page_range,expected_request,expected_pages",
+    [("1-6", "", [0, 1, 2, 3, 4, 5]), ("2-3", "2-3", [1, 2])],
+)
+def test_api_execution_handles_full_and_ignored_subset_ranges(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    page_range: str,
+    expected_request: str,
+    expected_pages: list[int],
+) -> None:
+    """执行器对全文省略范围，并把远端忽略子集后的全文结果裁到请求页。"""
+    from mineru.integrations.docvortex import build_metadata
+    from mineru.parser.base import ParseResult
+    from mineru.types import MiddleJson, PageInfo
+    import mineru.parser.api_client as api_client
+
+    requested_ranges: list[str] = []
+
+    class FakeParser:
+        def __init__(self, **kwargs: object) -> None:
+            pass
+
+        async def parse_async(self, path: str, *, page_range: str) -> ParseResult:
+            requested_ranges.append(page_range)
+            return ParseResult(
+                MiddleJson(
+                    pages=[PageInfo(page_idx=index, blocks=[]) for index in range(6)],
+                    is_full_document=True,
+                    metadata={"file_suffix": "pdf", "producer": {"name": "mineru", "version": "test"}},
+                    extensions=build_metadata(effort="medium", parse_mode="txt"),
+                )
+            )
+
+    class FakeDB:
+        async def fetchone(self, query: str, params: tuple[object, ...]) -> dict[str, object]:
+            return {"page_count": 6}
+
+    monkeypatch.setattr(api_client, "MinerUApiParser", FakeParser)
+    execution = object.__new__(ParseExecutionService)
+    execution.db = FakeDB()
+
+    async def resolve_target(privacy: str, tier: str) -> tuple[str, str, str]:
+        return "https://example.invalid", "key", "remote"
+
+    execution._resolve_api_target = resolve_target
+    execution._resolve_tier = lambda tier, via: tier
+    file_row = {"path": str(tmp_path / "document.pdf"), "ext": "pdf", "sha256": "a" * 64}
+
+    result, via = asyncio.run(execution._parse_via_api(file_row, "standard", page_range, "remote"))
+
+    assert via == "remote"
+    assert requested_ranges == [expected_request]
+    assert [page.page_idx for page in result.pages] == expected_pages
+    assert result.middle_json.is_full_document is (len(expected_pages) == 6)
+
+
 def test_worker_unexpected_execution_error_records_failure_and_unlocks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """分离队列与执行依赖后，工作池异常兜底仍写入原有失败码并解除锁。"""
 
