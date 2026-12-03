@@ -29,6 +29,7 @@ from mineru.doclib.core.parse_artifacts import parse_batch_derived_pdf_path, par
 from mineru.doclib.services.cleanup_svc import CleanupService
 from mineru.doclib.services.config_svc import ConfigService
 from mineru.errors import InvalidRequestError, MineruError
+from mineru.integrations.docvortex import MinerUMetadata, with_mineru_metadata
 from mineru.kit.gradio.conversion import ConversionFailure, ConversionInput, ConversionRun, ConversionSuccess
 from mineru.kit.gradio.conversion_service import ConversionService
 from mineru.kit.gradio.sources import PreparedSource, prepare_source
@@ -474,6 +475,71 @@ def test_doclib_reuses_frozen_image(tmp_path: Path, monkeypatch: pytest.MonkeyPa
                 f"doc:{receipt.short_id}/tier:{tier}/page:4", format="image", image_format="png"
             )
             assert Path(screenshot.asset.path).read_bytes() == last_page
+        finally:
+            await db.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(("height", "page_count", "read_tier"), [(960, 4, "basic"), (240, 1, "standard")])
+def test_image_expansion_replaces_legacy_read_tier(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, height: int, page_count: int, read_tier: str
+) -> None:
+    """图片首次分片后，默认读取、截图和索引使用新坐标；同为单页时保留高档缓存。"""
+    path = tmp_path / "scan.png"
+    raw = _image(height)
+    path.write_bytes(raw)
+    parser = MinerUParser(tier="flash", parse_mode="txt")
+    with monkeypatch.context() as legacy_env:
+        legacy_env.setenv("MINERU_LONG_PAGE_PAGINATION", "off")
+        legacy = parser.parse(path)
+    current = parser.parse(path)
+    with_mineru_metadata(legacy.middle_json, MinerUMetadata(tier="standard", parse_mode="txt"))
+    with_mineru_metadata(current.middle_json, MinerUMetadata(tier="basic", parse_mode="txt"))
+    assert len(legacy.pages) == 1 and len(current.pages) == page_count
+
+    async def scenario() -> None:
+        """仅替代推理服务，用真实队列发布两个档位的结果并通过定位器核对截图。"""
+        db = DatabaseManager(str(tmp_path / "library.sqlite"))
+        await db.initialize()
+        try:
+            fts = FTSManager(db)
+            services = create_parse_services(db, fts, ConfigService(db), str(tmp_path), parse_lock_timeout_sec=60)
+            reader = create_content_read_service(db, data_dir=str(tmp_path))
+            replies = AsyncMock(side_effect=[(legacy, "local"), (current, "local")])
+            monkeypatch.setattr(services.execution, "_parse_via_api", replies)
+
+            old = await services.queue.request_parse(str(path), tier="standard")
+            assert await services.execution.process_doc(await services.queue.acquire_task())
+            locator = f"doc:{old.short_id}"
+            assert (await reader.read_locator(locator)).tier == "standard"
+            with PDFDocument.from_image(raw) as original:
+                full_image = original.render_image(0, image_format="png").data
+            before = await reader.read_locator(f"{locator}/tier:standard/page:1", format="image", image_format="png")
+            assert Path(before.asset.path).read_bytes() == full_image
+
+            await services.queue.request_parse(str(path), tier="basic")
+            assert await services.execution.process_doc(await services.queue.acquire_task())
+            selected = await reader.read_locator(locator)
+            assert selected.tier == read_tier
+            assert await fts.get_tier(old.sha256) == read_tier
+            status = (await services.queue.get_parse_record(old.wait_parse_ids[0]))["status"]
+            assert status == ("superseded" if page_count > 1 else "done")
+            # 入库时排队的 Flash 任务也应使用当前整本范围。
+            pending = await db.fetchone("SELECT page_range FROM parses WHERE sha256=? AND status='pending'", (old.sha256,))
+            assert pending["page_range"] == ("1-4" if page_count > 1 else "1")
+            if page_count > 1:
+                with pytest.raises(MineruError) as expired:
+                    await reader.read_locator(f"{locator}/tier:standard/page:1", format="image")
+                assert expired.value.code == "not_cached"
+            frozen_pdf = current.derived_pdf_bytes
+            expected = PDFDocument(frozen_pdf) if frozen_pdf is not None else PDFDocument.from_image(raw)
+            with expected:
+                for number in range(1, page_count + 1):
+                    image = await reader.read_locator(
+                        f"{locator}/tier:{selected.tier}/page:{number}", format="image", image_format="png"
+                    )
+                    assert Path(image.asset.path).read_bytes() == expected.render_image(number - 1, image_format="png").data
         finally:
             await db.close()
 

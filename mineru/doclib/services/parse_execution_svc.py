@@ -375,14 +375,16 @@ class ParseExecutionService:
             if (current["file_type"] == "image" and (count or 1) > 1) or (claimed is not None and claimed != count):
                 raise ParseFailure("stale_cache", "Document pagination changed during parsing")
             return
-        if plan.kind == "pdf" and count == plan.source_count and count != plan.output_count:
+        # 图片入库时页数可为空，首次切分前的所有批次都以整张图为一页。
+        single_page_image = plan.kind == "image" and count in (None, 1)
+        if plan.output_count > plan.source_count and (single_page_image or count == plan.source_count):
             cursor = await conn.execute(
                 "SELECT id, page_range, status, tier FROM parses WHERE sha256=? AND status IN (?, ?, ?) AND id<>?",
                 (sha, PARSE_STATUS_PENDING, PARSE_STATUS_PARSING, PARSE_STATUS_DONE, task["id"]),
             )
             for row in await cursor.fetchall():
-                translated = plan.translate(row["page_range"])
-                if translated == row["page_range"]:
+                translated = persisted_range if single_page_image else plan.translate(row["page_range"])
+                if not single_page_image and translated == row["page_range"]:
                     continue
                 if row["status"] == PARSE_STATUS_DONE:
                     # 旧正文中的页号已失效，后续请求须在冻结本上补齐这些页。
@@ -391,7 +393,7 @@ class ParseExecutionService:
                 else:
                     await conn.execute("UPDATE parses SET page_range=? WHERE id=?", (translated, row["id"]))
             return
-        if plan.kind == "image" and count in (None, 1):
+        if single_page_image:
             return
         if count != plan.output_count or (plan.kind == "pdf" and current["page_range"] != persisted_range):
             raise ParseFailure("stale_cache", "Batch page coordinates changed during parsing")
