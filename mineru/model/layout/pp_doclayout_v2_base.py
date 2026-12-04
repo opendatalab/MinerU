@@ -1,5 +1,5 @@
 # Copyright (c) Opendatalab. All rights reserved.
-"""PP-DocLayoutV2 的后处理与可视化逻辑（与推理引擎无关）。
+"""PP-DocLayoutV2 的图像预处理、检测后处理与可视化逻辑（与推理引擎无关）。
 
 本模块使用 numpy / PIL 和 DocVortex 公共几何接口，不依赖 torch / transformers，
 供 transformers 版（`pp_doclayoutv2.py`）和 ONNX 版（`pp_doclayout_v2_onnx.py`）
@@ -119,6 +119,33 @@ def load_preprocess_config(model_dir: str) -> Dict:
         return {}
     with open(config_path, "r", encoding="utf-8") as f:
         return json.load(f)
+
+
+def preprocess_layout_image(
+    image: Image.Image | np.ndarray, size: tuple[int, int], rescale_factor: float
+) -> tuple[np.ndarray, tuple[int, int]]:
+    """按目标宽高用 Pillow Lanczos 缩放 RGB 页图，返回 CHW float32 像素及原图高宽。"""
+    if isinstance(image, np.ndarray) and image.ndim == 3 and image.shape[2] == 3 and image.dtype in (np.uint16, np.float32):
+        # Pillow 仅对单通道支持这些位深，逐通道缩放以保留原有数值范围。
+        original_size = image.shape[:2]
+        resized = np.stack(
+            [
+                np.asarray(Image.fromarray(channel).resize(size, Image.Resampling.LANCZOS))
+                for channel in image.transpose(2, 0, 1)
+            ]
+        )
+    else:
+        if isinstance(image, np.ndarray):
+            if image.ndim == 3 and image.shape[2] == 1:
+                image = image[:, :, 0]
+            image = Image.fromarray(image)
+        if not isinstance(image, Image.Image):
+            raise TypeError(f"Unsupported image type for PP-DocLayoutV2: {type(image)}")
+        original_size = (image.height, image.width)
+        if image.mode != "RGB":
+            image = image.convert("RGB")
+        resized = np.asarray(image.resize(size, Image.Resampling.LANCZOS)).transpose(2, 0, 1)
+    return np.multiply(resized, rescale_factor, dtype=np.float32, order="C"), original_size
 
 
 def label_to_color(label: str) -> Tuple[int, int, int]:
@@ -868,4 +895,5 @@ __all__ = [
     "PPDocLayoutV2PostProcessor",
     "label_to_color",
     "load_preprocess_config",
+    "preprocess_layout_image",
 ]

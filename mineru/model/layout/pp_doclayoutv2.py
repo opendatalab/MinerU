@@ -10,10 +10,8 @@ from typing import Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import torch
-import torchvision.transforms.v2.functional as tvF
 from PIL import Image
 from torch import nn
-from torchvision.transforms import InterpolationMode
 from tqdm import tqdm
 from transformers import PPDocLayoutV2Config, PPDocLayoutV2ForObjectDetection
 from transformers.models.pp_doclayout_v2.configuration_pp_doclayout_v2 import PPDocLayoutV2ReadingOrderConfig
@@ -32,6 +30,7 @@ from .pp_doclayout_v2_base import (
     PPDocLayoutV2PostProcessor,
     label_to_color,
     load_preprocess_config,
+    preprocess_layout_image,
 )
 
 _MPS_SAFETENSORS_INIT_LOCK = Lock()
@@ -140,24 +139,9 @@ class PPDocLayoutV2LayoutModel(PPDocLayoutV2PostProcessor):
         return order_seq
 
     def _preprocess_single_image(self, image: Union[np.ndarray, Image.Image]) -> Tuple[torch.Tensor, Tuple[int, int]]:
-        if isinstance(image, np.ndarray):
-            pil_image = Image.fromarray(image)
-        elif isinstance(image, Image.Image):
-            pil_image = image
-        else:
-            raise TypeError(f"Unsupported image type for PP-DocLayoutV2: {type(image)}")
-
-        pil_image = pil_image.convert("RGB")
-        target_size = pil_image.size[1], pil_image.size[0]
-        pixel_values = tvF.pil_to_tensor(pil_image)
-        pixel_values = tvF.resize(
-            pixel_values,
-            size=[self.imgsz[1], self.imgsz[0]],
-            interpolation=InterpolationMode.BICUBIC,
-            antialias=False,
-        )
-        pixel_values = pixel_values.to(dtype=torch.float32) * self.rescale_factor
-        return pixel_values, target_size
+        """复用共享布局预处理，将 CHW 像素作为 Torch 张量返回。"""
+        pixels, original_size = preprocess_layout_image(image, self.imgsz, self.rescale_factor)
+        return torch.from_numpy(pixels), original_size
 
     def _post_process_object_detection(
         self,
