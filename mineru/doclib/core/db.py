@@ -14,7 +14,7 @@ from ...config import SQLiteConfig
 from ...errors import ServerBusyError
 from ..config_defaults import CONFIG_DEFAULTS
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 _MIGRATIONS_DIR = Path(__file__).resolve().parent.parent / "migrations"
 
 _T = TypeVar("_T")
@@ -218,10 +218,15 @@ class DatabaseManager:
     async def commit(self) -> None:
         pass
 
-    async def execute_atomic(self, statements: list[tuple[str, tuple]]) -> int:
-        """Execute multiple statements in a single transaction."""
+    async def execute_atomic(
+        self, statements: list[tuple[str, tuple]], *, before: Callable[[aiosqlite.Connection], Awaitable[None]] | None = None
+    ) -> int:
+        """在同一写事务内检查快照、处理依赖当前状态的更新并提交语句。"""
 
         async def _operation(conn: aiosqlite.Connection) -> int:
+            if before is not None:
+                await conn.execute("BEGIN IMMEDIATE")
+                await before(conn)
             for sql, params in statements:
                 await conn.execute(sql, params)
             return len(statements)

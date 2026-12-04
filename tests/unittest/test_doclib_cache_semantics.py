@@ -149,11 +149,12 @@ class _FakeDB:
                     row["updated_at"] = updated_at
                     return _Cursor(1)
         if sql.startswith("UPDATE parses SET status=?, page_range=?, done_at=?"):
-            status, page_range, done_at, via, updated_at, parse_id = params
+            status, page_range, done_at, via, updated_at, plan_digest, parse_id = params
             for row in self.parses:
                 if row["id"] == parse_id:
                     row["status"] = status
                     row["page_range"] = page_range
+                    row["pagination_plan_sha256"] = plan_digest
                     row["done_at"] = done_at
                     row["via"] = via
                     row["locked_at"] = None
@@ -166,6 +167,20 @@ class _FakeDB:
                 self.doc_row["updated_at"] = updated_at
                 return _Cursor(1)
         return _Cursor(0)
+
+    async def execute_atomic(self, statements: list[tuple[str, tuple]]) -> int:
+        """在当前测试的单协程内应用完整批次发布，沿用逐条 SQL 的记录方式。"""
+        for sql, params in statements:
+            await self.execute(sql, params)
+        return len(statements)
+
+    async def fetchone_write(self, sql: str, params: tuple[Any, ...]) -> dict[str, int] | None:
+        """模拟带页数快照条件的入队语句，并返回真实协议中的任务编号。"""
+        assert sql.startswith("INSERT INTO parses") and sql.endswith("RETURNING id")
+        sha, count = params[-2:]
+        if not self.doc_row or (self.doc_row["sha256"], self.doc_row["page_count"]) != (sha, count):
+            return None
+        return {"id": await self.execute_insert(sql, params[:-2])}
 
     async def execute_insert(self, sql: str, params: tuple[Any, ...]) -> int:
         if sql.startswith("INSERT INTO parses"):
@@ -221,10 +236,16 @@ class _FakeDB:
             sha256, tier, status = params
             rows = [row for row in self.parses if row["sha256"] == sha256 and row["tier"] == tier and row["status"] == status]
             return sorted(rows, key=lambda row: row["done_at"] or 0, reverse=True)
-        if sql.startswith("SELECT page_range, done_at FROM parses WHERE sha256=? AND tier=? AND status=?"):
+        if sql.startswith(
+            "SELECT page_range, done_at, pagination_plan_sha256 FROM parses WHERE sha256=? AND tier=? AND status=?"
+        ):
             sha256, tier, status = params
             rows = [
-                {"page_range": row["page_range"], "done_at": row["done_at"]}
+                {
+                    "page_range": row["page_range"],
+                    "done_at": row["done_at"],
+                    "pagination_plan_sha256": row.get("pagination_plan_sha256"),
+                }
                 for row in self.parses
                 if row["sha256"] == sha256 and row["tier"] == tier and row["status"] == status
             ]
@@ -240,6 +261,8 @@ class _FakeDB:
 
 
 class _FakeFTS:
+    replacement_statements = staticmethod(FTSManager.replacement_statements)
+
     def __init__(self) -> None:
         self.deleted: list[str] = []
         self.replaced: list[dict[str, Any]] = []
@@ -2579,7 +2602,7 @@ def test_ensure_ingested_maps_read_permission_error_to_file_permission_denied(
     asyncio.run(_run())
 
 
-def test_refresh_file_records_stat_error_without_marking_deleted(tmp_path: Path, monkeypatch) -> None:
+def test_refresh_file_records_stat_error_without_marking_deleted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     async def _run() -> None:
         db = DatabaseManager(str(tmp_path / "doclib.db"))
         await db.initialize()
@@ -2639,7 +2662,7 @@ def test_request_parse_maps_stat_permission_error_without_existing_file_row(
     asyncio.run(_run())
 
 
-def test_ingest_worker_skips_files_with_blocking_stat_errors(tmp_path: Path, monkeypatch) -> None:
+def test_ingest_worker_skips_files_with_blocking_stat_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     async def _run() -> None:
         db = DatabaseManager(str(tmp_path / "doclib.db"))
         await db.initialize()
@@ -3593,7 +3616,8 @@ def test_doclib_server_list_responses_include_pagination_metadata(tmp_path: Path
             sha256 = str(index + 1) * 64
             now = 1000 + index
             await db.execute(
-                "INSERT INTO docs (sha256, short_id, size_bytes, file_type, first_seen_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+                "INSERT INTO docs (sha256, short_id, size_bytes, file_type, first_seen_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
                 (sha256, sha256[:7], 10 + index, "pdf", now, now),
             )
             await db.execute(
@@ -3994,7 +4018,8 @@ def test_cleanup_deleted_files_does_not_cleanup_orphan_docs(tmp_path: Path) -> N
             (sha256, sha256[:7], 7, now, now),
         )
         await db.execute(
-            "INSERT INTO files (path, filename, ext, size_bytes, mtime_ms, sha256, status, deleted_at, first_seen_at, updated_at) "
+            "INSERT INTO files (path, filename, ext, size_bytes, mtime_ms, sha256, "
+            "status, deleted_at, first_seen_at, updated_at) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (str(tmp_path / "deleted.txt"), "deleted.txt", "txt", 7, now, sha256, "deleted", now, now, now),
         )
@@ -4034,7 +4059,8 @@ def test_cleanup_orphans_keeps_docs_referenced_by_deleted_or_unreachable_files(t
                 (sha256, sha256[:7], 7, now, now),
             )
         await db.execute(
-            "INSERT INTO files (path, filename, ext, size_bytes, mtime_ms, sha256, status, deleted_at, first_seen_at, updated_at) "
+            "INSERT INTO files (path, filename, ext, size_bytes, mtime_ms, sha256, "
+            "status, deleted_at, first_seen_at, updated_at) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (str(tmp_path / "deleted.txt"), "deleted.txt", "txt", 7, now, deleted_sha, "deleted", now, now, now),
         )
@@ -4249,12 +4275,14 @@ def test_server_status_includes_watch_stats_and_error_summary(tmp_path: Path) ->
             ("open_failed", sha_pending),
         )
         await db.execute(
-            "INSERT INTO files (path, filename, ext, size_bytes, mtime_ms, sha256, watch_id, status, first_seen_at, updated_at) "
+            "INSERT INTO files (path, filename, ext, size_bytes, mtime_ms, sha256, watch_id, "
+            "status, first_seen_at, updated_at) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (str(tmp_path / "watched" / "done.pdf"), "done.pdf", "pdf", 7, now, sha_done, watch["id"], "active", now, now),
         )
         await db.execute(
-            "INSERT INTO files (path, filename, ext, size_bytes, mtime_ms, sha256, watch_id, status, error_code, first_seen_at, updated_at) "
+            "INSERT INTO files (path, filename, ext, size_bytes, mtime_ms, sha256, watch_id, "
+            "status, error_code, first_seen_at, updated_at) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 str(tmp_path / "watched" / "pending.pdf"),
@@ -4276,7 +4304,8 @@ def test_server_status_includes_watch_stats_and_error_summary(tmp_path: Path) ->
             (str(tmp_path / "watched" / "need-ingest.pdf"), "need-ingest.pdf", "pdf", 7, now, watch["id"], "active", now, now),
         )
         await db.execute(
-            "INSERT INTO files (path, filename, ext, size_bytes, mtime_ms, watch_id, status, error_code, first_seen_at, updated_at) "
+            "INSERT INTO files (path, filename, ext, size_bytes, mtime_ms, watch_id, "
+            "status, error_code, first_seen_at, updated_at) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 str(tmp_path / "watched" / "blocked-ingest.pdf"),
@@ -4292,7 +4321,8 @@ def test_server_status_includes_watch_stats_and_error_summary(tmp_path: Path) ->
             ),
         )
         await db.execute(
-            "INSERT INTO parses (sha256, tier, page_range, status, privacy, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO parses (sha256, tier, page_range, status, privacy, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
             (sha_done, "standard", "1", "done", "local", now, now),
         )
         await db.execute(
@@ -4302,7 +4332,8 @@ def test_server_status_includes_watch_stats_and_error_summary(tmp_path: Path) ->
         )
         for index in range(6):
             await db.execute(
-                "INSERT INTO scans (path, kind, source, status, files_seen, files_new, error_code, error_msg, created_at, updated_at) "
+                "INSERT INTO scans (path, kind, source, "
+                "status, files_seen, files_new, error_code, error_msg, created_at, updated_at) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     str(tmp_path / f"scan-{index}.pdf"),
@@ -4385,7 +4416,8 @@ def test_forget_path_deletes_file_row_and_filename_fts_without_deleting_doc(tmp_
             (sha256, sha256[:7], 7, now, now),
         )
         await db.execute(
-            "INSERT INTO parses (sha256, tier, page_range, status, privacy, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO parses (sha256, tier, page_range, status, privacy, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
             (sha256, "standard", "1", "done", "local", now, now),
         )
         await db.execute("INSERT INTO fts_contents (sha256, tier, text) VALUES (?, ?, ?)", (sha256, "standard", "content"))
@@ -4472,7 +4504,8 @@ def test_forget_rejects_watch_root_and_warns_under_active_watch(tmp_path: Path) 
             ("a" * 64, "a" * 7, 7, now, now),
         )
         await db.execute(
-            "INSERT INTO files (path, filename, ext, size_bytes, mtime_ms, sha256, watch_id, status, first_seen_at, updated_at) "
+            "INSERT INTO files (path, filename, ext, size_bytes, mtime_ms, sha256, watch_id, "
+            "status, first_seen_at, updated_at) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (path, "doc.pdf", "pdf", 7, now, "a" * 64, watch["id"], "active", now, now),
         )
@@ -4493,7 +4526,7 @@ def test_forget_rejects_watch_root_and_warns_under_active_watch(tmp_path: Path) 
     asyncio.run(_run())
 
 
-def test_ingest_records_doc_error_when_metadata_extraction_fails(tmp_path: Path, monkeypatch) -> None:
+def test_ingest_records_doc_error_when_metadata_extraction_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     class _NoRulesConfig:
         async def match_rules(self, path: str, rule_type: str) -> list:
             return []
@@ -4924,7 +4957,6 @@ def test_process_doc_normalizes_full_document_range_from_actual_pages(tmp_path: 
         return None
 
     service.execution._parse_via_local = _parse  # type: ignore[method-assign]
-    service.execution._maybe_update_fts = _skip  # type: ignore[method-assign]
     service.execution._maybe_update_docs_meta = _skip  # type: ignore[method-assign]
 
     assert asyncio.run(service.execution.process_doc(task)) is True

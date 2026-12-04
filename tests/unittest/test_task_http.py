@@ -17,6 +17,7 @@ import threading
 import time
 import zipfile
 from collections.abc import AsyncIterator, Iterator
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -32,7 +33,7 @@ from test_http_api_example_script import _Server
 
 from mineru.kit.router import RouterSettings
 from mineru.kit.router import create_app as create_router
-from mineru.parser import api_server, url_source
+from mineru.parser import api_client, api_server, url_source
 from mineru.filetypes import batch_effective_parse_tier
 from mineru.tasks.contracts import TaskFileInput, UploadTaskOptions
 from mineru.tasks.errors import ApiServerError
@@ -96,17 +97,20 @@ class _LiveService:
 
 
 @pytest.fixture(params=["api", "router"])
-def live_service(request: pytest.FixtureRequest, tmp_path: Path, direct_worker_concurrency: int) -> Iterator[_LiveService]:
+def live_service(
+    request: pytest.FixtureRequest, tmp_path: Path, direct_worker_concurrency: int, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[_LiveService]:
     """启动真实 Uvicorn 服务；Router 的两个 worker 同样使用真实 TCP。"""
-    servers: list[_Server] = []
+    monkeypatch.setattr(api_client, "_POLL_INTERVAL_SECONDS", 0.01)
     execution_apps: list[FastAPI] = []
-    try:
+    with ExitStack() as cleanup:
         if request.param == "api":
             app = api_server.create_app(
                 upload_dir=str(tmp_path / "api"), tiers=("flash",), api_key="test-key", concurrency=direct_worker_concurrency
             )
             execution_apps.append(app)
         else:
+            workers: list[_Server] = []
             for index in range(2):
                 worker_app = api_server.create_app(
                     upload_dir=str(tmp_path / f"worker-{index}"), tiers=("flash",), api_key="test-key"
@@ -114,10 +118,14 @@ def live_service(request: pytest.FixtureRequest, tmp_path: Path, direct_worker_c
                 execution_apps.append(worker_app)
                 worker = _Server(worker_app)
                 worker.start()
-                servers.append(worker)
+                cleanup.callback(worker.stop)
+                workers.append(worker)
+            # Router 退出后同时通知两个 worker，再逐个等待它们完成优雅关闭。
+            for worker in workers:
+                cleanup.callback(worker.request_stop)
             app = create_router(
                 RouterSettings(
-                    upstream_urls=tuple(server.url for server in servers),
+                    upstream_urls=tuple(worker.url for worker in workers),
                     local_gpus="none",
                     worker_refresh_interval_seconds=0,
                 )
@@ -126,11 +134,8 @@ def live_service(request: pytest.FixtureRequest, tmp_path: Path, direct_worker_c
         app.add_middleware(_UploadCounter, counts=counts)
         server = _Server(app)
         server.start()
-        servers.append(server)
+        cleanup.callback(server.stop)
         yield _LiveService(server.url, app, counts, execution_apps)
-    finally:
-        for server in reversed(servers):
-            server.stop()
 
 
 def _client(service: _LiveService) -> httpx.Client:
@@ -1016,6 +1021,11 @@ def test_client_does_not_renew_expired_upload(cloud: _CloudState, tmp_path: Path
     assert result.returncode == 1, result.stdout + result.stderr
     assert len(cloud.tasks) == 1 and cloud.upload_attempts == {"cloud_1/file-cloud_1-1": 1}
     assert not (tmp_path / "results/file-cloud_1-1/a.zip").exists()
+
+
+def test_sdk_default_poll_interval() -> None:
+    """线上同步和异步客户端共享一秒的默认轮询间隔。"""
+    assert api_client._POLL_INTERVAL_SECONDS == 1
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])

@@ -48,7 +48,7 @@ def print_notice(msg: str) -> None:
 def print_error(msg: str) -> None:
     text = Text(t("Error:"), style="red")
     text.append(f" {msg}")
-    stderr_console.print(text)
+    stderr_console.print(text, soft_wrap=True)
 
 
 def print_json(data: Any) -> None:

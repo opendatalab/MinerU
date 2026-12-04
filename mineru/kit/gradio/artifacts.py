@@ -69,6 +69,11 @@ class RunArtifacts:
     initial_page_idx: int | None = None
     generated_downloads: dict[str, Path] = field(default_factory=dict)
 
+    @property
+    def paginated_pdf_path(self) -> Path:
+        """返回本次解析独占的分页 PDF 路径，恢复状态后仍能定位同一文件。"""
+        return self.root / "paginated.pdf"
+
     def as_state(self) -> dict[str, Any]:
         """转换为可安全放入 Gradio State 的纯字符串字典。"""
         return {

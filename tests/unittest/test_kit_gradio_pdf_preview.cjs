@@ -60,11 +60,12 @@ assert.equal(state.bind(first, "local-one"), true);
 assert.ok(state.revision > uploadingRevision);
 invoke("reset", first);
 const ticket = JSON.parse(invoke("prepare", first));
-assert.equal(invoke("prepared", JSON.stringify({ ...ticket, pdf: first })), first.path);
+const preparedFirst = file("sources/local-one/document.pdf");
+assert.equal(invoke("prepared", JSON.stringify({ ...ticket, pdf: preparedFirst })), first.path);
 invoke("source", first, first, viewer);
 for (const id of ["run-one", "run-two"]) {
     invoke("begin");
-    invoke("result", file(`${id}/preview.pdf`), first, viewer, id);
+    invoke("result", preparedFirst, first, viewer, id);
     assert.equal(state.frame, originalFrame);
 }
 assert.deepEqual(activations.map(values => [...values]), [["run-one", "local-one"], ["run-two", "local-one"]]);
@@ -112,4 +113,45 @@ invoke("source", external, external, viewer);
 assert.equal(state.frame, null);
 assert.equal(host.children[0].attributes.role, "alert");
 events.pagehide();
+
+// 分页回执须从本地单页 Blob 切换到服务端 PDF，迟到的原件预览不能覆盖它。
+state.local({ name: "large.pdf" }, "long-pdf");
+const longSource = file("large.pdf");
+const longBlobFrame = state.frame;
+state.bind(longSource, "long-pdf");
+const longTicket = JSON.parse(invoke("prepare", longSource));
+const derived = file("sources/large.paginated.pdf");
+invoke("prepared", JSON.stringify({ ...longTicket, pdf: derived, replace_preview: true }));
+const derivedFrame = state.frame;
+assert.notEqual(derivedFrame, longBlobFrame);
+assert.equal(new URL(new URLSearchParams(new URL(derivedFrame.src).hash.slice(1)).get("file")).pathname,
+    "/prefix/gradio_api/file=/cache/sources/large.paginated.pdf");
+invoke("source", longSource, longSource, viewer);
+assert.equal(state.frame, derivedFrame);
+
+// 外部服务重新分页后，实际结果 PDF 替换上传预览；迟到的准备回执不能改回旧坐标。
+invoke("begin");
+const serverPdf = file("run-server/paginated.pdf");
+invoke("result", serverPdf, longSource, viewer, "run-server");
+const serverFrame = state.frame;
+assert.notEqual(serverFrame, derivedFrame);
+assert.equal(new URLSearchParams(new URL(serverFrame.src).hash.slice(1)).get("file"), new URL(serverPdf.url, location).href);
+invoke("prepared", JSON.stringify({ ...longTicket, pdf: derived, replace_preview: true }));
+invoke("source", longSource, longSource, viewer);
+assert.equal(state.frame, serverFrame);
+assert.deepEqual([...activations.at(-1)], ["run-server", "long-pdf"]);
+// 同一上传改选普通页面时，成功回执可切回原先准备的整本 PDF。
+invoke("begin");
+invoke("result", derived, longSource, viewer, "run-original");
+assert.equal(new URLSearchParams(new URL(state.frame.src).hash.slice(1)).get("file"), new URL(derived.url, location).href);
+
+// 准备回执早于查看器初始化时，迟到的原件通知仍须挂载派生 PDF。
+invoke("clear");
+state.viewer = null;
+const early = file("before-setup.pdf");
+const earlyTicket = JSON.parse(invoke("prepare", early));
+invoke("prepared", JSON.stringify({ ...earlyTicket, pdf: derived, replace_preview: true }));
+assert.equal(state.frame, null);
+invoke("source", early, early, viewer);
+assert.equal(new URLSearchParams(new URL(state.frame.src).hash.slice(1)).get("file"), new URL(derived.url, location).href);
 console.log("Persistent PDF, local upload identity, image preparation and URL checks passed");

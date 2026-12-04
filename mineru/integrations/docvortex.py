@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Literal
@@ -32,6 +33,14 @@ def translate_document_errors(*, native_input: bool = False) -> Iterator[None]:
         if not native_input:
             raise
         raise InvalidRequestError("file_corrupted", str(exc), "input") from exc
+    except ValueError as exc:
+        # 分页异常只能来自已加载的可选模块；旧版本和禁用路径无需尝试导入它。
+        if sys.modules.get("docvortex.document.image_pagination") is not None:
+            from docvortex.document.image_pagination import ImagePaginationLimitError
+
+            if isinstance(exc, ImagePaginationLimitError):
+                raise InvalidRequestError("resource_limit", str(exc), "input") from exc
+        raise
 
 
 @contextmanager

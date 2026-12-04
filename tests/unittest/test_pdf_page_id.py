@@ -229,11 +229,17 @@ def test_parsing_rules_validate_without_a_document() -> None:
     database.execute_insert.assert_not_called()
 
 
+_PAGE_BODY = "The page selection test keeps this native text in its original order."
+
+
 def _numbered_pdf(path: Path, page_count: int = 5) -> None:
     """创建每页带不同正文的真实 PDF，供裁剪和原始页号验证。"""
     document = canvas.Canvas(str(path), pagesize=(240, 320))
     for page_no in range(1, page_count + 1):
         document.drawString(30, 250, f"Source page {page_no}")
+        # 正文足以由 auto 识别为原生文本，让选页验收独立于机器上的 OCR 权重。
+        document.setFont("Helvetica", 7)
+        document.drawString(12, 230, _PAGE_BODY)
         document.showPage()
     document.save()
 
@@ -259,11 +265,12 @@ def test_real_pdf_selection_preserves_original_indices_and_artifact_order(tmp_pa
     assert preview.preview_pdf_path is not None
     assert preview.preview_pdf_path.read_bytes() == source.read_bytes()
     reader = PdfReader(str(preview.preview_pdf_path))
-    assert [page.extract_text().strip() for page in reader.pages] == [f"Source page {index}" for index in range(1, 6)]
+    expected = [f"Source page {index}\n{_PAGE_BODY}" for index in range(1, 6)]
+    assert [page.extract_text().strip() for page in reader.pages] == expected
     assert not list(artifacts.root.glob("*.pdf"))
     prepared = parser._prepare_input(source, "r1")
     assert prepared.retained_page_indices == [4]
-    assert PdfReader(io.BytesIO(prepared.file_bytes)).pages[0].extract_text().strip() == "Source page 5"
+    assert PdfReader(io.BytesIO(prepared.file_bytes)).pages[0].extract_text().strip() == expected[-1]
 
 
 def test_async_job_resolves_relative_ranges_and_reports_file_errors(tmp_path: Path) -> None:

@@ -418,16 +418,20 @@ def test_global_log_level_rejects_invalid_values(level: str) -> None:
         Config(log={"level": level})
 
 
-def test_default_doclib_data_dir_uses_doclib_directory() -> None:
+def test_default_doclib_data_dir_uses_doclib_directory(monkeypatch: pytest.MonkeyPatch) -> None:
+    """清除路径覆盖后验证用户主目录下的默认数据路径。"""
+    monkeypatch.delenv("MINERU_HOME", raising=False)
     cfg = Config()
 
-    assert Path(cfg.doclib.data_dir).as_posix().endswith(".mineru/doclib")
+    assert Path(cfg.doclib.data_dir) == Path.home() / ".mineru" / "doclib"
 
 
-def test_default_model_config_uses_mineru_model_directory() -> None:
+def test_default_model_config_uses_mineru_model_directory(monkeypatch: pytest.MonkeyPatch) -> None:
+    """清除路径覆盖后验证用户主目录下的默认模型路径。"""
+    monkeypatch.delenv("MINERU_HOME", raising=False)
     cfg = Config()
 
-    assert Path(cfg.model.base_dir).as_posix().endswith(".mineru/models")
+    assert Path(cfg.model.base_dir) == Path.home() / ".mineru" / "models"
     assert cfg.model.source == "auto"
 
 
