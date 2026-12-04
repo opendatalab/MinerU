@@ -13,7 +13,8 @@ RUN apt-get update && \
     rm -rf /var/lib/apt/lists/*
 
 # Install MinerU 4 with Torch; reuse vLLM from the base image.
-RUN python3 -m pip install -U 'mineru[torch]>=4.0,<5' -i https://mirrors.aliyun.com/pypi/simple --break-system-packages && \
+# vLLM 0.21.0 does not support transformers>=5.23, so keep it in the range MinerU accepts for this base image.
+RUN python3 -m pip install -U 'mineru[torch]>=4.0,<5' 'transformers>=5.10.1,<5.23.0' -i https://mirrors.aliyun.com/pypi/simple --break-system-packages && \
     python3 -m pip cache purge
 
 # Keep build-time model downloads and runtime selection aligned, including builds without a GPU.
