@@ -13,6 +13,7 @@ import hashlib
 import json
 import math
 import os
+from itertools import combinations
 from statistics import median
 from typing import Dict, List, Optional, Sequence, Tuple, Union
 
@@ -542,6 +543,46 @@ class PPDocLayoutV2PostProcessor:
         return True
 
     @classmethod
+    def _filter_composite_table_boxes(cls, boxes: List[Dict]) -> List[Dict]:
+        """多个相互分隔的子表已覆盖总表时，仅删除总框，保留子表坐标和阅读顺序。"""
+        tables = [
+            (i, box["bbox"], cls._calculate_bbox_area(box["bbox"])) for i, box in enumerate(boxes) if box["label"] == "table"
+        ]
+        if len(tables) < 3:
+            return boxes
+
+        removed = set()
+        # 先判断较小的总框；已能由子表解释的中间框，不再与这些子表重复计入更大总框。
+        for index, parent, parent_area in sorted(tables, key=lambda table: table[2]):
+            children = []
+            inside_areas = []
+            for child_index, child, child_area in tables:
+                if child_index in removed or not 0 < child_area < parent_area:
+                    continue
+                inside_area = cls._calculate_intersection_area(child, parent)
+                if inside_area >= 0.90 * child_area:
+                    children.append(child)
+                    inside_areas.append(inside_area)
+            if len(children) < 2:
+                continue
+            # 两个框也可能是同一张表的表头与表身，要求两块各有足够面积，且合起来几乎铺满总框。
+            if len(children) == 2 and min(inside_areas) < 0.15 * parent_area:
+                continue
+            min_coverage = 0.90 if len(children) == 2 else 0.80
+            if sum(inside_areas) < min_coverage * parent_area:
+                continue
+
+            # 每对子表至少在一个方向留有间隔；相交或紧贴的行列切片不能作为删除总框的依据。
+            x_gap = (parent[2] - parent[0]) * 0.01
+            y_gap = (parent[3] - parent[1]) * 0.01
+            if all(
+                max(left[0] - right[2], right[0] - left[2]) >= x_gap or max(left[1] - right[3], right[1] - left[3]) >= y_gap
+                for left, right in combinations(children, 2)
+            ):
+                removed.add(index)
+        return [box for i, box in enumerate(boxes) if i not in removed]
+
+    @classmethod
     def _merge_overlapping_boxes(
         cls,
         boxes: List[Dict],
@@ -790,7 +831,7 @@ class PPDocLayoutV2PostProcessor:
         *,
         use_paddlex_filter_boxes: bool = True,
     ) -> List[Dict]:
-        """统一执行公式保护、分数去重、有界合并、边界清理和子图中位数排序。"""
+        """依次执行公式保护、分数去重、总表框过滤、有界合并、边界清理和子图中位数排序。"""
         processed_boxes = [{**box, "bbox": list(box["bbox"])} for box in boxes]
         original_inline_ids = {id(box) for box in processed_boxes if cls._is_inline_formula_box(box)}
         # 在任何通用抑制之前修正公式身份；最终再依据实际存活的父块复核。
@@ -807,6 +848,8 @@ class PPDocLayoutV2PostProcessor:
                 )
             ]
         processed_boxes = cls._deduplicate_boxes_by_iou(processed_boxes, iou_threshold=0.9)
+        if use_paddlex_filter_boxes:
+            processed_boxes = cls._filter_composite_table_boxes(processed_boxes)
         processed_boxes, image_children = cls._merge_overlapping_boxes(
             processed_boxes,
             merge_non_formulas=use_paddlex_filter_boxes,
