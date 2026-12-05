@@ -1,5 +1,5 @@
 # Copyright (c) Opendatalab. All rights reserved.
-"""PP-DocLayoutV2 的后处理与可视化逻辑（与推理引擎无关）。
+"""PP-DocLayoutV2 的图像预处理、检测后处理与可视化逻辑（与推理引擎无关）。
 
 本模块使用 numpy / PIL 和 DocVortex 公共几何接口，不依赖 torch / transformers，
 供 transformers 版（`pp_doclayoutv2.py`）和 ONNX 版（`pp_doclayout_v2_onnx.py`）
@@ -13,6 +13,7 @@ import hashlib
 import json
 import math
 import os
+from itertools import combinations
 from statistics import median
 from typing import Dict, List, Optional, Sequence, Tuple, Union
 
@@ -119,6 +120,33 @@ def load_preprocess_config(model_dir: str) -> Dict:
         return {}
     with open(config_path, "r", encoding="utf-8") as f:
         return json.load(f)
+
+
+def preprocess_layout_image(
+    image: Image.Image | np.ndarray, size: tuple[int, int], rescale_factor: float
+) -> tuple[np.ndarray, tuple[int, int]]:
+    """按目标宽高用 Pillow Lanczos 缩放 RGB 页图，返回 CHW float32 像素及原图高宽。"""
+    if isinstance(image, np.ndarray) and image.ndim == 3 and image.shape[2] == 3 and image.dtype in (np.uint16, np.float32):
+        # Pillow 仅对单通道支持这些位深，逐通道缩放以保留原有数值范围。
+        original_size = image.shape[:2]
+        resized = np.stack(
+            [
+                np.asarray(Image.fromarray(channel).resize(size, Image.Resampling.LANCZOS))
+                for channel in image.transpose(2, 0, 1)
+            ]
+        )
+    else:
+        if isinstance(image, np.ndarray):
+            if image.ndim == 3 and image.shape[2] == 1:
+                image = image[:, :, 0]
+            image = Image.fromarray(image)
+        if not isinstance(image, Image.Image):
+            raise TypeError(f"Unsupported image type for PP-DocLayoutV2: {type(image)}")
+        original_size = (image.height, image.width)
+        if image.mode != "RGB":
+            image = image.convert("RGB")
+        resized = np.asarray(image.resize(size, Image.Resampling.LANCZOS)).transpose(2, 0, 1)
+    return np.multiply(resized, rescale_factor, dtype=np.float32, order="C"), original_size
 
 
 def label_to_color(label: str) -> Tuple[int, int, int]:
@@ -515,6 +543,46 @@ class PPDocLayoutV2PostProcessor:
         return True
 
     @classmethod
+    def _filter_composite_table_boxes(cls, boxes: List[Dict]) -> List[Dict]:
+        """多个相互分隔的子表已覆盖总表时，仅删除总框，保留子表坐标和阅读顺序。"""
+        tables = [
+            (i, box["bbox"], cls._calculate_bbox_area(box["bbox"])) for i, box in enumerate(boxes) if box["label"] == "table"
+        ]
+        if len(tables) < 3:
+            return boxes
+
+        removed = set()
+        # 先判断较小的总框；已能由子表解释的中间框，不再与这些子表重复计入更大总框。
+        for index, parent, parent_area in sorted(tables, key=lambda table: table[2]):
+            children = []
+            inside_areas = []
+            for child_index, child, child_area in tables:
+                if child_index in removed or not 0 < child_area < parent_area:
+                    continue
+                inside_area = cls._calculate_intersection_area(child, parent)
+                if inside_area >= 0.90 * child_area:
+                    children.append(child)
+                    inside_areas.append(inside_area)
+            if len(children) < 2:
+                continue
+            # 两个框也可能是同一张表的表头与表身，要求两块各有足够面积，且合起来几乎铺满总框。
+            if len(children) == 2 and min(inside_areas) < 0.15 * parent_area:
+                continue
+            min_coverage = 0.90 if len(children) == 2 else 0.80
+            if sum(inside_areas) < min_coverage * parent_area:
+                continue
+
+            # 每对子表至少在一个方向留有间隔；相交或紧贴的行列切片不能作为删除总框的依据。
+            x_gap = (parent[2] - parent[0]) * 0.01
+            y_gap = (parent[3] - parent[1]) * 0.01
+            if all(
+                max(left[0] - right[2], right[0] - left[2]) >= x_gap or max(left[1] - right[3], right[1] - left[3]) >= y_gap
+                for left, right in combinations(children, 2)
+            ):
+                removed.add(index)
+        return [box for i, box in enumerate(boxes) if i not in removed]
+
+    @classmethod
     def _merge_overlapping_boxes(
         cls,
         boxes: List[Dict],
@@ -763,7 +831,7 @@ class PPDocLayoutV2PostProcessor:
         *,
         use_paddlex_filter_boxes: bool = True,
     ) -> List[Dict]:
-        """统一执行公式保护、分数去重、有界合并、边界清理和子图中位数排序。"""
+        """依次执行公式保护、分数去重、总表框过滤、有界合并、边界清理和子图中位数排序。"""
         processed_boxes = [{**box, "bbox": list(box["bbox"])} for box in boxes]
         original_inline_ids = {id(box) for box in processed_boxes if cls._is_inline_formula_box(box)}
         # 在任何通用抑制之前修正公式身份；最终再依据实际存活的父块复核。
@@ -780,6 +848,8 @@ class PPDocLayoutV2PostProcessor:
                 )
             ]
         processed_boxes = cls._deduplicate_boxes_by_iou(processed_boxes, iou_threshold=0.9)
+        if use_paddlex_filter_boxes:
+            processed_boxes = cls._filter_composite_table_boxes(processed_boxes)
         processed_boxes, image_children = cls._merge_overlapping_boxes(
             processed_boxes,
             merge_non_formulas=use_paddlex_filter_boxes,
@@ -868,4 +938,5 @@ __all__ = [
     "PPDocLayoutV2PostProcessor",
     "label_to_color",
     "load_preprocess_config",
+    "preprocess_layout_image",
 ]

@@ -15,19 +15,22 @@ from typing import Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import yaml
-from docvortex.image import resize_image
 from loguru import logger
 from PIL import Image
 from tqdm import tqdm
 
 from ..ocr.image import rgb_to_bgr
 from ..runtime.onnx import ort_session
-from .pp_doclayout_v2_base import DEFAULT_CLASS_THRESHOLDS, PP_DOCLAYOUT_V2_LABELS, PPDocLayoutV2PostProcessor
+from .pp_doclayout_v2_base import (
+    DEFAULT_CLASS_THRESHOLDS,
+    DEFAULT_IMAGE_SIZE,
+    DEFAULT_RESCALE_FACTOR,
+    PP_DOCLAYOUT_V2_LABELS,
+    PPDocLayoutV2PostProcessor,
+    preprocess_layout_image,
+)
 
 __all__ = ["PPDocLayoutV2LayoutModelONNX"]
-
-# PaddlePaddle 官方 PP-DocLayoutV2_onnx 的输入尺寸（与 inference.yml 一致）。
-_INPUT_SIZE = (800, 800)
 
 
 class PPDocLayoutV2LayoutModelONNX(PPDocLayoutV2PostProcessor):
@@ -38,8 +41,7 @@ class PPDocLayoutV2LayoutModelONNX(PPDocLayoutV2PostProcessor):
 
     差异：
     - 构造函数接收 onnx 文件路径（单个 ``.onnx``），而非 HF 模型目录
-    - 不依赖 transformers / torch，使用 onnxruntime、numpy 及 DocVortex 公共图像接口
-    - 预处理固定为 800x800 BICUBIC + /255（与 PaddlePaddle 官方 inference.yml 一致）
+    - 使用 onnxruntime 推理，通过 NumPy 和 Pillow 与 Torch 后端共享 Lanczos 预处理
     - 阅读顺序直接来自 ONNX 输出的第 6/7 列（lexsort），无需 reading_order head
     """
 
@@ -47,7 +49,7 @@ class PPDocLayoutV2LayoutModelONNX(PPDocLayoutV2PostProcessor):
         self,
         weight: str,
         device: Optional[str] = None,
-        imgsz: Tuple[int, int] = _INPUT_SIZE,
+        imgsz: Tuple[int, int] = DEFAULT_IMAGE_SIZE,
         use_paddlex_filter_boxes: bool = True,
         intra_op_num_threads: int = 0,
         config_path: str | None = None,
@@ -57,15 +59,13 @@ class PPDocLayoutV2LayoutModelONNX(PPDocLayoutV2PostProcessor):
         self.use_paddlex_filter_boxes = use_paddlex_filter_boxes
         self.model_path = str(weight)
         self.imgsz = imgsz
-        self.interpolation = 2  # OpenCV INTER_CUBIC，与官方预处理配置的整数编码一致。
         configuration_path = Path(config_path) if config_path else Path(weight).with_suffix(".yml")
         if config_path or configuration_path.is_file():
             with configuration_path.open(encoding="utf-8") as handle:
                 configuration = yaml.safe_load(handle)
             resize = next(item for item in configuration["Preprocess"] if item["type"] == "Resize")
             self.imgsz = tuple(resize["target_size"])
-            self.interpolation = int(resize["interp"])
-        self.rescale_factor = 1.0 / 255.0
+        self.rescale_factor = DEFAULT_RESCALE_FACTOR
         self.session = ort_session(self.model_path, device, intra_op_num_threads, model_kind="layout")
         self._input_names = [i.name for i in self.session.get_inputs()]
         self._output_name = self.session.get_outputs()[0].name
@@ -77,28 +77,11 @@ class PPDocLayoutV2LayoutModelONNX(PPDocLayoutV2PostProcessor):
         )
 
     def _preprocess_single_image(self, image: Union[np.ndarray, Image.Image]) -> Tuple[np.ndarray, Tuple[int, int]]:
-        """Resize 到 800x800 (BICUBIC) + /255，返回 CHW float32 ndarray。"""
-
-        if isinstance(image, Image.Image):
-            pil_image = image.convert("RGB")
-            target_size = pil_image.size[1], pil_image.size[0]
-            arr = np.array(pil_image, dtype=np.uint8)
-        elif isinstance(image, np.ndarray):
-            arr = image
-            if arr.ndim == 3 and arr.shape[2] == 3:
-                arr = rgb_to_bgr(arr)
-            target_size = arr.shape[0], arr.shape[1]
-        else:
-            raise TypeError(f"Unsupported image type for PP-DocLayoutV2 ONNX: {type(image)}")
-
-        resized = resize_image(
-            arr,
-            (self.imgsz[1], self.imgsz[0]),
-            interpolation={0: "nearest", 1: "linear", 2: "cubic", 3: "area", 4: "lanczos4"}[self.interpolation],
-        )
-        norm = resized.astype(np.float32) * self.rescale_factor
-        chw = norm.transpose(2, 0, 1)
-        return chw, target_size
+        """将 ONNX 的 BGR 数组转成 RGB，并把配置中的高宽换成 Pillow 所需的宽高。"""
+        if isinstance(image, np.ndarray) and image.ndim == 3 and image.shape[2] in (3, 4):
+            image = rgb_to_bgr(image)
+        height, width = self.imgsz
+        return preprocess_layout_image(image, (width, height), self.rescale_factor)
 
     @staticmethod
     def _filter_by_class_thresholds(sample: np.ndarray) -> np.ndarray:

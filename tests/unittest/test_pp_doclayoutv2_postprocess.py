@@ -550,6 +550,58 @@ def test_bounded_merge_area_limit_is_fixed_and_rejected_member_survives() -> Non
         )
 
 
+def test_tttt_keeps_both_table_crops_before_bounded_merge(processor: type[PPDocLayoutV2PostProcessor]) -> None:
+    """复放 tttt 的实测框，高分总框不能吞并两张独立表，关闭通用过滤时仍返回三个候选。"""
+    left = _layout_box("table", (156, 226, 819, 1218), index=1, score=0.6209)
+    outer = _layout_box("table", (156, 228, 1496, 1219), index=2, score=0.9779)
+    right = _layout_box("table", (849, 227, 1497, 1220), index=3, score=0.5790)
+    duplicate = dict(left, index=4, score=0.51)
+    for source in ([left, outer, right, duplicate], [duplicate, right, outer, left]):
+        before = deepcopy(source)
+        assert processor._apply_layout_post_process(source) == [left, dict(right, index=2)]
+        assert processor._apply_layout_post_process(source, use_paddlex_filter_boxes=False) == [left, outer, right]
+        assert source == before
+
+
+def test_nested_tables_with_separate_rows_and_columns() -> None:
+    """用银河证券研报的错行四表检验多表规则，也覆盖同栏上下两张独立表。"""
+    bounds = [(115, 454, 813, 1363), (114, 1404, 813, 2024), (844, 451, 1540, 1177), (844, 1215, 1539, 2026)]
+    tables = [_layout_box("table", bbox, index=i) for i, bbox in enumerate(bounds, start=1)]
+    outer = _layout_box("table", (113, 449, 1546, 2035), index=5)
+    left_column = _layout_box("table", (113, 449, 815, 2030), index=5)
+    assert PPDocLayoutV2PostProcessor._apply_layout_post_process([outer, *tables]) == tables
+    assert PPDocLayoutV2PostProcessor._apply_layout_post_process([*tables[:2], left_column]) == tables[:2]
+
+
+def test_overlapping_parent_proposals_do_not_hide_independent_tables() -> None:
+    """安信证券原始候选同时含五张子表和两个偏移的总框，两个总框都应删除。"""
+    bounds = [(53, 309, 875, 793), (54, 855, 876, 1694), (54, 1759, 876, 2120), (922, 291, 1593, 1701), (922, 1760, 1595, 2122)]
+    tables = [_layout_box("table", bbox, index=i) for i, bbox in enumerate(bounds, start=1)]
+    outer = _layout_box("table", (49, 347, 1599, 2127), index=6)
+    upper = _layout_box("table", (45, 291, 1598, 1764), index=7)
+    for candidates in ([outer, upper, *tables], [*reversed(tables), upper, outer]):
+        assert PPDocLayoutV2PostProcessor._apply_layout_post_process(candidates) == tables
+
+
+@pytest.mark.parametrize(
+    "fragments",
+    [
+        [(0, 0, 48, 100)],  # 单个内表
+        [(0, 0, 50, 100), (50, 0, 100, 100)],  # 单表沿列线切成两半
+        [(0, 0, 100, 12), (0, 14, 100, 100)],  # 表头与表体
+        [(0, 0, 51, 100), (49, 0, 100, 100)],  # 子框自身重叠
+        [(0, 0, 40, 55), (50, 0, 100, 100)],  # 右表与左表上部，剩余区域仍需总框覆盖
+        [(0, 0, 46, 100), (48, 0, 106, 100)],  # 看似铺满但右表明显越界
+    ],
+)
+def test_incomplete_or_ambiguous_table_fragments_keep_parent(fragments: list[tuple[int, int, int, int]]) -> None:
+    """模型仅给出局部或互相冲突的候选时，保留总表走原有合并。"""
+    parent = _layout_box("table", (0, 0, 100, 100), index=1)
+    children = [_layout_box("table", bbox, index=i) for i, bbox in enumerate(fragments, start=2)]
+    expected_bbox = [0, 0, max(100, *(b[2] for b in fragments)), 100]
+    assert PPDocLayoutV2PostProcessor._apply_layout_post_process([parent, *children]) == [dict(parent, bbox=expected_bbox)]
+
+
 @pytest.mark.parametrize("outer_label,inner_label", [("table", "text"), ("text", "table"), ("text", "paragraph_title")])
 @pytest.mark.parametrize("bottom", [199, 201])
 def test_contained_and_partial_cross_label_merge_keep_large_type(outer_label: str, inner_label: str, bottom: int) -> None:
