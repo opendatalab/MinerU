@@ -110,15 +110,7 @@ def doclib_harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pyt
 
         def ensure_parse(self, request: ParseRequest) -> ParseResponse:
             """使用真实入库、缓存查找和任务调度。"""
-            return harness.run(
-                harness.service.queue.request_parse(
-                    request.path,
-                    tier=request.tier,
-                    page_range=request.page_range,
-                    force=request.force,
-                    remote=request.remote,
-                )
-            )
+            return harness.run(harness.server.ensure_parse(request))
 
         def list_parses(self, *, ids: list[int]) -> ListParsesResponse:
             """在状态轮询前完成后台解析并读取实际持久化范围。"""

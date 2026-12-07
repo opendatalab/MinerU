@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+
+{% block extrahead %}
+  {{ super() }}
+  {# Native prefetch and prerender load the destination's localized header as well as its contents. #}
+  <script type="speculationrules">
+    {
+      "prefetch": [{
+        "where": { "and": [
+          { "href_matches": "/*" },
+          { "selector_matches": "a[href$='/']" }
+        ] },
+        "eagerness": "moderate"
+      }],
+      "prerender": [{
+        "where": { "and": [
+          { "href_matches": "/*" },
+          { "selector_matches": "a[href$='/']" }
+        ] },
+        "eagerness": "conservative"
+      }]
+    }
+  </script>
+{% endblock %}
+
+{% block scripts %}
+  {{ super() }}
+  {# 发布时填入有效快照；本地离线构建不请求 GitHub。 #}
+  <script id="__repo_stats" type="application/json">null</script>
+  <script src="{{ 'javascripts/repo-stats.js' | url }}" defer></script>
+{% endblock %}

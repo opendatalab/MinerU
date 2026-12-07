@@ -51,6 +51,34 @@ def _conversions(app: Any) -> SessionConversions:
     return inspect.getclosurevars(_callback(app, "convert_handler")).nonlocals["conversions"]
 
 
+def test_embedded_conversion_limit(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """直接构建界面时省略参数可读取环境，显式 None 始终交给后端。"""
+    monkeypatch.delenv("MINERU_WEBUI_CONCURRENCY", raising=False)
+    assert SessionConversions().slot is not None
+    monkeypatch.setenv("MINERU_WEBUI_CONCURRENCY", "2")
+    demo = _application(tmp_path, Mock())
+    slot = _conversions(demo).slot
+    assert slot is not None
+
+    async def acquire_both() -> None:
+        """通过实际获取槽位确认环境配置的并发数。"""
+        assert slot is not None
+        async with slot:
+            assert not slot.locked()
+            async with slot:
+                assert slot.locked()
+
+    try:
+        asyncio.run(acquire_both())
+    finally:
+        demo.close()
+    for invalid in ("0", "-1", "1.5", ""):
+        monkeypatch.setenv("MINERU_WEBUI_CONCURRENCY", invalid)
+        with pytest.raises(ValueError, match="MINERU_WEBUI_CONCURRENCY"):
+            SessionConversions()
+        assert SessionConversions(conversion_concurrency=None).slot is None
+
+
 @pytest.mark.parametrize("with_session", [False, True])
 @pytest.mark.parametrize("outcome", ["success", "input_error", "prepare_error", "parse_error", "cancelled"])
 @pytest.mark.parametrize("extension", ["pdf", "png"])
@@ -333,15 +361,17 @@ def test_native_example_ready_does_not_wait_for_previous_preparation(tmp_path: P
     asyncio.run(scenario())
 
 
-def test_conversion_and_poll_are_full_non_generator_responses(tmp_path: Path) -> None:
+def test_conversion_and_poll_are_full_non_generator_responses(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """通过 Gradio process_api 反复序列化，确认结果不会创建生成器差分缓存。"""
     from gradio import Request
     from gradio.data_classes import FileData
     from gradio.state_holder import SessionState
-    from gradio.utils import get_upload_folder
 
-    source = tmp_path / "中文 #1.pdf"
-    source.write_bytes(_pdf_bytes())
+    upload_dir = tmp_path / "uploads"
+    monkeypatch.setenv("GRADIO_TEMP_DIR", str(upload_dir))
+    upload_dir.mkdir()
+    uploaded = upload_dir / "中文 #1.pdf"
+    uploaded.write_bytes(_pdf_bytes())
     client = SimpleNamespace(parse_file=AsyncMock(return_value=ParseResult(middle_json=_middle_json(with_image=False))))
     app = _application(tmp_path, client)
     ui = next(fn for fn in app.fns.values() if fn.name == "convert_ui")
@@ -351,9 +381,6 @@ def test_conversion_and_poll_are_full_non_generator_responses(tmp_path: Path) ->
     assert all(not inspect.isasyncgenfunction(fn.fn) for fn in (ui, public, poll))
     assert poll.queue is False and len(public.inputs) == 4 and len(public.outputs) == 16
     # 模拟已上传的文件，保留 Gradio 实际输入预处理和输出序列化。
-    uploaded = Path(get_upload_folder()) / tmp_path.name / source.name
-    uploaded.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(source, uploaded)
     file_input = FileData(path=str(uploaded)).model_dump()
     request = Request(session_hash="serial", headers={"host": "localhost:7860"})
     session = SessionState(app)

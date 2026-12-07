@@ -74,13 +74,28 @@ html = render(result.middle_json, RenderFormat.HTML)
 Path("report.html").write_text(html, encoding="utf-8")
 ```
 
+### 在 Markdown 中保留页眉和页脚
+
+默认的 Markdown 渲染会省略页眉和页脚。如果解析阶段识别到了这些内容，
+`result.structured_content()` 仍会保留对应的 `header` 和 `footer` 块。
+使用 `RenderMode.FULL` 渲染同一结果，即可将这些块写入 Markdown。
+
+```python
+from mineru.render import RenderMode, render_markdown
+
+full_markdown = render_markdown(result.middle_json, mode=RenderMode.FULL)
+```
+
+`RenderMode.FULL` 还会输出识别到的页码和旁注，在页间插入 `---` 分隔线，并保留跨页段落和表格在原文中的分页。
+若只需提取合同编号，可直接读取 `result.structured_content()` 中的 `header` 或 `footer` 块。
+
 ## 中间 JSON
 
 `ModelJson` 保存分析结果 `pages` 和 `page_index_map`；`MiddleJson` 保存后处理后的有序页面和语义块。JSON 消费端通过序列化后的 `schema` 与 `schema_version` 两个键识别数据（`docvortex.model` 或 `docvortex.middle`，协议版本 `2.0`）。协议身份在 Python 类型中的属性名为 `schema_id`，但序列化键名是 `schema`；读写 JSON 时一律使用序列化键。不要只根据版本数字判断文档种类。
 
 `metadata` 包含文件类型、生产者和文档属性；`extensions["mineru"]` 记录实际执行的 `tier` 与最终 `parse_mode`。版本来自 `metadata.producer.version`，不重复放在产品扩展中。页面包含 `page_idx` 与 `blocks`，`page_idx` 从 0 开始，区别于 CLI 中从 1 开始的 PDF 页码。
 
-所有 PDF tier 的同步/异步分析同时写入 `extensions.docvortex_layout`：`version=1`，`pages` 包含源 `page_idx`、`width_pt`、`height_pt` 及需要时的 `image_rotations`。尺寸方向与 bbox 一致；选页、空白页、多窗口和分页缓存汇总按源页号保留几何。ModelJson → MiddleJson → 序列化结果不丢失扩展，主协议仍为 2.0。导出只需要 MiddleJson 和图片素材，无需重新打开源 PDF。
+所有 PDF tier 的同步和异步分析都会写入 `extensions.docvortex_layout`。扩展版本为 1，`pages` 包含源 `page_idx`、`width_pt`、`height_pt` 及可选的 `image_rotations`。宽高按 bbox 的可见方向，以 pt 为单位四舍五入为正整数，例如 `342.5` 保存为 `343`。旧版 Model JSON 和 Middle JSON 中的浮点宽高在读取时按同一规则转换。选页、空白页、多窗口和分页缓存汇总按源页号保留几何。主协议版本为 2.0，导出只需要 MiddleJson 和图片素材。
 
 以下示例由当前公开类型序列化生成，`4.0.0` 是正式版文档的示意生产者版本；可选字段可被省略，实际输出为准：
 
@@ -171,3 +186,10 @@ result.save(FileBasedDataWriter("output"))
 PDF 的 `ParseResult.to_dict()` / `to_json()` 仍省略块中的 `image_base64`，因此独立结构 JSON 不等于携带素材的结果包。`save(writer)` 不重新裁图或旋转图片；已有路径却缺少字节时在写出前失败，不隐式读取当前目录或网络。API 客户端设置 `include_images=True` 后，从 ZIP 恢复直接图片和视觉 HTML 内嵌图片；Gradio 复用这些素材，PDF 导出只需 MiddleJson 与图片文件，无需源 PDF 或 ModelJson。`include_images=False` 保持结构读取行为。历史错误结果包需要重新生成。
 
 在 WebUI 中核对布局时，区域框直接叠加在原文预览上。下载菜单中的 PDF 由保存的解析结果渲染。操作步骤见 [WebUI 原文定位](../usage/webui.md#source-tracing)。
+
+<figure class="mineru-figure mineru-figure--layout" markdown>
+
+![示例 PDF 上叠加的版面区域和阅读顺序编号](../../images/layout_example.png){ loading=lazy width=1014 height=1317 }
+
+<figcaption>这张双栏页面中，粉色框为正文，蓝色框为标题，绿色框为公式。红色编号标出阅读顺序：先读左栏的 1–4，再读右栏的 5–16。</figcaption>
+</figure>

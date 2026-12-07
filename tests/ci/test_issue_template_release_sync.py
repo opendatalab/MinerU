@@ -557,6 +557,7 @@ def test_workflow_only_commits_template_and_repeated_run_is_noop(release_checkou
     committed = _git(release_checkout, "rev-parse", "HEAD")
     repeated = _run_workflow(release_checkout, env)
     assert repeated.returncode == 0, repeated.stdout + repeated.stderr
+    assert _git(release_checkout, "rev-list", "--count", "HEAD") == "1"
     assert _git(release_checkout, "rev-parse", "HEAD") == committed
     assert _git(release_checkout, "status", "--porcelain") == ""
 

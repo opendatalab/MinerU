@@ -44,15 +44,19 @@ class _Server:
                     return
                 if not self._thread.is_alive():
                     raise RuntimeError("test server exited before startup")
-                time.sleep(0.05)
+                time.sleep(0.01)
             raise RuntimeError("test server did not start within timeout")
         except BaseException:
             self.stop()
             raise
 
+    def request_stop(self) -> None:
+        """通知服务开始正常关闭，使同级 worker 的空闲等待可以重叠。"""
+        self._server.should_exit = True
+
     def stop(self, timeout: float = 10.0) -> None:
         """回收已启动的服务，也允许清理尚未启动或已经关闭的实例。"""
-        self._server.should_exit = True
+        self.request_stop()
         try:
             if self._thread.ident is not None:
                 self._thread.join(timeout=timeout)

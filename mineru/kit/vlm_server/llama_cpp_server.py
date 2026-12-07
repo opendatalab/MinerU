@@ -85,10 +85,22 @@ def _has_arg(args: list[str], *flags: str) -> bool:
     return any(arg in flags or arg.startswith(f"{flag}=") for arg in args for flag in flags)
 
 
+# llama.cpp common_arg_utils::is_truthy 的精确集合（handler_void 环境变量仅真值生效）。
+_LLAMA_TRUTHY_ENV_VALUES = frozenset({"1", "true", "on", "enabled"})
+
+
 def _has_env(*names: str) -> bool:
     # 只认非空值：部署清单里 optional 的空环境变量（LLAMA_ARG_MODEL=""）
     # 视为未设置，否则默认模型对被跳过、server 落到零模型 router 模式。
     return any(os.environ.get(name) for name in names)
+
+
+def _is_env_truthy(name: str) -> bool:
+    return os.environ.get(name) in _LLAMA_TRUTHY_ENV_VALUES
+
+
+def _is_offline(args: list[str]) -> bool:
+    return _has_arg(args, "--offline") or _is_env_truthy("LLAMA_ARG_OFFLINE")
 
 
 def _flag_value(args: list[str], *flags: str) -> str | None:
@@ -232,7 +244,7 @@ def _device_policy(args: list[str]) -> LlamaSelection:
         count = -1  # Explicit all/auto: preserve native GPU-layer parsing and manual routing.
     devices = _flag_value(args, "-dev", "--device") or os.environ.get("LLAMA_ARG_DEVICE")
     names = tuple(devices.split(",")) if devices else None
-    offline = _has_arg(args, "--offline") or _has_env("LLAMA_ARG_OFFLINE")
+    offline = _is_offline(args)
     options = {"allow_download": False} if offline else {}
     projector = _flag_value(args, "-mmdev", "--mmproj-device") or os.environ.get("MTMD_BACKEND_DEVICE")
     projector_enabled = _projector_enabled(args)
@@ -332,7 +344,7 @@ def main() -> None:
         repo = vlm_model_repo("llama-cpp")
         # --offline（或 LLAMA_ARG_OFFLINE）明确禁止网络访问：默认模型只做本地
         # 校验——已缓存则复用，未缓存则报错退出，不在 wrapper 里先碰远端。
-        offline = _has_arg(args, "--offline") or _has_env("LLAMA_ARG_OFFLINE")
+        offline = _is_offline(args)
         try:
             model_dir = repo.ensure(source="local") if offline else repo.ensure()
         except FileNotFoundError as exc:

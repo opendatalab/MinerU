@@ -11,19 +11,29 @@ import time
 from collections.abc import Sequence
 from typing import Any, cast
 
+import aiosqlite
+
 from ...parser.page_range import format_page_range, parse_page_range_set
 from ...types import Tier
 from ..core.db import DatabaseManager
 from ..core.middle_json import read_cached_middle_json
 from ..rows import ParseBatchRow, ParseGroupRow, ParseRow
 from ..core.parse_artifacts import (
-    parse_artifact_directory,
+    find_current_batch_plan,
     parse_batch_json_path,
+    parse_batch_derived_pdf_path,
+    parse_batch_plan_path,
+    remove_parse_batch,
+    reserve_parse_batch,
     write_parse_payload,
 )
 from ..types import PARSE_STATUS_DONE, PARSE_STATUS_SUPERSEDED
 
 logger = logging.getLogger("mineru.compaction")
+
+
+class _ChangedBatch(Exception):
+    """指示快照已经失效，应回滚本次合并。"""
 
 
 class Compaction:
@@ -54,8 +64,9 @@ class Compaction:
         rows = cast(
             list[ParseGroupRow],
             await self.db.fetchall(
-                "SELECT sha256, tier FROM parses WHERE status=? GROUP BY sha256, tier HAVING COUNT(*) > 1",
-                (PARSE_STATUS_DONE,),
+                "SELECT sha256, tier FROM parses WHERE status IN (?, ?) GROUP BY sha256, tier "
+                "HAVING COUNT(*) > 1 OR SUM(status=?)>0",
+                (PARSE_STATUS_DONE, PARSE_STATUS_SUPERSEDED, PARSE_STATUS_SUPERSEDED),
             ),
         )
         total_merged = 0
@@ -65,10 +76,11 @@ class Compaction:
         return total_merged
 
     async def _compact_doc_tier(self, sha256: str, tier: Tier) -> int:
+        await self._reclaim_superseded(sha256, tier)
         rows = cast(
             list[ParseRow],
             await self.db.fetchall(
-                "SELECT * FROM parses WHERE sha256=? AND tier=? AND status=? ORDER BY done_at DESC",
+                "SELECT * FROM parses WHERE sha256=? AND tier=? AND status=? ORDER BY done_at DESC, id DESC",
                 (sha256, tier, PARSE_STATUS_DONE),
             ),
         )
@@ -106,32 +118,81 @@ class Compaction:
         if compacted_paths is None:
             return 0
 
-        # atomic replace
+        async def remove_snapshot(conn: aiosqlite.Connection) -> None:
+            """逐行核对快照，任一行失效就回滚已执行的删除。"""
+            for row in rows:
+                cursor = await conn.execute(
+                    "DELETE FROM parses WHERE id=? AND status=? AND done_at IS ? AND page_range=?",
+                    (row["id"], PARSE_STATUS_DONE, row["done_at"], row["page_range"]),
+                )
+                if cursor.rowcount != 1:
+                    raise _ChangedBatch
+
         now = int(time.time() * 1000)
-        await self.db.execute(
-            "DELETE FROM parses WHERE sha256=? AND tier=? AND status=?",
-            (sha256, tier, PARSE_STATUS_DONE),
-        )
-        await self.db.execute(
-            "DELETE FROM parses WHERE sha256=? AND tier=? AND status=?",
-            (sha256, tier, PARSE_STATUS_SUPERSEDED),
-        )
-        for page_range in merged_ranges:
-            await self.db.execute(
-                "INSERT INTO parses (sha256, tier, page_range, status, done_at, priority, "
-                "created_at, updated_at) VALUES (?, ?, ?, ?, ?, 0, ?, ?)",
-                (sha256, tier, page_range, PARSE_STATUS_DONE, max_done_at, now, now),
+        statements = [
+            (
+                "INSERT INTO parses (sha256, tier, page_range, status, done_at, priority, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, 0, ?, ?)",
+                (sha256, tier, page_range, PARSE_STATUS_DONE, timestamp, now, now),
             )
-
-        self._delete_obsolete_json_files(sha256, tier, compacted_paths)
-
-        actual_page_count = max(pages_by_page_idx) + 1
-        await self.db.execute(
-            "UPDATE docs SET page_count=?, updated_at=? WHERE sha256=? AND (file_type IS NULL OR file_type<>?)",
-            (actual_page_count, now, sha256, "pdf"),
+            for page_range, (_, timestamp) in compacted_paths.items()
+        ]
+        statements.append(
+            (
+                "UPDATE docs SET page_count=?, updated_at=? WHERE sha256=? AND (file_type IS NULL OR file_type<>?)",
+                (max(pages_by_page_idx) + 1, now, sha256, "pdf"),
+            )
         )
+        try:
+            await self.db.execute_atomic(statements, before=remove_snapshot)
+        except asyncio.CancelledError:
+            # 取消可能与 SQLite 提交同时发生；已发布的目标文件仍属于数据库。
+            committed = False
+            for page_range, (path, timestamp) in compacted_paths.items():
+                published = await self.db.fetchone(
+                    "SELECT id FROM parses WHERE sha256=? AND tier=? AND page_range=? AND done_at=?",
+                    (sha256, tier, page_range, timestamp),
+                )
+                if published:
+                    committed = True
+                else:
+                    remove_parse_batch(path)
+            if committed:
+                self._delete_obsolete_json_files(sha256, tier, rows)
+            raise
+        except Exception as exc:
+            for path, _ in compacted_paths.values():
+                remove_parse_batch(path)
+            if isinstance(exc, _ChangedBatch):
+                return 0
+            raise
+        self._delete_obsolete_json_files(sha256, tier, rows)
 
         return len(rows) - len(merged_ranges)
+
+    async def _reclaim_superseded(self, sha256: str, tier: Tier) -> None:
+        """按状态认领已淘汰批次，单独清理其正文和冻结附件。"""
+        rows = await self.db.fetchall(
+            "SELECT id, page_range, done_at FROM parses WHERE sha256=? AND tier=? AND status=?",
+            (sha256, tier, PARSE_STATUS_SUPERSEDED),
+        )
+        if not rows:
+            return
+        # 失效后的首次重试仍需最后一份全本坐标；新的冻结批次发布后旧副本即可回收。
+        binding = await find_current_batch_plan(self.db, self.data_dir, sha256)
+        frozen_owner = binding[0] if binding else None
+        for row in rows:
+            if row["id"] == frozen_owner:
+                continue
+            removed = await self.db.execute(
+                "DELETE FROM parses WHERE id=? AND status=? AND page_range=? AND done_at IS ?",
+                (row["id"], PARSE_STATUS_SUPERSEDED, row["page_range"], row["done_at"]),
+            )
+            if removed.rowcount and not await self.db.fetchone(
+                "SELECT id FROM parses WHERE sha256=? AND tier=? AND page_range=? AND done_at IS ? LIMIT 1",
+                (sha256, tier, row["page_range"], row["done_at"]),
+            ):
+                self._delete_obsolete_json_files(sha256, tier, [row])
 
     def _load_batch_payloads(
         self,
@@ -144,7 +205,13 @@ class Compaction:
         envelope: dict[str, Any] = {}
         for row in reversed(done_rows):
             fpath = parse_batch_json_path(self.data_dir, sha256, tier, row["page_range"], row["done_at"])
-            if not os.path.isfile(fpath):
+            # 每个冻结批次拥有独立页坐标，合并正文会丢失截图来源。
+            if (
+                row.get("pagination_plan_sha256") is not None
+                or not os.path.isfile(fpath)
+                or parse_batch_derived_pdf_path(fpath).is_file()
+                or parse_batch_plan_path(fpath).is_file()
+            ):
                 return None
             try:
                 middle_json = read_cached_middle_json(fpath)
@@ -185,9 +252,9 @@ class Compaction:
         max_done_at: int,
         pages_by_page_idx: dict[int, dict[str, Any]],
         envelope: dict[str, Any],
-    ) -> set[str] | None:
+    ) -> dict[str, tuple[str, int]] | None:
         """先完整写入临时 JSON，再原子提升所有目标文件。"""
-        prepared: list[tuple[str, str]] = []
+        prepared: dict[str, tuple[str, int]] = {}
         try:
             for page_range in merged_ranges:
                 page_numbers = parse_page_range_set(page_range)
@@ -196,32 +263,24 @@ class Compaction:
                 ]
                 if not json_pages:
                     raise ValueError(f"Compacted page range has no source pages: {page_range}")
-                final_path = parse_batch_json_path(self.data_dir, sha256, tier, page_range, max_done_at)
-                temp_path = f"{final_path}.tmp-{time.time_ns()}"
                 payload = ParseResult.from_dict({**envelope, "pages": json_pages}).to_dict()
-                write_parse_payload(temp_path, payload)
-                prepared.append((temp_path, final_path))
-            for temp_path, final_path in prepared:
-                os.replace(temp_path, final_path)
-            return {final_path for _, final_path in prepared}
+                with reserve_parse_batch(self.data_dir, sha256, tier, page_range, max_done_at) as (path, timestamp):
+                    write_parse_payload(path, payload)
+                    prepared[page_range] = (str(path), timestamp)
+            return prepared
         except Exception:
-            for temp_path, _ in prepared:
-                try:
-                    os.unlink(temp_path)
-                except OSError:
-                    pass
+            for path, _ in prepared.values():
+                remove_parse_batch(path)
             return None
 
-    def _delete_obsolete_json_files(self, sha256: str, tier: Tier, keep_paths: set[str]) -> None:
-        """仅在新缓存和数据库均就绪后删除已被替代的 JSON。"""
-        tier_dir = parse_artifact_directory(self.data_dir, sha256, tier)
-        for fname in os.listdir(tier_dir):
-            path = os.path.join(tier_dir, fname)
-            if fname.endswith(".json") and path not in keep_paths:
-                try:
-                    os.unlink(path)
-                except OSError:
-                    pass
+    def _delete_obsolete_json_files(self, sha256: str, tier: Tier, rows: Sequence[ParseBatchRow]) -> None:
+        """只回收本轮已替代的批次及附件，不扫描仍可能有并发写入的目录。"""
+        for row in rows:
+            path = parse_batch_json_path(self.data_dir, sha256, tier, row["page_range"], row["done_at"])
+            try:
+                remove_parse_batch(path)
+            except OSError:
+                logger.warning("Failed to remove obsolete batch %s", path, exc_info=True)
 
     async def _compact_json(
         self,
@@ -247,4 +306,4 @@ class Compaction:
         )
         if compacted_paths is None:
             return
-        self._delete_obsolete_json_files(sha256, tier, compacted_paths)
+        self._delete_obsolete_json_files(sha256, tier, done_rows)

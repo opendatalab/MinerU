@@ -14,6 +14,8 @@
 # limitations under the License.
 import numpy as np
 
+from .....integrations.table_text import join_cell_lines
+from ..unet_table.utils_table_recover import gather_ocr_list_by_row, sorted_ocr_boxes
 from .matcher_utils import compute_iou, distance
 
 
@@ -126,7 +128,7 @@ class TableMatch:
         if self.filter_ocr_result:
             dt_boxes, rec_res = self._filter_ocr_result(cell_bboxes, dt_boxes, rec_res)
         matched_index = self.match_result(dt_boxes, cell_bboxes)
-        pred_html, pred = self.get_pred_html(pred_structures, matched_index, rec_res)
+        pred_html, pred = self.get_pred_html(pred_structures, matched_index, rec_res, dt_boxes)
         return pred_html
 
     def match_result(self, dt_boxes, cell_bboxes, min_iou=0.1**8):
@@ -158,7 +160,34 @@ class TableMatch:
                 matched.setdefault(best_cell_index, []).append(ocr_index)
         return matched
 
-    def get_pred_html(self, pred_structures, matched_index, ocr_contents):
+    @staticmethod
+    def _cell_content(indices: list[int], ocr_contents: list[tuple[str, float]], dt_boxes: list | np.ndarray) -> str:
+        """将落在同一单元格的 OCR 框按阅读顺序归行，保留同行间距及原有加粗包装。"""
+        if len(indices) == 1:
+            return ocr_contents[indices[0]][0]
+
+        _, order = sorted_ocr_boxes([dt_boxes[index] for index in indices], threhold=0.3)
+        fragments = []
+        for offset in order:
+            index = indices[offset]
+            text = ocr_contents[index][0]
+            if text:
+                fragments.append([list(dt_boxes[index]), text])
+        # 旧格式可用单独的起始标记声明整格加粗；片段自带的标签保持其原有范围。
+        bold_cell = bool(fragments) and fragments[0][1] == "<b>"
+        fragments = [fragment for fragment in fragments if fragment[1] not in ("<b>", "</b>")]
+        rows = gather_ocr_list_by_row(fragments, threhold=0.3, space_between_fragments=True)
+        content = join_cell_lines(text for _, text in rows)
+        return f"<b>{content}</b>" if bold_cell else content
+
+    def get_pred_html(
+        self,
+        pred_structures: list[str],
+        matched_index: dict[int, list[int]],
+        ocr_contents: list[tuple[str, float]],
+        dt_boxes: list | np.ndarray,
+    ) -> tuple[str, list[str]]:
+        """按结构模型的标签顺序，把各个单元格的 OCR 内容写入 HTML。"""
         end_html = []
         td_index = 0
         for tag in pred_structures:
@@ -169,39 +198,8 @@ class TableMatch:
             if "<td></td>" == tag:
                 end_html.extend("<td>")
 
-            if td_index in matched_index.keys():
-                b_with = False
-                if (
-                    "<b>" in ocr_contents[matched_index[td_index][0]]
-                    and len(matched_index[td_index]) > 1
-                ):
-                    b_with = True
-                    end_html.extend("<b>")
-
-                for i, td_index_index in enumerate(matched_index[td_index]):
-                    content = ocr_contents[td_index_index][0]
-                    if len(matched_index[td_index]) > 1:
-                        if len(content) == 0:
-                            continue
-
-                        if content[0] == " ":
-                            content = content[1:]
-
-                        if "<b>" in content:
-                            content = content[3:]
-
-                        if "</b>" in content:
-                            content = content[:-4]
-
-                        if len(content) == 0:
-                            continue
-
-                        if i != len(matched_index[td_index]) - 1 and " " != content[-1]:
-                            content += " "
-                    end_html.extend(content)
-
-                if b_with:
-                    end_html.extend("</b>")
+            if td_index in matched_index:
+                end_html.append(self._cell_content(matched_index[td_index], ocr_contents, dt_boxes))
 
             if "<td></td>" == tag:
                 end_html.append("</td>")

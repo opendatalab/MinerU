@@ -10,6 +10,7 @@ import uuid
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from pathlib import Path
+from types import EllipsisType
 from typing import Any, Literal
 from urllib.parse import quote
 
@@ -33,7 +34,7 @@ from .client import (
     V1ArtifactClient,
     V1ServerCapabilities,
 )
-from .conversion import ConversionInput, SessionConversions, await_task_completion
+from .conversion import ConversionInput, SessionConversions, await_task_completion, resolve_webui_concurrency
 from .conversion_service import ConversionService, ParseClient
 from .conversion_ui import build_conversion_receipt, conversion_updates, download_updates
 from .document_io import GradioDocumentIO, LocalGradioDocumentIO
@@ -288,6 +289,7 @@ def _render_header() -> str:
     """渲染响应式按钮与统一资源菜单的 Header。"""
     template = _resource_text("gradio_header.html")
     values = {
+        "{{HEADER_DOCS_URL}}": MESSAGES["docs_url"][1],
         "{{HEADER_MODEL_HUGGINGFACE_LINK}}": "Hugging Face",
         "{{HEADER_MODEL_MODELSCOPE_LINK}}": "ModelScope",
         "{{HEADER_PAPER_MINERU_REPORT}}": "MinerU",
@@ -301,6 +303,7 @@ def _render_header() -> str:
         "HEADER_CODE_LINK": "code",
         "HEADER_MODEL_LINK": "model",
         "HEADER_PAPER_LINK": "paper",
+        "HEADER_DOCS_LINK": "docs",
         "HEADER_HOMEPAGE_LINK": "homepage",
     }.items():
         template = template.replace("{{" + placeholder + "}}", localized_text(key))
@@ -365,8 +368,9 @@ def build_gradio_app(
     max_pages: int | None = None,
     document_io: GradioDocumentIO | None = None,
     runtime_device_loader: Callable[[], Awaitable[Literal["cpu", "gpu"] | None]] | None = None,
+    conversion_concurrency: int | None | EllipsisType = ...,
 ) -> Any:
-    """构建不启动监听端口的 Gradio Blocks 应用，便于单元测试和外部托管。"""
+    """网页与公开 API 共用转换上限；省略时读取环境配置并默认单槽，显式 None 交由后端调度。"""
     import gradio as gr
 
     viewer_entry = register_pdf_preview_resources()
@@ -409,7 +413,7 @@ def build_gradio_app(
     app_js = app_js.replace("__MINERU_TRACE__", _resource_text("gradio_trace.js"))
     app_js = app_js.replace("__MINERU_PDF_PREVIEW__", _resource_text("gradio_pdf_preview.js"))
     # 等待限制放在生成器内部，使其他会话也能立即显示本地排队状态。
-    conversions = SessionConversions()
+    conversions = SessionConversions(conversion_concurrency=conversion_concurrency)
     conversion_service = ConversionService(
         client,
         tier_choices=tier_choices,
@@ -780,6 +784,9 @@ def build_gradio_app(
                     prepared = await conversion_service.sources.prepare(session, Path(file_path), source_id, revision)
                     if prepared.preview_pdf_path:
                         path = str(prepared.preview_pdf_path)
+                        receipt["replace_preview"] = (
+                            prepared.file_suffix in PDF_EXTENSIONS and prepared.parse_path != prepared.source_path
+                        )
                         receipt["pdf"] = {
                             "path": path,
                             "url": f"{_gradio_public_base_url(request)}/gradio_api/file={quote(path, safe='/')}",
@@ -998,13 +1005,29 @@ def build_gradio_app(
             **private_event_kwargs,
         )
 
-        def read_page_metadata(file_path: str | None) -> str:
-            """把页数元数据编码为 JSON 文本，保持前端状态输入契约稳定。"""
-            return json.dumps(document_io.pdf_page_metadata(file_path), ensure_ascii=False)
+        def read_page_metadata(file_path: str | None, request: object | None = None) -> str:
+            """用当前上传已准备的 PDF 读取页数，回执仍绑定原上传路径。"""
+            count_path = file_path
+            if request is not None and file_path:
+                # ready 文本只做身份核对；实际读取路径必须来自当前会话已就绪的租约。
+                count_path = None
+                session = getattr(request, "session_hash", "") or ""
+                current = conversion_service.sources.current.get(session)
+                if (
+                    current
+                    and current[1].original_path == Path(file_path).resolve()
+                    and _file_suffix(file_path) in PDF_EXTENSIONS
+                ):
+                    task = current[1].task
+                    if task.done() and not task.cancelled() and task.exception() is None:
+                        count_path = str(task.result().parse_path)
+            metadata = document_io.pdf_page_metadata(count_path)
+            return json.dumps({**metadata, "path": file_path or ""}, ensure_ascii=False)
 
-        input_file.change(
+        read_page_metadata.__annotations__["request"] = gr.Request
+        source_ready.change(
             fn=read_page_metadata,
-            inputs=input_file,
+            inputs=source_ready,
             outputs=page_metadata,
             trigger_mode="always_last",
             show_progress="hidden",
@@ -1335,7 +1358,7 @@ def launch_gradio(
     enable_example: bool,
     enable_api: bool,
     tier: ServerStartupTier = "auto",
-    api_server_concurrency: int,
+    api_server_concurrency: int | None = None,
     api_server_disable_image_analysis: bool,
     api_server_preload_models: bool,
     max_pages: int | None = None,
@@ -1350,11 +1373,16 @@ def launch_gradio(
     output_root.mkdir(parents=True, exist_ok=True)
     managed_server: ManagedLocalRouter | None = None
     resolved_api_url = api_url
+    concurrency = resolve_webui_concurrency(
+        ... if api_server_concurrency is None else api_server_concurrency,
+        default=1 if resolved_api_url is None else None,
+    )
     try:
         if resolved_api_url is None:
+            assert concurrency is not None  # 托管模式始终给本地 worker 提供正整数并发。
             managed_server = ManagedLocalRouter(
                 tier=tier,
-                concurrency=api_server_concurrency,
+                concurrency=concurrency,
                 disable_image_analysis=api_server_disable_image_analysis,
                 preload_models=api_server_preload_models,
                 api_key=resolved_api_key,
@@ -1377,6 +1405,7 @@ def launch_gradio(
             enable_api=enable_api,
             max_pages=max_pages,
             runtime_device_loader=routed_client.read_runtime_device,
+            conversion_concurrency=concurrency,
         )
         _launch_gradio_app(
             demo,

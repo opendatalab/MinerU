@@ -37,17 +37,9 @@ class _OpenAIServer:
     requests: list[tuple[str, str, dict[str, Any] | None]] = field(default_factory=list)
 
 
-@pytest.fixture
-def openai_server(monkeypatch: pytest.MonkeyPatch) -> Iterator[_OpenAIServer]:
-    """启动仅监听 loopback 的模拟 OpenAI 服务，并隔离模型缓存与旧环境变量。"""
-    from mineru.model.vlm.runtime import ModelSingleton
-
-    monkeypatch.delenv("MINERU_VL_API_KEY", raising=False)
-    monkeypatch.delenv("MINERU_VL_MODEL_NAME", raising=False)
-    monkeypatch.setattr(get_config().model, "vlm", VlmConfig())
-    monkeypatch.setattr(get_config().llm_aided.features, "title_leveling", False)
-    monkeypatch.setattr(get_config().llm_aided.features, "cross_page_table_cell_merge", False)
-    monkeypatch.setattr(ModelSingleton, "_models", {})
+@pytest.fixture(scope="module")
+def openai_server() -> Iterator[_OpenAIServer]:
+    """在同一测试模块内复用 loopback 监听端口和服务线程。"""
     state = _OpenAIServer()
 
     class Handler(BaseHTTPRequestHandler):
@@ -101,15 +93,36 @@ def openai_server(monkeypatch: pytest.MonkeyPatch) -> Iterator[_OpenAIServer]:
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     state.url = f"http://127.0.0.1:{server.server_port}/proxy/v1"
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     try:
         yield state
     finally:
-        ModelSingleton().shutdown()
         server.shutdown()
         server.server_close()
-        thread.join(timeout=2)
+        thread.join(timeout=5)
+
+
+@pytest.fixture(autouse=True)
+def isolate_openai_state(openai_server: _OpenAIServer, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """每例重置请求、模型和响应，并在下一例接管端口前关闭本例客户端。"""
+    from mineru.model.vlm.runtime import ModelSingleton
+
+    defaults = _OpenAIServer()
+    openai_server.models = defaults.models
+    openai_server.api_key = defaults.api_key
+    openai_server.chat_status = defaults.chat_status
+    openai_server.requests.clear()
+    monkeypatch.delenv("MINERU_VL_API_KEY", raising=False)
+    monkeypatch.delenv("MINERU_VL_MODEL_NAME", raising=False)
+    monkeypatch.setattr(get_config().model, "vlm", VlmConfig())
+    monkeypatch.setattr(get_config().llm_aided.features, "title_leveling", False)
+    monkeypatch.setattr(get_config().llm_aided.features, "cross_page_table_cell_merge", False)
+    monkeypatch.setattr(ModelSingleton, "_models", {})
+    try:
+        yield
+    finally:
+        ModelSingleton().shutdown()
 
 
 def _settings(server: _OpenAIServer, **overrides: Any) -> VlmConfig:

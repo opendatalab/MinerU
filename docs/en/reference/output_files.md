@@ -78,6 +78,24 @@ html = render(result.middle_json, RenderFormat.HTML)
 Path("report.html").write_text(html, encoding="utf-8")
 ```
 
+### Include page headers and footers in Markdown
+
+The default Markdown renderer omits page headers and footers. If the parser
+detected them, `result.structured_content()` retains them as `header` and
+`footer` blocks. To include those blocks in Markdown, render the same result
+with `RenderMode.FULL`.
+
+```python
+from mineru.render import RenderMode, render_markdown
+
+full_markdown = render_markdown(result.middle_json, mode=RenderMode.FULL)
+```
+
+`RenderMode.FULL` also includes detected page numbers and marginal notes, inserts
+a `---` separator between pages, and keeps paragraphs and tables split at page
+breaks. If you only need a contract number, read the `header` or `footer` blocks
+in `result.structured_content()` directly.
+
 ## Intermediate JSON
 
 `ModelJson` holds analysis `pages` and `page_index_map`; `MiddleJson` holds ordered postprocessed pages and semantic blocks. JSON consumers identify the payload through the serialized `schema` and `schema_version` keys (`docvortex.model` or `docvortex.middle`, protocol `2.0`). The schema identity is named `schema_id` as a Python attribute, but it serializes as `schema`; when reading or writing JSON, always use the serialized keys. Do not identify a document type from its version number alone.
@@ -86,7 +104,9 @@ Path("report.html").write_text(html, encoding="utf-8")
 
 All PDF tiers also emit `extensions.docvortex_layout` through sync and async
 analysis: `version=1` and `pages` with source `page_idx`, `width_pt`, `height_pt`
-and optional `image_rotations`. Sizes share the bbox orientation. Selected and
+and optional `image_rotations`. Sizes share the bbox orientation and are rounded
+to the nearest whole PDF point, with half points rounded up (342.5 becomes 343).
+Loading older Model or Middle JSON applies the same rule. Selected and
 blank pages, multiple windows and cached batch compaction retain geometry by
 source page. Both ModelJson and MiddleJson serialization preserve the extension;
 the main protocol remains 2.0. PDF export requires only MiddleJson and image assets.
@@ -180,3 +200,10 @@ result.save(FileBasedDataWriter("output"))
 PDF `ParseResult.to_dict()` / `to_json()` still omit block `image_base64`, so standalone structural JSON is not a complete result package. `save(writer)` neither recrops nor rotates images and rejects unresolved asset references before writing, without reading the working directory or fetching network resources. With `include_images=True`, the API client restores direct images and images embedded in visual HTML from the ZIP. Gradio reuses those assets; PDF export needs only MiddleJson and the images, without the source PDF or ModelJson. `include_images=False` retains structural-only reading. Regenerate historical incomplete or incorrectly materialized results.
 
 When you check layout in the WebUI, region boxes appear over the source preview. The PDF from the download menu is rendered from the saved result. See [source tracing in the WebUI](../usage/webui.md#source-tracing).
+
+<figure class="mineru-figure mineru-figure--layout" markdown>
+
+![Example PDF page annotated with layout regions and reading-order indices](../../images/layout_example.png){ loading=lazy width=1014 height=1317 }
+
+<figcaption>On this two-column page, pink marks body text, blue marks headings, and green marks equations. Follow the red indices down the left column (1–4), then through the right column (5–16).</figcaption>
+</figure>

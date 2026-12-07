@@ -243,6 +243,9 @@ See the [cancellation receipt](#cancel-task) for a single-file task that was sti
 | `["latex"]` | ZIP with `document.tex` and `images/`. |
 | Multiple formats | One flat ZIP, without nested ZIPs; DOCX/HTML names are `document.docx/document.html`. |
 
+When automatic pagination splits an input, the default ZIP includes `pagination/source.pdf`, the PDF used for parsing.
+Its companion `pagination/plan.json` records the source identity and the mapping from source pages or image slices to output pages.
+
 Each input is parsed once. One `files[].result_url` is published after all requested formats succeed. If any format fails, that file becomes `failed/result_packaging_failed` without partial artifacts; other files continue. There is no combined batch ZIP or top-level result_url. Completed files can be downloaded before the parent finishes.
 
 ModelJson is internal. `include_model_output` is removed and returns 400 even when false; results do not contain `model_output.json`.

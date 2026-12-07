@@ -126,6 +126,7 @@ def ensure_parse(self, request: ParseRequest) -> ParseResponse: ...
 | `path` | 本地文件路径。 |
 | `tier` | `flash`、`basic`、`standard`、`advanced` 或 `None`。`None` 表示使用 doclib 规则和默认策略；非 PDF/image 单文件未指定 tier 时归一为 `flash`，显式质量 tier 报错。 |
 | `page_range` | 页码范围。 |
+| `coordinate_page_count` | 首次请求可省略。重试同一 PDF 的选页时，可传入上次回执的 `page_range` 和 `coordinate_page_count`。若等待期间长页被拆分，Doclib 按冻结计划选取对应的全部切片。无法恢复映射时返回 `stale_cache`。 |
 | `force` | 跳过已有 done 缓存并重新解析；可复用 active parse，只为未覆盖页创建新 parse。 |
 | `remote` | 是否允许调用远端 parse-server。默认 `False`。远端 URL 来自 doclib config；API Key 优先来自 doclib config，未配置时使用环境变量。 |
 
@@ -137,6 +138,7 @@ class ParseResponse:
     short_id: str | None
     tier: str
     page_range: str
+    coordinate_page_count: int | None
     status: Literal["pending", "done"]
     cache_hit: bool
     wait_parse_ids: list[int]

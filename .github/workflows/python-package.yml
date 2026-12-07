@@ -65,17 +65,32 @@ jobs:
       with:
         python-version: ${{ matrix.python-version }}
 
-    - name: Install and verify release wheel
+    - name: Install and verify release wheel with pip
+      if: matrix.python-version == '3.12'
       run: |
-        python -m pip install --upgrade pip
         python -m pip install --only-binary=docvortex dist/*.whl
         python -m pip check
         python -I -c "from mineru.parser import MinerUParser, MinerUApiParser, parse, parse_async; from mineru.render import render; from mineru.types import MiddleJson"
         mineru version --json
         mineru-kit --version
 
+    - uses: astral-sh/setup-uv@v7
+      if: matrix.python-version != '3.12'
+      with:
+        enable-cache: false
+
+    - name: Install and verify release wheel with uv
+      if: matrix.python-version != '3.12'
+      run: |
+        uv venv --python "$(python -c 'import sys; print(sys.executable)')"
+        uv pip install --only-binary=docvortex dist/*.whl
+        uv pip check
+        uv run --no-project --no-sync python -I -c "from mineru.parser import MinerUParser, MinerUApiParser, parse, parse_async; from mineru.render import render; from mineru.types import MiddleJson"
+        uv run --no-project --no-sync mineru version --json
+        uv run --no-project --no-sync mineru-kit --version
+
   build:
-    needs: [ tests ]
+    needs: [ validate-source ]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
@@ -174,7 +189,7 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ github.event.repository.default_branch }}
-          fetch-depth: 0
+          fetch-depth: 1
           token: ${{ secrets.RELEASE_TOKEN }}
 
       - name: Download published wheel
@@ -202,7 +217,7 @@ jobs:
           git config --local user.email "41898282+github-actions[bot]@users.noreply.github.com"
           for attempt in 1 2 3; do
             # 此 job 的独立 checkout 每次基于最新分支重新生成，避免覆盖并发提交。
-            git fetch origin "$RELEASE_BRANCH"
+            git fetch --depth=1 origin "$RELEASE_BRANCH"
             git reset --hard FETCH_HEAD
             gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$RELEASE_HISTORY"
             uv run --no-project --python 3.12 scripts/sync_issue_template_version.py \

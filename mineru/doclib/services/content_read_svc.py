@@ -9,7 +9,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 from docvortex.assets import parse_image_data_uri_strict, transcode_image
 from docvortex.content.tree import iter_image_payloads
@@ -17,7 +17,7 @@ from docvortex.document.pdf import PDFDocument
 from docvortex.render.markdown import build_markdown_image, render_single_block
 
 from docvortex.options import LatexDelimitersConfig
-from ...errors import InvalidRequestError, NotFoundError
+from ...errors import InvalidRequestError, MineruError, NotFoundError
 from ...filetypes import IMAGE_EXTENSIONS, TEXT_FILE_TYPES, is_page_range_parse_extension
 from ...parser.page_range import (
     count_pages_in_range,
@@ -50,6 +50,10 @@ from ..types import (
 )
 
 
+if TYPE_CHECKING:
+    from docvortex.document.image_pagination import ImagePaginationPlan
+
+
 @dataclass(frozen=True)
 class _RenderedContent:
     content: str
@@ -75,6 +79,7 @@ class _ReadPlan:
     image_format: ImageFormat = "jpeg"
     target: ContentCursor | None = None
     next_mode: str = "parse"
+    image_source: Path | ImagePaginationPlan | None = None
 
 
 @dataclass(frozen=True)
@@ -327,7 +332,8 @@ class ContentReadService:
             raise InvalidRequestError("invalid_request", "Only markdown is currently implemented.", "format")
         data_dir = self.data_dir
         rows = await self.db.fetchall(
-            "SELECT page_range, done_at FROM parses WHERE sha256=? AND tier=? AND status=? ORDER BY done_at DESC",
+            "SELECT page_range, done_at, pagination_plan_sha256 FROM parses "
+            "WHERE sha256=? AND tier=? AND status=? ORDER BY done_at DESC",
             (sha256, tier, PARSE_STATUS_DONE),
         )
         doc = cast(DocRow | None, await self.db.fetchone("SELECT * FROM docs WHERE sha256=?", (sha256,)))
@@ -368,14 +374,17 @@ class ContentReadService:
         """执行读取计划并构造分页、续读和素材响应。"""
         data_dir = self.data_dir
         rows = await self.db.fetchall(
-            "SELECT page_range, done_at FROM parses WHERE sha256=? AND tier=? AND status=? ORDER BY done_at DESC",
+            "SELECT page_range, done_at, pagination_plan_sha256 FROM parses "
+            "WHERE sha256=? AND tier=? AND status=? ORDER BY done_at DESC",
             (plan.sha256, plan.tier, PARSE_STATUS_DONE),
         )
+        image_sources: dict[int, Path | ImagePaginationPlan | None] = {}
         loaded_pages = load_pages_from_done_batches(
             data_dir,
             plan.sha256,
             plan.tier,
             cast(list[ParseBatchRow], rows),
+            image_sources_by_page=image_sources if plan.format == "image" else None,
             requested_page_numbers=parse_page_range_set(plan.page_range) if plan.page_range else None,
         )
         if plan.page_range:
@@ -385,6 +394,8 @@ class ContentReadService:
 
         doc = cast(DocRow | None, await self.db.fetchone("SELECT * FROM docs WHERE sha256=?", (plan.sha256,)))
         if plan.format == "image":
+            if plan.target and plan.target.page_no:
+                plan = replace(plan, image_source=image_sources.get(plan.target.page_no - 1))
             return await self._render_image_response(plan, loaded_pages)
 
         pages_for_render = _select_context_pages(loaded_pages, plan.target, plan.context)
@@ -517,23 +528,43 @@ class ContentReadService:
         """查找源文件并调用公共图像输出，保留 Doclib 定位与错误协议。"""
         if plan.target is None:
             raise InvalidRequestError("format_not_supported", "image format requires a page or block locator.", "format")
-        file_row = await accessible_file_for_sha256(self.db, plan.sha256)
-        if file_row is None:
-            raise NotFoundError("no_accessible_file", "No active source file found for this document.", "locator")
-        source_path = file_row["path"]
-        source_ext = str(file_row.get("ext") or Path(source_path).suffix).lower().lstrip(".")
-        source_bytes = Path(source_path).read_bytes()
-        if source_ext == "pdf":
-            doc = PDFDocument(source_bytes)
-        elif source_ext in IMAGE_EXTENSIONS:
-            doc = PDFDocument.from_image(source_bytes)
+        if isinstance(plan.image_source, Path):
+            try:
+                doc = PDFDocument(plan.image_source.read_bytes())
+            except FileNotFoundError as exc:
+                raise MineruError(
+                    "stale_cache", "Frozen screenshot source is missing. Reparse the document.", "locator"
+                ) from exc
         else:
-            raise InvalidRequestError(
-                "format_not_supported",
-                "Page and bbox image output is only supported for PDF and image sources.",
-                "format",
-            )
+            file_row = await accessible_file_for_sha256(self.db, plan.sha256)
+            if file_row is None:
+                raise NotFoundError("no_accessible_file", "No active source file found for this document.", "locator")
+            source_path = file_row["path"]
+            source_ext = str(file_row.get("ext") or Path(source_path).suffix).lower().lstrip(".")
+            source_bytes = Path(source_path).read_bytes()
+            if source_ext == "pdf":
+                doc = PDFDocument(source_bytes)
+            elif source_ext in IMAGE_EXTENSIONS:
+                if plan.image_source is None:
+                    doc = PDFDocument.from_image(source_bytes)
+                else:
+                    from docvortex.document.image_pagination import replay_image_pdf
+
+                    try:
+                        doc = PDFDocument(replay_image_pdf(source_bytes, plan=plan.image_source).pdf_bytes)
+                    except ValueError as exc:
+                        raise MineruError("stale_cache", "Source image no longer matches its cached plan.", "locator") from exc
+            else:
+                raise InvalidRequestError(
+                    "format_not_supported",
+                    "Page and bbox image output is only supported for PDF and image sources.",
+                    "format",
+                )
         with doc:
+            if plan.target.page_no > doc.page_count:
+                raise MineruError(
+                    "stale_cache", "Cached page is missing from the screenshot source. Reparse the document.", "locator"
+                )
             bbox = None
             if plan.target.block_no is not None:
                 block = _find_block_by_no(page, plan.target.block_no)

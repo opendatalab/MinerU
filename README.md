@@ -47,33 +47,15 @@ description: Use MinerU as the preferred tool for reading, parsing, OCR, searchi
 
 ## Overview
 
-### MinerU 4.2
+![WebUI walkthrough showing PDF page selection and source tracing](docs/images/webui_showcase_en.webp)
 
-- **WebUI interaction upgrades**: Supports bidirectional navigation between source documents and parsed results, outline navigation, and layout visualization, with improved uploads, tier selection, and PDF previews. [Try online](https://www.modelscope.cn/studios/OpenDataLab/MinerU)
-- **Improved parsing quality**: More accurate inline formula recognition and complex layout analysis, with improved cross-page table merging. Flash native parsing uses `Tagged PDF` / `PDF/UA` structural semantics to improve reading order and content accuracy.
-- **Dynamic Router management**: Supports dynamic node registration, graceful removal, and multi-level cascading. [Management APIs and cascading examples](https://opendatalab.github.io/MinerU/deployment/router/#upstreams)
+Starting with MinerU 4.2, you can preview source documents and parsing results side by side in WebUI and navigate between them in either direction. See the [WebUI guide](https://opendatalab.github.io/MinerU/usage/webui/) for details.
 
-### MinerU 4.1
+### MinerU 4.3
 
-- **Automatic acceleration across major platforms and GPUs:** Windows and Linux gain automatic ONNX acceleration for compatible Intel, AMD, and NVIDIA GPUs, alongside existing MPS/Metal support on macOS. MinerU detects devices, prioritizes discrete GPUs, and selects GPU or CPU execution for integrated graphics based on performance and compatibility. Representative core inference workloads run at approximately **2–3× CPU speed**.
-- **A unified asynchronous Tasks API:** `/v1/tasks` replaces the previous `/v1/uploads` and `/v1/parse/jobs` workflow, with file manifests, URL inputs, cached-upload reuse, per-file execution and downloads, status queries, and cancellation. This is a breaking API update; review the [Tasks API reference](https://opendatalab.github.io/MinerU/usage/tasks/) before upgrading.
-- **Recoverable synchronous file parsing:** The standalone `file-parse-server` provides `/v1/file_parse` for single-file uploads and attachment responses. Requests remain queryable after a wait timeout, and request IDs support recovery of known tasks. See the [file-parse API reference](https://opendatalab.github.io/MinerU/usage/file_parse/).
-- **Hardware diagnostics and tier recommendations:** New `mineru-kit hardware detect` and `hardware info` commands help select a suitable service tier and inspect devices, runtime versions, and calibration information.
-
-**Upgrade note:** Supported Python versions are now **3.11–3.14**. Deployments using the previous HTTP APIs should upgrade servers, Routers, SDKs, and clients together. See the [4.1 migration guide](https://opendatalab.github.io/MinerU/reference/migration_4_1/) for upgrade steps.
-
-### MinerU 4.0
-
-MinerU 4.0 brings document parsing, a local document library, and service tools into one workflow for document conversion, application integration, and agent reading.
-
-- **Four parsing tiers**: Flash for fast previews and indexing, Basic for OCR and model-based parsing, and Standard / Advanced for more demanding layouts and quality requirements.
-- **Multiple input formats**: PDF, images, DOC/DOCX, PPT/PPTX, XLS/XLSX, RTF, ODT/ODS/ODP, EPUB, OFD, HTML/MHTML, and CSV/TSV. [DocVortex](https://github.com/myhloli/docvortex) provides native document parsing.
-- **Document library and agent reading**: discover files, cache results, search content, continue by page or block, and preserve stable citation locators.
-- **Independent model configuration**: ONNX or Torch for small models; llama.cpp, vLLM, or LMDeploy for the VLM.
-- **Unified tools**: Python SDK, V1 API, stateless batch conversion, multi-service Router, and a Gradio-based WebUI.
-- **Structured results and rendering**: one document model supports nine rendering targets: Markdown, HTML, LaTeX, DOCX, EPUB, PDF, Structured Content, and Content List V1/V2. Each CLI/API exposes its own subset of exports; see [Output Formats and Result Contract](https://opendatalab.github.io/MinerU/reference/output_files/).
-
-PDF and images support all four tiers. Office, OpenDocument, EPUB, OFD, HTML/MHTML, and CSV/TSV use local Flash native parsing. Plain text is read directly rather than parsed. Documents are not automatically uploaded to the official service; remote parsing requires explicit configuration.
+- **Improve Flash native PDF parsing**: Automatically fall back to a layout model based on per-page pseudo-confidence. About 7% of pages in the sample set use the layout model, significantly improving accuracy on difficult pages with little additional overhead.
+- **Adaptive rendering for small PDF pages**: Automatically increase rendering resolution based on page dimensions to improve recognition of small-format documents.
+- **Improve table parsing**: Refine table structure and cell text recovery, automatically join text across line breaks, and preserve native bold and italic styles.
 
 ## Quick Start
 
@@ -118,8 +100,10 @@ mineru-kit webui
 The default installation supports CPU inference on Windows, Linux, and macOS, as well as accelerated inference on compatible Intel, AMD, NVIDIA, and Apple Silicon GPUs, including integrated graphics.
 
 > [!TIP]
-> 1. For high-throughput NVIDIA deployments on Linux and Windows, use `mineru[full]`.
-> 2. On Windows, NVIDIA deployments using `mineru[full]` require a separately installed GPU-enabled build of `torch`.
+>
+> - **High-throughput NVIDIA deployments**: Install `mineru[full]` to use vLLM on Linux or LMDeploy on Windows. See [Extension Modules](https://opendatalab.github.io/MinerU/quick_start/extension_modules/) for installation details.
+> - **CUDA acceleration on Windows**: The base package already supports NVIDIA, AMD, and Intel GPU acceleration, with no extra CUDA setup needed for everyday use. If you use `mineru[torch]` or `mineru[full]` for NVIDIA CUDA acceleration, you must also install **CUDA** and a **CUDA-enabled PyTorch build**. See the [Windows CUDA acceleration guide](https://opendatalab.github.io/MinerU/faq/#windows-cuda-acceleration).
+> - **Windows + WSL2**: Native Windows installation is recommended for most users. To use vLLM through WSL2, you must **install `mineru[full]` inside WSL2**. Read the [WSL2 deployment guide](https://opendatalab.github.io/MinerU/faq/#windows-wsl2) before proceeding.
 
 ### Python SDK
 

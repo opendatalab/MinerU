@@ -1,3 +1,5 @@
+# Keep Python-tagged icon callables separate for readers that use yaml.safe_load.
+INHERIT: docs/.material-icons.yml
 site_name: MinerU
 site_url: https://opendatalab.github.io/MinerU
 repo_name: opendatalab/MinerU
@@ -21,11 +23,14 @@ theme:
   icon:
     repo: fontawesome/brands/github
   name: material
+  custom_dir: docs/.overrides
+  font: false
   palette:
     # Palette toggle for automatic mode
     - media: "(prefers-color-scheme)"
-      scheme: default
-      primary: black
+      scheme: slate
+      primary: custom
+      accent: custom
       toggle:
         icon: material/brightness-auto
         name: Switch to light mode
@@ -33,7 +38,8 @@ theme:
     # Palette toggle for light mode
     - media: "(prefers-color-scheme: light)"
       scheme: default
-      primary: black
+      primary: custom
+      accent: custom
       toggle:
         icon: material/brightness-7
         name: Switch to dark mode
@@ -41,7 +47,8 @@ theme:
     # Palette toggle for dark mode
     - media: "(prefers-color-scheme: dark)"
       scheme: slate
-      primary: black
+      primary: custom
+      accent: custom
       toggle:
         icon: material/brightness-4
         name: Switch to system preference
@@ -54,6 +61,9 @@ theme:
     - navigation.expand
     - navigation.footer
     - navigation.tabs
+    - navigation.tabs.sticky
+    # Use native prefetch/prerender in .overrides/main.html. Material navigation.instant
+    # and navigation.instant.prefetch conflict with contextual language links in i18n 1.3.1.
     - navigation.sections
     - navigation.path
     - navigation.indexes
@@ -61,6 +71,9 @@ theme:
     - navigation.tracking
     - search.suggest
     - toc.follow
+
+extra_css:
+  - stylesheets/extra.css
 
 extra:
   analytics:
@@ -85,21 +98,17 @@ extra:
 
 copyright: © 2024 - 2026 MinerU. All Rights Reserved.
 
-# 复用公共导航项，中文仅覆盖在线演示的目标地址。
+# 中英文共用统一导航结构，由 nav_translations 翻译中文条目。
 nav:
-  - &nav_home
-    Home: index.md
-  - &nav_quick_start
-    Quick Start: quick_start/index.md
-  - &nav_usage
-    Usage:
+  - Home: index.md
+  - Quick Start: quick_start/index.md
+  - Usage:
       - Usage: usage/index.md
       - WebUI: usage/webui.md
       - Document Library and Agents: usage/quick_usage.md
       - CLI Tools: usage/cli_tools.md
       - Third-party Integrations: usage/integrations.md
-  - &nav_deployment
-    Deployment:
+  - Deployment:
       - Deployment: deployment/index.md
       - Tiers and Runtimes: usage/tiers.md
       - Extension Modules: quick_start/extension_modules.md
@@ -107,8 +116,7 @@ nav:
       - Docker Deployment: quick_start/docker_deployment.md
       - Router Deployment: deployment/router.md
       - GPU and Engine Parameters: usage/advanced_cli_parameters.md
-  - &nav_reference
-    Reference:
+  - Reference:
       - Reference: reference/index.md
       - Python SDK: usage/sdk_api.md
       - First HTTP Request: usage/http_api.md
@@ -120,9 +128,8 @@ nav:
       - Migration to 4.1: reference/migration_4_1.md
       - Legacy Platforms (MinerU <4): usage/compatibility.md
       - Changelog: reference/changelog.md
-  - &nav_faq
-    FAQ: faq/index.md
-  - Demo: https://huggingface.co/spaces/opendatalab/MinerU
+  - FAQ: faq/index.md
+  - Demo: demo/index.md
 
 
 plugins:
@@ -140,14 +147,6 @@ plugins:
         - locale: zh
           name: 中文
           build: true
-          nav:
-            - *nav_home
-            - *nav_quick_start
-            - *nav_usage
-            - *nav_deployment
-            - *nav_reference
-            - *nav_faq
-            - Demo: https://www.modelscope.cn/studios/OpenDataLab/MinerU
           nav_translations:
             Home: 主页
             Quick Start: 快速入门
@@ -179,13 +178,18 @@ plugins:
   - mkdocs-video
 
 markdown_extensions:
-  - admonition
-  - pymdownx.details
-  - attr_list
-  - def_list
-  - gfm_admonition
-  - pymdownx.highlight:
-      use_pygments: true
-  - pymdownx.superfences
-  - pymdownx.tasklist:
-      custom_checkbox: true
+  admonition: {}
+  pymdownx.details: {}
+  attr_list: {}
+  def_list: {}
+  gfm_admonition: {}
+  pymdownx.highlight:
+    use_pygments: true
+  pymdownx.superfences: {}
+  pymdownx.tasklist:
+    custom_checkbox: true
+  md_in_html: {}
+  pymdownx.tabbed:
+    alternate_style: true
+  toc:
+    permalink: true

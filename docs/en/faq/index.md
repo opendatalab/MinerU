@@ -1,3 +1,7 @@
+---
+hide: [navigation]
+---
+
 # Frequently Asked Questions
 
 ## Why did I only get the first 10 PDF pages? {#first-ten-pages}
@@ -18,28 +22,56 @@ Use `mineru-kit models show` on the deployment host to identify its effective ba
 
 ## Runtime and upgrade questions
 
-??? question "Why is Windows inference slow, or engine installation failing?"
+??? question "How do I enable Windows NVIDIA CUDA acceleration, or fix slow inference?"
 
     ### Windows CUDA acceleration {#windows-cuda-acceleration}
 
-    The base package can automatically use ONNX DirectML or CPU on Windows x64, with llama.cpp for the VLM. Use `mineru-kit hardware info --json` to inspect the environment and existing calibration evidence. For Torch small models and LMDeploy, install `"mineru[full]>=4.0,<5"` in the owning environment, then check Torch CUDA support, GPU drivers, and the Python range of engine wheels.
+    **The base package already accelerates on mainstream GPUs**: On Windows x64, installing the base package (`mineru>=4.0,<5`) automatically supports GPU acceleration across mainstream discrete and integrated GPUs from **NVIDIA, AMD, and Intel** (ONNX DirectML / CPU for small models, llama.cpp for the VLM)—no manual CUDA setup is required for typical usage. Run `mineru-kit hardware info --json` to inspect your detected device and calibration status.
 
-    The current version uses `lmdeploy>=0.17.0,<0.19` and Transformers 5. Do not reuse old LMDeploy 0.11.x wheel recipes or bypass dependency checks. See [extension modules](../quick_start/extension_modules.md) and [tiers](../usage/tiers.md).
+    If you want to run Torch small models or **high-throughput serving with LMDeploy on Windows + NVIDIA GPUs**, default PyPI installs CPU-only `torch` on Windows. Follow these steps to install **CUDA** and a **CUDA-enabled PyTorch build**:
+
+    1. **Check your NVIDIA driver and install the CUDA Toolkit**
+
+        Run `nvidia-smi` in PowerShell to verify your NVIDIA driver and note the maximum supported `CUDA Version` in the top-right corner. Download and install a matching Windows CUDA Toolkit (at or below your driver's maximum version) from the [NVIDIA CUDA Toolkit page](https://developer.nvidia.com/cuda-downloads), then verify with `nvcc --version`.
+
+    2. **Install the extension module and CUDA-enabled PyTorch**
+
+        Inside your activated virtual environment, install `full` (or `torch` if you only need Torch small models), then install the GPU builds of `torch` and `torchvision` from PyTorch's CUDA wheel index (example below uses CUDA 12.8; check [PyTorch Get Started](https://pytorch.org/get-started/locally/) for other CUDA versions):
+
+        ```powershell
+        uv pip install -U "mineru[full]>=4.0,<5"
+        uv pip install --force-reinstall "torch>=2.7.0,<3" torchvision --index-url https://download.pytorch.org/whl/cu128
+        ```
+
+    3. **Verify CUDA availability**
+
+        ```powershell
+        python -c "import torch; print(torch.__version__, torch.cuda.is_available(), torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'no-cuda')"
+        mineru-kit hardware info --json
+        ```
+
+        Confirm that PyTorch prints `True` along with your NVIDIA GPU model name.
+
+    The current version requires `torch>=2.7.0,<3`, `lmdeploy>=0.17.0,<0.19`, and Transformers 5; make sure your Python version matches the available wheels. Do not reuse old LMDeploy 0.11.x wheel recipes or bypass dependency checks. See [extension modules](../quick_start/extension_modules.md) and [tiers](../usage/tiers.md).
+
+??? question "Should I install MinerU natively on Windows or inside WSL2?"
+
+    ### Deploying with WSL2 on Windows {#windows-wsl2}
+
+    **Native Windows installation is recommended by default**, rather than deploying inside WSL2. On native Windows, the base package already accelerates on mainstream NVIDIA, AMD, and Intel GPUs, and `mineru[full]` provides LMDeploy support.
+
+    **Use WSL2 only when** you have a **high-end NVIDIA GPU** and specifically need **vLLM** serving on Linux for maximum throughput.
+
+    When deploying inside WSL2, **you must install the `full` extra**:
+
+    ```bash
+    uv pip install -U "mineru[full]>=4.0,<5"
+    ```
+
+    WSL2 cannot reliably invoke Vulkan—which the base package's Linux GPU path depends on—so **without `full`, GPU acceleration will not work properly in WSL2**. See [extension modules](../quick_start/extension_modules.md) and [Docker deployment](../quick_start/docker_deployment.md) for details.
 
 ??? question "What changed in commands, APIs, and configuration?"
 
     The 4.x WebUI uses `mineru-kit webui` / `mineru-webui`, parsing APIs use `/v1/*`, and configuration uses `config.yaml`. Old `/file_parse`, `/tasks`, and `model.stack` cannot be reused directly. See [3.x migration](../reference/migration_4.md). The 4.1 release also replaces standalone uploads/jobs with Tasks; see [4.1 migration](../reference/migration_4_1.md) and the standalone [file-parse API](../usage/file_parse.md).
-
-??? question "Encountered the error `ImportError: libGL.so.1: cannot open shared object file: No such file or directory` in Ubuntu 22.04 on WSL2"
-
-    ### Encountered the error `ImportError: libGL.so.1: cannot open shared object file: No such file or directory` in Ubuntu 22.04 on WSL2 {#wsl2-ubuntu2204-libgl}
-
-    The `libgl` library is missing in Ubuntu 22.04 on WSL2. You can install the `libgl` library with the following command to resolve the issue:
-    
-    ```bash
-    sudo apt-get install libgl1-mesa-glx
-    ```
-    
-    Reference: [#388](https://github.com/opendatalab/MinerU/issues/388)
 
 For other questions, consult [DeepWiki](https://deepwiki.com/opendatalab/MinerU) or contact the community on [Discord](https://discord.gg/Tdedn9GTXq) or [WeChat](https://mineru.net/community-portal/?aliasId=3c430f94).

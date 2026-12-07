@@ -103,14 +103,20 @@ jobs:
           uv pip check
       - name: Run Linux unit tests
         if: runner.os == 'Linux'
+        env:
+          OMP_NUM_THREADS: '1'
+          OPENBLAS_NUM_THREADS: '1'
+          MKL_NUM_THREADS: '1'
+          NUMEXPR_NUM_THREADS: '1'
         run: |
           command -v jq >/dev/null || { sudo apt-get update && sudo apt-get install -y --no-install-recommends jq; }
           coverage=()
           if [[ '${{ matrix.python }}' == '3.12' ]]; then
+            export COVERAGE_CORE=sysmon
             coverage=(--cov=mineru --cov-report=term:skip-covered --cov-report=xml:build/ci/coverage.xml --cov-precision=2 --cov-fail-under=58)
           fi
           uv run --no-project --no-sync python -m pytest -o addopts='' --strict-markers \
-            -m 'not torch' --durations=30 --junitxml=build/ci/tests.xml "${coverage[@]}" tests/unittest
+            -n 4 --dist=loadgroup -m 'not torch' --durations=30 --junitxml=build/ci/tests.xml "${coverage[@]}" tests/unittest
       - name: Run Windows and macOS public contract tests
         if: runner.os != 'Linux'
         run: |

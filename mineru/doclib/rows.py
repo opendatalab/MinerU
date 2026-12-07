@@ -48,6 +48,8 @@ class DocRow(TypedDict):
 
 
 class ParseRow(TypedDict):
+    coordinate_page_count: NotRequired[int | None]
+    pagination_plan_sha256: NotRequired[str | None]
     id: int
     sha256: str
     short_id: NotRequired[str]
@@ -175,6 +177,7 @@ class ParseGroupRow(TypedDict):
 class ParseBatchRow(TypedDict):
     page_range: str
     done_at: int | None
+    pagination_plan_sha256: NotRequired[str | None]
 
 
 class IngestTaskRow(TypedDict):
