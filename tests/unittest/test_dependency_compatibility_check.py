@@ -7,7 +7,32 @@ from pathlib import Path
 import pytest
 from packaging.requirements import Requirement
 
-from scripts.check_transformers5_dependencies import check_backend_dependencies, verify_wheels
+from scripts.check_transformers5_dependencies import (
+    check_backend_dependencies,
+    is_expected_transformers_conflict,
+    verify_wheels,
+)
+
+
+@pytest.mark.parametrize(
+    ("transformers_version", "platform", "package", "extra", "expected"),
+    [
+        ("5.10.1", "linux", "mineru", "full", True),
+        ("5.10.1", "linux", "mineru", "all", True),
+        ("5.10.1", "linux", "mineru", "base", False),
+        ("5.10.1", "linux", "mineru", "torch", False),
+        ("5.10.1", "linux", "mineru-vl-utils", "vllm", False),
+        ("5.14.0", "linux", "mineru", "full", False),
+        (None, "linux", "mineru", "full", False),
+        ("5.10.1", "windows", "mineru", "full", False),
+        ("5.10.1", "macos", "mineru-vl-utils", "mlx", True),
+    ],
+)
+def test_expected_transformers_conflict(
+    transformers_version: str | None, platform: str, package: str, extra: str, expected: bool
+) -> None:
+    """验证只有指定版本、平台和包扩展的组合会被标记为预期冲突。"""
+    assert is_expected_transformers_conflict(transformers_version, platform, package, extra) is expected
 
 
 @pytest.mark.parametrize(

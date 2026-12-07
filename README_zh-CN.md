@@ -497,7 +497,7 @@ The base package is suitable for most hardwares, including CPU-only machines, Ap
 
 Install and use `full` extra only when you have enough RAM and powerful NVIDIA GPU, accept extra installation disk space, and want a higher throughput. Hardware requirements:
 - At least 16 GB total memory.
-- A Volta-or-newer NVIDIA GPU with at least 8 GB available VRAM.
+- A Turing-or-newer NVIDIA GPU with at least 8 GB available VRAM.
 - Consumes ~5GB more disk space.
 
 If you have an `npu`, `gcu`, `musa`, `mlu`, or `sdaa` accelerator, you must install a suitable torch/vllm by yourself. Otherwise, only CPU are used by default `mineru` package.
