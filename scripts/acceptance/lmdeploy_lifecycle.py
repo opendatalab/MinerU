@@ -61,8 +61,8 @@ def _versions(engine: str = "lmdeploy") -> dict[str, Any]:
         raise RuntimeError("The candidate MinerU and mineru-vl-utils wheels are not active in this interpreter")
     if engine == "lmdeploy" and versions["lmdeploy"] not in SpecifierSet(">=0.17.0,<0.19"):
         raise RuntimeError("This acceptance covers LMDeploy 0.17 and 0.18 only")
-    if engine == "vllm" and versions["vllm"] not in {"0.19.1", "0.30.0"}:
-        raise RuntimeError("This GPU acceptance covers vLLM 0.19.1 and 0.30.0")
+    if engine == "vllm" and versions["vllm"] not in {"0.29.0", "0.30.0"}:
+        raise RuntimeError("This GPU acceptance covers vLLM 0.29.0 and 0.30.0")
     import torch
 
     versions["cuda_available"] = torch.cuda.is_available()

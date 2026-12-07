@@ -5,14 +5,14 @@
 
 ## Linux / WSL2 vLLM
 
-为 `0.19.1` 与 `0.30.0` 分别使用独立的 uv Python 3.12 环境。环境可复用只读模型缓存，不复用另一版本的包目录。
+为 `0.29.0` 与 `0.30.0` 分别使用独立的 uv Python 3.12 环境。环境可复用只读模型缓存，不复用另一版本的包目录。
 
 ```bash
-uv venv --python 3.12 .venv-vllm019
-uv pip install --python .venv-vllm019/bin/python 'vllm==0.19.1'
+uv venv --python 3.12 .venv-vllm029
+uv pip install --python .venv-vllm029/bin/python 'vllm==0.29.0'
 # 在该环境安装本批候选 wheels 及 MinerU 的解析依赖，再运行：
-.venv-vllm019/bin/python scripts/acceptance/vllm_lifecycle.py \
-  --sample demo/pdfs/demo2.pdf --models-dir /path/to/models --evidence output/vllm019
+.venv-vllm029/bin/python scripts/acceptance/vllm_lifecycle.py \
+  --sample demo/pdfs/demo2.pdf --models-dir /path/to/models --evidence output/vllm029
 ```
 
 第二个环境改为 `vllm==0.30.0`，使用独立 evidence 目录。脚本需要同目录的 `lmdeploy_lifecycle.py`。

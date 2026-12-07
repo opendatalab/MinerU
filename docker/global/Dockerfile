@@ -1,9 +1,9 @@
-# Use the official vllm image for gpu with Volta、Turing、Ampere、Ada Lovelace、Hopper、Blackwell architecture (7.0 <= Compute Capability <= 12.1)
-# The default base image uses vLLM 0.21.0 with CUDA 13.0. For CUDA 12.9 environments, switch to the commented cu129 image below.
+# Use the official vllm image for gpu with Turing、Ampere、Ada Lovelace、Hopper、Blackwell architecture (7.5 <= Compute Capability <= 12.1)
+# The default base image uses vLLM 0.30.0 with CUDA 13.0. For CUDA 12.9 environments, switch to the commented cu129 image below.
 # Compute Capability version query (https://developer.nvidia.com/cuda-gpus)
 # support x86_64 architecture and ARM(AArch64) architecture
-FROM vllm/vllm-openai:v0.21.0
-# FROM vllm/vllm-openai:v0.21.0-cu129
+FROM vllm/vllm-openai:v0.30.0
+# FROM vllm/vllm-openai:v0.30.0-cu129
 
 # Install libgl for opencv support
 RUN apt-get update && \

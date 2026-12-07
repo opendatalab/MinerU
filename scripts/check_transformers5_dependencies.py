@@ -109,6 +109,14 @@ def check_backend_dependencies(selected: set[str], package: str, extra: str, pla
     return checks
 
 
+def is_expected_transformers_conflict(transformers_version: str | None, platform: str, package: str, extra: str) -> bool:
+    """判断指定的 Transformers 版本是否与当前平台的包扩展依赖冲突。"""
+    return transformers_version == "5.10.1" and (
+        (platform == "macos" and package == "mineru-vl-utils" and extra == "mlx")
+        or (platform == "linux" and package == "mineru" and extra in {"full", "all"})
+    )
+
+
 def main() -> None:
     """运行有效组合并明确记录预期冲突，结果包含完整求解输出和发行包证据。"""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -167,10 +175,9 @@ def main() -> None:
                 env={**os.environ, "MACOSX_DEPLOYMENT_TARGET": "14.0"},
                 timeout=180,
             )
-            mlx_conflict = (
-                args.transformers == "5.10.1" and args.platform == "macos" and package == "mineru-vl-utils" and extra == "mlx"
+            expected_failure = args.expect_failure or is_expected_transformers_conflict(
+                args.transformers, args.platform, package, extra
             )
-            expected_failure = args.expect_failure or mlx_conflict
             resolved = process.returncode == 0 and not invalid_roots
             checks = []
             if resolved:
