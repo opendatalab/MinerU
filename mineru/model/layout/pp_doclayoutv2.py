@@ -110,12 +110,14 @@ class PPDocLayoutV2LayoutModel(PPDocLayoutV2PostProcessor):
         if device_type == "mps":
             _warm_mps_safetensors(self.model_dir)
         # 保留原有 FP32 推理精度，直接加载到目标设备以减少 CPU 权重中转。
+        # 显式关闭 Transformers 5.26+ 默认启用的 Hub kernels，避免离线或受限网络下在线校验 kernel 仓库失败。
         self.model = PPDocLayoutV2ForObjectDetection.from_pretrained(
             self.model_dir,
             config=self.config,
             device_map={"": self.device},
             dtype=torch.float32,
             attn_implementation="eager" if device_type == "mps" else None,
+            use_kernels=False,
         )
         if device_type in {"mps", "xpu"}:
             # 官方正弦编码内部使用 float64，Arc 等 XPU 不支持；统一在 CPU 缓存这个无参数模块的结果。
