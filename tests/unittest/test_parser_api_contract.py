@@ -3,6 +3,7 @@ from mineru.integrations.docvortex import build_metadata
 import asyncio
 import importlib
 import inspect
+import json
 import logging
 import subprocess
 import sys
@@ -11,10 +12,13 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
+import httpx
 import pytest
 from click.testing import CliRunner
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
+from pypdf import PdfWriter
+from test_tasks_sdk import bind_transport, parse, task_snapshot, zip_output
 
 import mineru.parser.api_client as api_client
 import mineru.parser.api_server as api_server
@@ -455,6 +459,39 @@ def test_implicit_tier_selection_excludes_advanced() -> None:
 def test_api_client_rejects_invalid_tier_names(tier: str) -> None:
     with pytest.raises(ValueError, match=f"Unsupported tier '{tier}'"):
         MinerUApiParser(api_url="http://localhost:8000", tier=tier)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize("page_range, expected", [("", None), ("   ", None), (" 2 - 4 ", "2-4"), ("all", "all")])
+def test_api_client_payload_omits_only_empty_page_range(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, asynchronous: bool, page_range: str, expected: str | None
+) -> None:
+    """同步和异步解析 PDF 时，提交请求省略空白页范围，并规范化显式范围。"""
+    source = tmp_path / "source.pdf"
+    writer = PdfWriter()
+    for _ in range(4):
+        writer.add_blank_page(width=72, height=72)
+    writer.write(source)
+    snapshot = task_snapshot(file_name=source.name, size=source.stat().st_size)
+    submitted: list[dict[str, Any]] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        """记录任务创建请求，并提供已完成的任务详情和结果包。"""
+        if request.method == "POST" and request.url.path == "/v1/tasks":
+            submitted.append(json.loads(request.content)["files"][0])
+            return httpx.Response(202, json=snapshot)
+        if request.method == "GET" and request.url.path == "/v1/tasks/task-one":
+            return httpx.Response(200, json=snapshot)
+        assert request.method == "GET" and request.url.host == "storage.test"
+        return httpx.Response(200, content=zip_output())
+
+    bind_transport(monkeypatch, respond)
+    parse(MinerUApiParser(api_url="https://api.test"), source, asynchronous, page_range=page_range)
+    (file,) = submitted
+    if expected is None:
+        assert "page_range" not in file
+    else:
+        assert file["page_range"] == expected
 
 
 def test_api_client_uses_env_api_key_when_no_api_key_argument(monkeypatch: pytest.MonkeyPatch) -> None:
