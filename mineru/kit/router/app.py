@@ -41,6 +41,7 @@ from .resources import (
     utc_now_iso,
 )
 from ...utils.retention import RETENTION_SCAN_INTERVAL_SECONDS
+from .tasks import release_execution_reservation
 from .workers import RouterSettings, WorkerPool, WorkerState
 from .admin import build_admin_router
 
@@ -129,9 +130,7 @@ async def _finalize_terminal_job(
 ) -> None:
     """终态释放一次执行预占，结果映射和租约由 Tasks 专用路径管理。"""
     if execution.status in {"completed", "failed", "canceled"}:
-        route.state.release_reservation()
-        if not route.lease.held:
-            route.state.upstream_headers.clear()
+        release_execution_reservation(route)
         if route.finalized_at is None:
             route.finalized_at = utc_now_iso()
 
@@ -190,7 +189,7 @@ def create_app(
             code = "task_timeout" if route.state.upstream_file_id in worker.timed_out_file_ids else "worker_restarted"
             error = ErrorDetail(code=code, message="Task execution timed out" if code == "task_timeout"
                                 else "Worker was replaced; please retry")
-            route.state.release_reservation()
+            release_execution_reservation(route)
             route.state.upstream_lost = True
             route.state.loss_error = error
             route.state.execution = replace(previous, status="failed", finished_at=utc_now_iso(),
