@@ -37,6 +37,12 @@ DEFAULT_WORKER_REFRESH_INTERVAL_SECONDS = 2.0
 DEFAULT_WORKER_STARTUP_TIMEOUT_SECONDS = 300.0
 DEFAULT_WORKER_SHUTDOWN_TIMEOUT_SECONDS = 10.0
 
+# 空闲上限与连接总数一致，空闲连接先于 Uvicorn 默认的 5 秒保活期限回收。
+_ROUTER_CLIENT_LIMITS = httpx.Limits(max_connections=100, max_keepalive_connections=100, keepalive_expiry=4.0)
+_ROUTER_PROBE_LIMITS = httpx.Limits(max_connections=100, max_keepalive_connections=100, keepalive_expiry=4.0)
+# 每个 worker 并发请求三个端点，批量和单节点刷新合计最多使用 96 个探测连接。
+_MAX_CONCURRENT_WORKER_PROBES = 32
+
 
 def _preload_error(response: httpx.Response) -> ErrorDetail | None:
     """只识别已完成初始化后公开的预加载失败，普通 503 和非结构化响应继续等待。"""
@@ -480,6 +486,13 @@ class WorkerPool:
         self.settings = settings
         self.client = httpx.AsyncClient(
             timeout=httpx.Timeout(60.0, connect=10.0),
+            limits=_ROUTER_CLIENT_LIMITS,
+            transport=transport,
+            trust_env=not settings.managed_webui,
+        )
+        self.probe_client = httpx.AsyncClient(
+            timeout=httpx.Timeout(5.0, connect=5.0),
+            limits=_ROUTER_PROBE_LIMITS,
             transport=transport,
             trust_env=not settings.managed_webui,
         )
@@ -488,6 +501,7 @@ class WorkerPool:
         self._remote_urls: dict[str, WorkerState] = {}
         self._next_remote_id = 1
         self._monitor_task: asyncio.Task[None] | None = None
+        self._probe_semaphore_state: tuple[asyncio.AbstractEventLoop, asyncio.Semaphore] | None = None
         self._supervisor_task: asyncio.Task[None] | None = None
         self._built = False
         self._selection_cursors: dict[str, str] = {}
@@ -563,7 +577,7 @@ class WorkerPool:
             if worker.local_worker is None:
                 continue
             try:
-                await worker.local_worker.start(self.client)
+                await worker.local_worker.start(self.probe_client)
                 worker.base_url = worker.local_worker.base_url
                 worker.generation = 1
                 worker.startup_error = None
@@ -582,8 +596,18 @@ class WorkerPool:
             self._supervisor_task = asyncio.create_task(self._supervise_loop(), name="mineru-router-execution-supervisor")
 
     async def close(self) -> None:
-        """停止健康任务、本地 worker 和共享 HTTP client。"""
+        """停止健康任务、本地 worker 并关闭探测和转发客户端。"""
         self._closing = True
+        try:
+            await self._stop_workers()
+        finally:
+            try:
+                await self.probe_client.aclose()
+            finally:
+                await self.client.aclose()
+
+    async def _stop_workers(self) -> None:
+        """先停监督和刷新任务，再停止它们管理的本地进程。"""
         if self._supervisor_task is not None:
             self._supervisor_task.cancel()
             await asyncio.gather(self._supervisor_task, return_exceptions=True)
@@ -602,7 +626,6 @@ class WorkerPool:
         for worker in self.workers:
             if worker.local_worker is not None:
                 await worker.local_worker.stop()
-        await self.client.aclose()
 
     async def _monitor_loop(self) -> None:
         """按固定间隔刷新 worker 健康和能力状态。"""
@@ -613,6 +636,13 @@ class WorkerPool:
     async def refresh_all(self) -> None:
         """并发刷新全部 worker 的 V1 health、tiers 与 models。"""
         await asyncio.gather(*(self.refresh(worker) for worker in self.workers))
+
+    def _probe_semaphore(self) -> asyncio.Semaphore:
+        """让同一事件循环上的批量刷新和单节点刷新共享连接池的探测名额。"""
+        loop = asyncio.get_running_loop()
+        if self._probe_semaphore_state is None or self._probe_semaphore_state[0] is not loop:
+            self._probe_semaphore_state = (loop, asyncio.Semaphore(_MAX_CONCURRENT_WORKER_PROBES))
+        return self._probe_semaphore_state[1]
 
     async def _invalidate_worker(self, worker: WorkerState) -> None:
         """同代只发布一次丢失通知，任务失败不能等待旧进程退出或 HTTP 查询。"""
@@ -712,7 +742,7 @@ class WorkerPool:
                         worker.expired_observed_at.clear()
                     if self._closing:
                         return
-                    await worker.local_worker.start(self.client)
+                    await worker.local_worker.start(self.probe_client)
                     worker.base_url = worker.local_worker.base_url
                     worker.generation = max(worker.generation, 1)
                     worker.restart_requested = False
@@ -742,12 +772,35 @@ class WorkerPool:
 
     async def _probe_worker(self, worker: WorkerState) -> None:
         """探测使用短 HTTP 超时，与执行监督及模型启动预算分别管理。"""
+        was_healthy = worker.healthy
+        previous_error = worker.last_error
+
+        async def probe_endpoint(path: str) -> httpx.Response:
+            """端点失败即停止接单，其余探测继续等待各自的响应。"""
+            try:
+                response = await self.probe_client.get(f"{worker.base_url}{path}")
+            except Exception:
+                worker.healthy = False
+                raise
+            if response.status_code >= 400:
+                worker.healthy = False
+            return response
+
         try:
-            health, tiers, models = await asyncio.gather(
-                self.client.get(f"{worker.base_url}/v1/health", timeout=5),
-                self.client.get(f"{worker.base_url}/v1/tiers", timeout=5),
-                self.client.get(f"{worker.base_url}/v1/models", timeout=5),
-            )
+            async with self._probe_semaphore():
+                results = await asyncio.gather(
+                    probe_endpoint("/v1/health"),
+                    probe_endpoint("/v1/tiers"),
+                    probe_endpoint("/v1/models"),
+                    return_exceptions=True,
+                )
+            for result in results:
+                if isinstance(result, asyncio.CancelledError):
+                    raise result
+            for result in results:
+                if isinstance(result, BaseException):
+                    raise result
+            health, tiers, models = cast(list[httpx.Response], results)
             code = (health.json().get("error") or {}).get("code") if health.status_code == 503 else None
             if code in {"engine_dead", "task_timeout"}:
                 worker.healthy = False
@@ -755,24 +808,28 @@ class WorkerPool:
                 # 托管超时由私有执行报告触发，保留超时文件身份，避免先收到 health 503 而误标其它错误。
                 if code != "task_timeout" or getattr(worker.local_worker, "control", None) is None:
                     worker.restart_requested = worker.local_worker is not None
-                return
-            health.raise_for_status()
-            tiers.raise_for_status()
-            models.raise_for_status()
-            health_payload, tier_payload, model_payload = health.json(), tiers.json(), models.json()
-            # 先完整读取并校验，失败时保留上一份合法快照，避免局部更新污染管理响应。
-            tier_metadata = _read_tier_metadata(tier_payload)
-            features = dict(health_payload.get("features") or {})
-            model_metadata = [dict(item) for item in model_payload.get("data", [])]
-            worker.features = features
-            worker.runtime = health_payload.get("runtime") if isinstance(health_payload.get("runtime"), dict) else None
-            worker.tier_metadata = tier_metadata
-            worker.models = model_metadata
-            worker.healthy = health_payload.get("status") == "ok"
-            worker.last_error = None if worker.healthy else health.text
+            else:
+                health.raise_for_status()
+                tiers.raise_for_status()
+                models.raise_for_status()
+                health_payload, tier_payload, model_payload = health.json(), tiers.json(), models.json()
+                # 先完整读取并校验，失败时保留上一份合法快照，避免局部更新污染管理响应。
+                tier_metadata = _read_tier_metadata(tier_payload)
+                features = dict(health_payload.get("features") or {})
+                model_metadata = [dict(item) for item in model_payload.get("data", [])]
+                worker.features = features
+                worker.runtime = health_payload.get("runtime") if isinstance(health_payload.get("runtime"), dict) else None
+                worker.tier_metadata = tier_metadata
+                worker.models = model_metadata
+                worker.healthy = health_payload.get("status") == "ok"
+                worker.last_error = None if worker.healthy else health.text
         except Exception as exc:
             worker.healthy = False
-            worker.last_error = str(exc)
+            worker.last_error = f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
+        if worker.healthy and not was_healthy:
+            logger.info("Router worker {} became healthy", worker.worker_id)
+        elif not worker.healthy and (was_healthy or worker.last_error != previous_error):
+            logger.warning("Router worker {} became unhealthy: {}", worker.worker_id, worker.last_error or "unknown error")
 
     def healthy_workers(self) -> list[WorkerState]:
         """仅返回允许新任务接入的健康节点；旧任务仍可通过 get 访问 draining。"""

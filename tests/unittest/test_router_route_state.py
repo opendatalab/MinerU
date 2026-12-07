@@ -17,6 +17,14 @@ from mineru.kit.router.route_state import ExecutionRouteState
 from mineru.kit.router.workers import JobReservation, RouterSettings, WorkerPool, WorkerState
 
 
+async def _wait_with_read_timeout(event: asyncio.Event, request: httpx.Request) -> None:
+    """让测试传输按该请求的 HTTPX 读取时限返回超时。"""
+    try:
+        await asyncio.wait_for(event.wait(), timeout=request.extensions["timeout"]["read"])
+    except TimeoutError as exc:
+        raise httpx.ReadTimeout("Request timed out", request=request) from exc
+
+
 @pytest.mark.parametrize("release_before_replacement", [False, True])
 def test_execution_state_releases_only_its_own_generation(release_before_replacement: bool) -> None:
     """所有终态入口归还同一预占；重复和迟到释放不能扣除新 generation 的活动名额。"""
@@ -99,7 +107,7 @@ def test_lease_timeout_releases_expired_state_without_affecting_other_workers(
             """令第一个 worker 阻塞到超时，第二个立即应答并记录独立认证头。"""
             seen[request.url.host] = dict(request.headers)
             if request.url.host == "slow":
-                await blocked.wait()
+                await _wait_with_read_timeout(blocked, request)
             return httpx.Response(200, json={})
 
         pool = WorkerPool(RouterSettings(local_gpus="none"), transport=httpx.MockTransport(request_upstream))
@@ -159,7 +167,7 @@ def test_failed_lease_refresh_does_not_block_other_tasks_on_same_worker(monkeypa
             seen.append(request.url.path)
             if request.url.path.endswith("/slow-task"):
                 if failure == "timeout":
-                    await blocked.wait()
+                    await _wait_with_read_timeout(blocked, request)
                 elif failure == "transport_error":
                     raise httpx.ConnectError("worker unavailable", request=request)
                 return httpx.Response(503, json={})
@@ -203,7 +211,7 @@ def test_lease_refresh_rotates_after_worker_budget_expires(monkeypatch: pytest.M
             """让两条慢路由一直等待，健康路由则立即成功。"""
             seen.append(request.url.path)
             if not request.url.path.endswith("/healthy-task"):
-                await blocked.wait()
+                await _wait_with_read_timeout(blocked, request)
             return httpx.Response(200, json={})
 
         pool = WorkerPool(RouterSettings(local_gpus="none"), transport=httpx.MockTransport(request_upstream))
