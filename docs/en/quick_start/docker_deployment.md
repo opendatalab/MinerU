@@ -10,7 +10,7 @@ Run from a repository root containing the 4.x Dockerfile:
 docker build -t mineru:4 -f docker/global/Dockerfile .
 ```
 
-The base image keeps vLLM 0.30.0. The Dockerfile installs `mineru[torch]>=4.0,<5` and reuses the bundled vLLM. The default image uses CUDA 13.0; enable the commented `v0.30.0-cu129` base image for CUDA 12.9 and ensure the host driver supports the selected runtime.
+The Dockerfile installs `mineru[torch]>=4.0,<5` and reuses the vLLM bundled with the base image. The default image uses vLLM 0.30.0 with CUDA 13.0. For CUDA 12.9, comment out the default `FROM` line and uncomment the `v0.29.0-cu129` line. Ensure the host driver supports the selected runtime.
 
 Build-time downloads explicitly select Torch small models and original vLLM weights. Runtime selection is also fixed with `MINERU_MODEL_SMALL_BACKEND=torch` and `MINERU_MODEL_VLM_ENGINE=vllm`. A build machine without a GPU can therefore prepare the correct weights, while inference still requires matching GPU hardware. The China Dockerfile uses ModelScope; the global version uses Hugging Face.
 
