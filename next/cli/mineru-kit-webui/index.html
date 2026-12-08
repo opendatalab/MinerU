@@ -1715,8 +1715,8 @@ mineru-kit<span class="w"> </span>webui<span class="w"> </span>--tier<span class
 <h2 id="_8">预览与兼容边界<a class="headerlink" href="#_8" title="Permanent link">¶</a></h2>
 <p>Office 类文件（DOC/DOCX、PPT/PPTX、XLS/XLSX、RTF、ODT/ODS/ODP）上传后立即显示“Office 在线预览”提示卡和在线预览框。提示文案和布局沿用 3.4.5，文件链接以站点加文件名尾部的短地址显示；实际预览使用完整文件 URL。该文件需要能被 Microsoft 在线预览服务访问，解析不依赖在线预览是否成功。</p>
 <p>Office 转换开始、失败及成功后都保留已挂载的源预览。“忽略”仅隐藏当前提示卡，“不再提示”保存浏览器偏好；转换完成不会重新加载预览框或恢复已忽略的提示。更换文件更新源预览，清除恢复空预览。</p>
-<p>转换开始、排队、解析和整理输出期间保留当前预览及浏览位置；PDF 和图片成功生成结果后只添加浮层，并跳到解析首个原始页面。转换失败也保留当前预览；点击清除会恢复空预览，更换文件会显示新文件的源预览或对应格式提示。</p>
-<p>PDF.js 始终展示完整输入 PDF，图片使用上传阶段准备的 PDF。浏览器根据原始页索引绘制标框、标签和双向溯源浮层。WebUI 不因 bbox 重新打开 PDF 补裁素材；解析端负责生成所需图片，打包和恢复边界检查引用完整性。合法的无截图块不要求补图。结果导出只使用已保存语义树与素材，不依赖源文件。</p>
+<p>转换开始、排队、解析和整理输出期间保留当前预览及浏览位置。PDF 和图片成功生成结果后添加溯源浮层，并定位到解析结果的第一页。转换失败也保留当前预览；点击清除会恢复空预览，更换文件会显示新文件的源预览或对应格式提示。</p>
+<p>PDF.js 默认沿用上传阶段准备的 PDF。若 V1 服务端对整本或选区重新分页，转换完成后会切换到服务端实际解析的 PDF，标框、标签和双向溯源使用该结果的页索引。WebUI 不因 bbox 重新打开 PDF 补裁素材；解析端负责生成所需图片，打包和恢复边界检查引用完整性。合法的无截图块不要求补图。结果导出只使用已保存语义树与素材，不依赖源文件。</p>
 <p><code>mineru-webui</code> 提供为 <code>mineru-kit webui</code> 的独立命令名，参数与行为完全相同；旧 HTTP 协议和旧 Gradio 专属参数不再提供。</p>
 <p>Gradio 使用 Tasks 能力发现和逐文件 <code>upload</code> 描述，固定使用 PUT 上传；仅保存 Middle JSON 和素材，下载菜单从保存的 Middle JSON 按需导出。</p>
 <h2 id="_9">嵌入宿主的文档操作<a class="headerlink" href="#_9" title="Permanent link">¶</a></h2>
@@ -1845,7 +1845,7 @@ HF 适配代码要求支持此协议与 <code>document_io</code> 参数的 Miner
       
     
   
-  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 84606, "forks": 6983, "version": "mineru-4.3.0-released", "updated_at": "2026-12-02T05:14:08Z"}</script>
+  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 84854, "forks": 6995, "version": "mineru-4.3.0-released", "updated_at": "2026-12-08T04:31:37Z"}</script>
   <script src="../../../javascripts/repo-stats.js" defer></script>
 
   </body>

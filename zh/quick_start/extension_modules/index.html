@@ -1656,7 +1656,7 @@
 </div>
 <p><code>all</code> 是 <code>full</code> 的组合别名。<code>core</code>、<code>pipeline</code>、<code>vlm</code>、<code>vllm</code>、<code>lmdeploy</code>、<code>gradio</code> 不再是 MinerU 4.0 的 extras。档位名称也不是 extra。</p>
 <h2 id="_2">可选引擎约束<a class="headerlink" href="#_2" title="Permanent link">¶</a></h2>
-<p>当前声明 <code>torch&gt;=2.7.0,&lt;3</code>、<code>transformers&gt;=5.10.1,&lt;6</code>、Linux <code>vllm&gt;=0.19.1,&lt;0.31.0</code>、Windows <code>lmdeploy&gt;=0.17.0,&lt;0.19</code>。Python 支持范围还应与这些依赖实际提供的 wheel 取交集。升级已有厂商环境前，先确认它是否属于<a href="../../usage/compatibility/">旧平台适配</a>。</p>
+<p>当前声明 <code>torch&gt;=2.7.0,&lt;3</code>、<code>transformers&gt;=5.10.1,&lt;6</code>、Linux <code>vllm&gt;=0.29.0,&lt;0.31.0</code>、Windows <code>lmdeploy&gt;=0.17.0,&lt;0.19</code>。Python 支持范围还应与这些依赖实际提供的 wheel 取交集。升级已有厂商环境前，先确认它是否属于<a href="../../usage/compatibility/">旧平台适配</a>。</p>
 <p>Apple Silicon 的默认 VLM 是 llama.cpp。</p>
 <p>WebUI 使用 Gradio 6，包含本地 PDF.js 预览资源，无需额外安装 <code>gradio-pdf</code>。独立 UI 环境可用基础包，通过 <code>mineru-kit webui --api-url http://127.0.0.1:8000</code> 连接推理服务。</p>
 <h2 id="_3">升级已有环境<a class="headerlink" href="#_3" title="Permanent link">¶</a></h2>
@@ -1823,7 +1823,7 @@ mineru-kit<span class="w"> </span>vlm-server<span class="w"> </span>--engine<spa
       
     
   
-  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 84606, "forks": 6983, "version": "mineru-4.3.0-released", "updated_at": "2026-12-02T05:14:08Z"}</script>
+  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 84854, "forks": 6995, "version": "mineru-4.3.0-released", "updated_at": "2026-12-08T04:31:37Z"}</script>
   <script src="../../../javascripts/repo-stats.js" defer></script>
 
   </body>

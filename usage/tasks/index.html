@@ -2368,6 +2368,8 @@
 </tr>
 </tbody>
 </table>
+<p>When automatic pagination splits an input, the default ZIP includes <code>pagination/source.pdf</code>, the PDF used for parsing.
+Its companion <code>pagination/plan.json</code> records the source identity and the mapping from source pages or image slices to output pages.</p>
 <p>Each input is parsed once. One <code>files[].result_url</code> is published after all requested formats succeed. If any format fails, that file becomes <code>failed/result_packaging_failed</code> without partial artifacts; other files continue. There is no combined batch ZIP or top-level result_url. Completed files can be downloaded before the parent finishes.</p>
 <p>ModelJson is internal. <code>include_model_output</code> is removed and returns 400 even when false; results do not contain <code>model_output.json</code>.</p>
 <p>Local services and Router return Files URLs; SaaS may return signed object-storage URLs. Use returned result URLs without constructing storage paths. Attach the API key only to same-origin API requests, reevaluating every redirect; never forward it to object storage. During result retention, query again to renew an expired download signature. Polling and downloads do not render again, and unfinished files do not cause completed results to be collected early.</p>
@@ -2545,7 +2547,7 @@
       
     
   
-  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 84606, "forks": 6983, "version": "mineru-4.3.0-released", "updated_at": "2026-12-02T05:14:08Z"}</script>
+  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 84854, "forks": 6995, "version": "mineru-4.3.0-released", "updated_at": "2026-12-08T04:31:37Z"}</script>
   <script src="../../javascripts/repo-stats.js" defer></script>
 
   </body>

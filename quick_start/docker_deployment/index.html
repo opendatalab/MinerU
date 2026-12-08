@@ -1657,7 +1657,7 @@
 <p>Run from a repository root containing the 4.x Dockerfile:</p>
 <div class="highlight"><pre><span></span><code>docker<span class="w"> </span>build<span class="w"> </span>-t<span class="w"> </span>mineru:4<span class="w"> </span>-f<span class="w"> </span>docker/global/Dockerfile<span class="w"> </span>.
 </code></pre></div>
-<p>The base image keeps vLLM 0.21.0. The Dockerfile installs <code>mineru[torch]&gt;=4.0,&lt;5</code> and reuses the bundled vLLM. The default image uses CUDA 13.0; enable the commented <code>v0.21.0-cu129</code> base image for CUDA 12.9 and ensure the host driver supports the selected runtime.</p>
+<p>The base image keeps vLLM 0.30.0. The Dockerfile installs <code>mineru[torch]&gt;=4.0,&lt;5</code> and reuses the bundled vLLM. The default image uses CUDA 13.0; enable the commented <code>v0.30.0-cu129</code> base image for CUDA 12.9 and ensure the host driver supports the selected runtime.</p>
 <p>Build-time downloads explicitly select Torch small models and original vLLM weights. Runtime selection is also fixed with <code>MINERU_MODEL_SMALL_BACKEND=torch</code> and <code>MINERU_MODEL_VLM_ENGINE=vllm</code>. A build machine without a GPU can therefore prepare the correct weights, while inference still requires matching GPU hardware. The China Dockerfile uses ModelScope; the global version uses Hugging Face.</p>
 <h3 id="image-provenance-and-version-checks">Image provenance and version checks<a class="headerlink" href="#image-provenance-and-version-checks" title="Permanent link">¶</a></h3>
 <p>The image installs the package-index range <code>mineru[torch]&gt;=4.0,&lt;5</code>; it does <strong>not</strong> install the repository checkout used as the build context, and a version-range install is not locked by the image tag. Building from a development branch or patched checkout still produces a package-index image, and rebuilding the same tag later may install a different 4.x. Two paths cover the different needs:</p>
@@ -1906,7 +1906,7 @@ docker<span class="w"> </span>compose<span class="w"> </span>-f<span class="w"> 
       
     
   
-  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 84606, "forks": 6983, "version": "mineru-4.3.0-released", "updated_at": "2026-12-02T05:14:08Z"}</script>
+  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 84854, "forks": 6995, "version": "mineru-4.3.0-released", "updated_at": "2026-12-08T04:31:37Z"}</script>
   <script src="../../javascripts/repo-stats.js" defer></script>
 
   </body>

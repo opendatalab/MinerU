@@ -1703,6 +1703,10 @@
 <td>页码范围。</td>
 </tr>
 <tr>
+<td><code>coordinate_page_count</code></td>
+<td>首次请求可省略。重试同一 PDF 的选页时，可传入上次回执的 <code>page_range</code> 和 <code>coordinate_page_count</code>。若等待期间长页被拆分，Doclib 按冻结计划选取对应的全部切片。无法恢复映射时返回 <code>stale_cache</code>。</td>
+</tr>
+<tr>
 <td><code>force</code></td>
 <td>跳过已有 done 缓存并重新解析；可复用 active parse，只为未覆盖页创建新 parse。</td>
 </tr>
@@ -1718,6 +1722,7 @@
     <span class="n">short_id</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span>
     <span class="n">tier</span><span class="p">:</span> <span class="nb">str</span>
     <span class="n">page_range</span><span class="p">:</span> <span class="nb">str</span>
+    <span class="n">coordinate_page_count</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span>
     <span class="n">status</span><span class="p">:</span> <span class="n">Literal</span><span class="p">[</span><span class="s2">"pending"</span><span class="p">,</span> <span class="s2">"done"</span><span class="p">]</span>
     <span class="n">cache_hit</span><span class="p">:</span> <span class="nb">bool</span>
     <span class="n">wait_parse_ids</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span>
@@ -2096,7 +2101,7 @@ Server 运行统计。</p>
       
     
   
-  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 84606, "forks": 6983, "version": "mineru-4.3.0-released", "updated_at": "2026-12-02T05:14:08Z"}</script>
+  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 84854, "forks": 6995, "version": "mineru-4.3.0-released", "updated_at": "2026-12-08T04:31:37Z"}</script>
   <script src="../../../../javascripts/repo-stats.js" defer></script>
 
   </body>
