@@ -1388,6 +1388,17 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#440" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        4.4.0
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#430" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2418,6 +2429,17 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#440" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        4.4.0
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#430" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3421,6 +3443,21 @@
 
 <div><h1 id="changelog">Changelog<a class="headerlink" href="#changelog" title="Permanent link">¶</a></h1>
 <p>This document records the release history of MinerU, including major capability changes, compatibility updates, and notable fixes.</p>
+<h2 id="440">4.4.0<a class="headerlink" href="#440" title="Permanent link">¶</a></h2>
+<ul>
+<li><strong>Adaptive pagination for long images and long PDF pages</strong>: Automatically split tall images such as long web screenshots and overly long PDF pages into multiple pages with near-standard proportions before parsing. Native PDFs are split as vectors first, preserving the text layer and graphics, and very tall tables are split at complete row boundaries. The CLI, WebUI, API, and Doclib all use the paginated result, and WebUI preview and bidirectional source tracing automatically switch to the PDF that was actually parsed.</li>
+<li><strong>Improve layout detection</strong>: The Torch and ONNX backends of PP-DocLayoutV2 now both use Pillow Lanczos resizing for more consistent results. Outer table boxes already covered by multiple independent subtables are filtered out to reduce duplicate tables.</li>
+<li><strong>Fix formula delimiter pairing</strong>: Repair cross-group and unbalanced <code>\left</code>/<code>\right</code> pairs in formula recognition output while preserving visible delimiters and their scripts, reducing formula rendering failures.</li>
+<li><strong>Improve Router stability in long-running deployments</strong>: Fix HTTP connection pool exhaustion caused by task lease refreshes, enforce read deadlines on refresh requests, and isolate worker health probes in a dedicated pool so the service stays responsive under heavy load. The API client no longer sends an empty <code>page_range</code> when no page range is specified.</li>
+<li><strong>Support Transformers 5.26+</strong>: Disable the default Hub kernels when loading the layout model to avoid online verification failures in offline or restricted networks.</li>
+<li><strong>Redesign the documentation site</strong>: Refresh the documentation theme, add a Live Demo chooser page, and improve the Quick Start and Windows installation guides. The WebUI header now links to the documentation.</li>
+</ul>
+<p><strong>Dependency updates</strong>: Raise the minimum DocVortex version to <code>0.8.1</code>. Change the vLLM version range to <code>&gt;=0.29.0,&lt;0.31.0</code> and update the Docker base image to <code>vllm/vllm-openai:v0.30.0</code>.</p>
+<p><strong>Compatibility notes</strong>: Long-page pagination is enabled by default. Set <code>MINERU_LONG_PAGE_PAGINATION=off</code> to disable it, or use <code>MINERU_LONG_PAGE_MAX_HEIGHT_PX</code> to change the maximum page height (default <code>3400</code>). When pagination is applied, the default Tasks result package includes <code>pagination/source.pdf</code> and <code>pagination/plan.json</code>, which record the PDF that was actually parsed and how its pages map to the source. The Docker image now requires a Turing or newer GPU (Compute Capability ≥ 7.5).</p>
+<p>升级 / Upgrade</p>
+<div class="highlight"><pre><span></span><code>pip<span class="w"> </span>install<span class="w"> </span>-U<span class="w"> </span><span class="s2">"mineru==4.4.0"</span>
+</code></pre></div>
+<p><a href="https://github.com/opendatalab/MinerU/compare/mineru-4.3.0-released...mineru-4.4.0-released">完整变更 / Full changes</a></p>
 <h2 id="430">4.3.0<a class="headerlink" href="#430" title="Permanent link">¶</a></h2>
 <ul>
 <li><strong>Improve Flash native PDF parsing</strong>: Automatically fall back to a layout model based on per-page pseudo-confidence. About 7% of pages in the sample set use the layout model, significantly improving accuracy on difficult pages with little additional overhead.</li>
@@ -4254,7 +4291,7 @@
       
     
   
-  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 84854, "forks": 6995, "version": "mineru-4.3.0-released", "updated_at": "2026-12-08T04:31:37Z"}</script>
+  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 84868, "forks": 6994, "version": "mineru-4.3.0-released", "updated_at": "2026-12-08T08:12:12Z"}</script>
   <script src="../../javascripts/repo-stats.js" defer></script>
 
   </body>
