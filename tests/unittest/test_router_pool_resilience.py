@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import socket
+import time
 from collections import Counter
 from collections.abc import AsyncIterator
 from contextvars import ContextVar, Token
@@ -15,14 +16,14 @@ import httpx
 import pytest
 import uvicorn
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from loguru import logger
 from starlette.types import Message
 from task_test_utils import router_execution
 
 from mineru.kit.router import tasks, workers
 from mineru.kit.router.app import create_app
-from mineru.kit.router.proxy import _close_upstream_response, stream_upstream
+from mineru.kit.router.proxy import RouterProxyError, _close_upstream_response, request_upstream, stream_upstream
 from mineru.kit.router.resources import ResourceRegistry
 from mineru.kit.router.workers import JobReservation, RouterSettings, WorkerPool
 from mineru.tasks.contracts import TaskFileItem, UploadTaskOptions
@@ -47,14 +48,23 @@ async def upstream(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[str, 
     calls: Counter[str] = Counter()
     release = asyncio.Event()
 
+    async def drip(path: str) -> AsyncIterator[bytes]:
+        """持续发送小块正文，让每次读取都能在传输超时前取得数据。"""
+        while not release.is_set():
+            calls[f"{path}/chunks"] += 1
+            yield b"x"
+            await asyncio.sleep(0.01)
+
     @app.get("/v1/{path:path}")
-    async def respond(path: str) -> JSONResponse:
+    async def respond(path: str) -> Response:
         """记录真正到达服务端的请求，提供可控的阻塞、已结束租约和探测响应。"""
         calls[path] += 1
         if path == "tasks/ended":
             return JSONResponse({"error": {"code": "task_lease_ended"}}, status_code=409)
         if path == "tasks/slow":
             await release.wait()
+        if path.startswith("tasks/drip-"):
+            return StreamingResponse(drip(path))
         return JSONResponse({"status": "ok"} if path == "health" else {"data": []})
 
     with socket.socket() as listener:
@@ -104,6 +114,329 @@ async def test_real_http_lease_rounds_return_connections(
         await pool.refresh(worker)
         assert worker.healthy
     finally:
+        await pool.close()
+
+
+async def test_trickling_lease_requests_respect_deadlines(
+    upstream: tuple[str, Counter[str], asyncio.Event],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """首条慢流超时后同一节点仍能续租，第二条慢流只能使用本轮剩余时间。"""
+    base_url, calls, _ = upstream
+    request_budget, round_budget = 0.7, 1.05
+    monkeypatch.setattr(tasks, "_TASK_LEASE_REQUEST_TIMEOUT_SECONDS", request_budget)
+    monkeypatch.setattr(tasks, "_TASK_LEASE_REFRESH_TIMEOUT_SECONDS", round_budget)
+    pool = WorkerPool(RouterSettings(local_gpus="none", managed_webui=True))
+    worker, _ = pool.register_remote(base_url)
+    registry = ResourceRegistry(retention_seconds=60)
+    first, healthy, second, pending = routes = [
+        router_execution(registry, worker_id=worker.worker_id, upstream_id=name)
+        for name in ("drip-first", "ok", "drip-second", "pending")
+    ]
+    for route in routes:
+        route.lease.held = True
+    try:
+        started = time.monotonic()
+        with anyio.fail_after(3):
+            await tasks.maintain_task_result_leases(registry, pool)
+        # 留出调度余量，同时确保第二条慢流不能再占用一个完整的请求预算。
+        assert time.monotonic() - started < round_budget + 0.2
+        assert healthy.lease.attempted_at - first.lease.attempted_at < request_budget + 0.2
+        assert calls["tasks/drip-first/chunks"] >= 2 and calls["tasks/drip-second/chunks"] >= 2
+        assert first.lease.refreshed_at == second.lease.refreshed_at == 0
+        assert calls["tasks/ok"] == 1 and healthy.lease.refreshed_at > 0
+        assert calls["tasks/pending"] == 0 and pending.lease.attempted_at == 0
+        connections = pool.client._transport._pool
+        assert all(connection.is_idle() for connection in connections.connections)
+        assert len(connections._requests) == worker.active_requests == 0
+    finally:
+        await pool.close()
+
+
+class _TricklingLeaseStream(httpcore.AsyncMockStream):
+    """提供持续返回正文的连接，并通过跟踪回调控制 HTTP/1.1 关闭时机。"""
+
+    def __init__(self) -> None:
+        """初始化没有指定长度的响应和用于同步读取、关闭的事件。"""
+        super().__init__([b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n"])
+        self.reading = asyncio.Event()
+        self.closing = asyncio.Event()
+        self.finish_close = asyncio.Event()
+
+    async def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
+        """发送成功响应头后持续返回短数据块，直到续租截止时间触发。"""
+        if self._buffer:
+            return await super().read(max_bytes, timeout)
+        await asyncio.sleep(0.01)
+        self.reading.set()
+        return b"x"
+
+    async def trace(self, name: str, info: dict[str, object]) -> None:
+        """在 HTTPcore 即将关闭响应时暂停，验证连接仍由当前请求持有。"""
+        if name == "http11.response_closed.started":
+            self.closing.set()
+            await self.finish_close.wait()
+
+    async def attach_trace(self, request: httpx.Request) -> None:
+        """把关闭观察点传给 HTTPcore 的真实 HTTP/1.1 实现。"""
+        request.extensions["trace"] = self.trace
+
+
+@pytest.mark.parametrize(("request_budget", "round_budget"), [(0.1, 5), (5, 0.1)])
+async def test_lease_deadline_finishes_httpcore_close(
+    request_budget: float, round_budget: float, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """请求或整轮预算在正文中耗尽时，HTTP/1.1 的异步关闭必须先于续租返回完成。"""
+    monkeypatch.setattr(tasks, "_TASK_LEASE_REQUEST_TIMEOUT_SECONDS", request_budget)
+    monkeypatch.setattr(tasks, "_TASK_LEASE_REFRESH_TIMEOUT_SECONDS", round_budget)
+    pool = WorkerPool(RouterSettings(local_gpus="none", managed_webui=True))
+    worker, _ = pool.register_remote("http://worker")
+    registry = ResourceRegistry(retention_seconds=60)
+    route = router_execution(registry, worker_id=worker.worker_id, upstream_id="partial")
+    route.lease.held = True
+    stream = _TricklingLeaseStream()
+    backend = httpcore.AsyncMockBackend([])
+    monkeypatch.setattr(backend, "connect_tcp", AsyncMock(return_value=stream))
+    connections = pool.client._transport._pool
+    monkeypatch.setattr(connections, "_network_backend", backend)
+    pool.client.event_hooks["request"].append(stream.attach_trace)
+    operation = asyncio.create_task(tasks.maintain_task_result_leases(registry, pool))
+    try:
+        await asyncio.wait_for(stream.closing.wait(), 3)
+        assert stream.reading.is_set() and not operation.done()
+        assert len(connections._requests) == worker.active_requests == 1
+        stream.finish_close.set()
+        await asyncio.wait_for(operation, 3)
+        assert stream._closed and route.lease.refreshed_at == 0
+        assert len(connections._requests) == worker.active_requests == 0
+        assert all(connection.is_idle() for connection in connections.connections)
+    finally:
+        stream.finish_close.set()
+        operation.cancel()
+        await asyncio.gather(operation, return_exceptions=True)
+        await pool.close()
+
+
+async def test_shutdown_drains_lease_deadline_close(monkeypatch: pytest.MonkeyPatch) -> None:
+    """停机取消须等待截止时间触发的关闭完成，随后释放过期租约并保留首次取消原因。"""
+    monkeypatch.setattr(tasks, "_TASK_LEASE_REQUEST_TIMEOUT_SECONDS", 0.08)
+    pool = WorkerPool(RouterSettings(local_gpus="none", managed_webui=True))
+    worker, _ = pool.register_remote("http://worker")
+    registry = ResourceRegistry(retention_seconds=60)
+    live, later, expired = (
+        router_execution(registry, worker_id=worker.worker_id, upstream_id=name) for name in ("live", "later", "expired")
+    )
+    result = registry.register_file(owner_scope=expired.owner_scope, worker_id=worker.worker_id, upstream_id="zip")
+    live.lease.held = later.lease.held = expired.lease.held = result.lease.held = True
+    expired.lease.retain_until = time.time() - 1
+    expired.state.result_file_id = result.public_id
+
+    stream = _TricklingLeaseStream()
+    healthy = httpcore.AsyncMockStream([b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"])
+    connections = pool.client._transport._pool
+    backend = httpcore.AsyncMockBackend([])
+    monkeypatch.setattr(backend, "connect_tcp", AsyncMock(side_effect=[stream, healthy]))
+    monkeypatch.setattr(connections, "_network_backend", backend)
+    pool.client.event_hooks["request"].append(stream.attach_trace)
+    operation = asyncio.create_task(tasks.maintain_task_result_leases(registry, pool))
+    try:
+        await asyncio.wait_for(stream.closing.wait(), 3)
+        assert stream.reading.is_set()
+        for reason in ("shutdown", "second"):
+            operation.cancel(reason)
+            await asyncio.sleep(0)
+            assert not operation.done() and worker.active_requests == 1
+        stream.finish_close.set()
+        with pytest.raises(asyncio.CancelledError, match="^shutdown$"):
+            await asyncio.wait_for(operation, 3)
+        assert stream._closed and live.lease.refreshed_at == 0
+        assert len(connections._requests) == worker.active_requests == 0
+        assert connections.connections == []
+        assert later.lease.attempted_at == later.lease.refreshed_at == 0
+        assert not expired.lease.held and not result.lease.held
+    finally:
+        stream.finish_close.set()
+        operation.cancel()
+        await asyncio.gather(operation, return_exceptions=True)
+        await pool.close()
+
+
+async def test_lease_response_already_past_deadline_closes_unread_stream(monkeypatch: pytest.MonkeyPatch) -> None:
+    """响应头到达时预算已耗尽，应直接关闭未读正文并继续为同节点的健康任务续租。"""
+    monkeypatch.setattr(tasks, "_TASK_LEASE_REQUEST_TIMEOUT_SECONDS", 0.1)
+    monkeypatch.setattr(tasks, "_TASK_LEASE_REFRESH_TIMEOUT_SECONDS", 5)
+    pool = WorkerPool(RouterSettings(local_gpus="none", managed_webui=True))
+    worker, _ = pool.register_remote("http://worker")
+    registry = ResourceRegistry(retention_seconds=60)
+    late, healthy = (
+        router_execution(registry, worker_id=worker.worker_id, upstream_id=name) for name in ("late", "healthy")
+    )
+    late.lease.held = healthy.lease.held = True
+    stream = httpcore.AsyncMockStream([b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\n", b"x"])
+    healthy_stream = httpcore.AsyncMockStream([b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"])
+
+    async def late_headers(max_bytes: int, timeout: float | None = None) -> bytes:
+        """让首次传输读取仅返回迟到的响应头，后续读取次数用于检查正文是否被触碰。"""
+        await asyncio.sleep(0.12)
+        return await httpcore.AsyncMockStream.read(stream, max_bytes, timeout)
+
+    read = AsyncMock(side_effect=late_headers)
+    monkeypatch.setattr(stream, "read", read)
+    backend = httpcore.AsyncMockBackend([])
+    monkeypatch.setattr(backend, "connect_tcp", AsyncMock(side_effect=[stream, healthy_stream]))
+    connections = pool.client._transport._pool
+    monkeypatch.setattr(connections, "_network_backend", backend)
+    try:
+        await tasks.maintain_task_result_leases(registry, pool)
+        read.assert_awaited_once()
+        assert stream._closed and late.lease.refreshed_at == 0
+        assert healthy.lease.refreshed_at > 0
+        assert len(connections._requests) == worker.active_requests == 0
+    finally:
+        await pool.close()
+
+
+@pytest.mark.parametrize("late_headers", [False, True], ids=["eof", "late-headers"])
+async def test_lease_close_error_maps_to_proxy_error_and_continues(
+    late_headers: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """关闭失败在 EOF 时映射为 502，在响应头迟到时保留 504，同一节点的下一条租约仍能刷新。"""
+    budget = 0.05 if late_headers else 5.0
+    monkeypatch.setattr(tasks, "_TASK_LEASE_REQUEST_TIMEOUT_SECONDS", budget)
+    closed = 0
+
+    class BrokenCloseStream(httpx.AsyncByteStream):
+        """提供可读正文，但在归还连接时失败。"""
+
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            """响应头迟到时正文应保持未读。"""
+            assert not late_headers
+            yield b"x"
+
+        async def aclose(self) -> None:
+            """记录底层关闭次数并模拟传输错误。"""
+            nonlocal closed
+            closed += 1
+            raise httpx.CloseError("connection close failed")
+
+    async def respond(request: httpx.Request) -> httpx.Response:
+        """为第一条路由返回关闭失败的流，为后续路由正常续租。"""
+        if request.url.path == "/v1/tasks/healthy":
+            return httpx.Response(200)
+        assert request.url.path == "/v1/tasks/broken"
+        if late_headers:
+            await asyncio.sleep(budget)
+        return httpx.Response(200, stream=BrokenCloseStream())
+
+    pool = WorkerPool(RouterSettings(local_gpus="none"), transport=httpx.MockTransport(respond))
+    worker, _ = pool.register_remote("http://worker")
+    registry = ResourceRegistry(retention_seconds=60)
+    broken, healthy = (
+        router_execution(registry, worker_id=worker.worker_id, upstream_id=name) for name in ("broken", "healthy")
+    )
+    broken.lease.held = healthy.lease.held = True
+    try:
+        if not late_headers:
+            with pytest.raises(RouterProxyError) as unbounded:
+                await request_upstream(pool, worker, "GET", "/v1/tasks/broken")
+            assert (unbounded.value.status_code, unbounded.value.code) == (502, "upstream_unavailable")
+            assert worker.active_requests == 0
+
+        with pytest.raises(RouterProxyError) as bounded:
+            await request_upstream(pool, worker, "GET", "/v1/tasks/broken", read_deadline=time.monotonic() + budget)
+        expected = (504, "upstream_timeout") if late_headers else (502, "upstream_unavailable")
+        assert (bounded.value.status_code, bounded.value.code) == expected
+        assert worker.active_requests == 0
+
+        closes_before_renewal = closed
+        await tasks.maintain_task_result_leases(registry, pool)
+        assert closed == closes_before_renewal + 1
+        assert 0 < broken.lease.attempted_at <= healthy.lease.attempted_at
+        assert broken.lease.refreshed_at == 0 and healthy.lease.refreshed_at > 0
+        assert worker.active_requests == 0
+    finally:
+        await pool.close()
+
+
+async def test_shutdown_survives_late_response_close_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """迟到响应关闭失败时仍须传播停机取消，并停止同一节点后续路由的续租。"""
+    budget = 0.05
+    monkeypatch.setattr(tasks, "_TASK_LEASE_REQUEST_TIMEOUT_SECONDS", budget)
+    closing, release = asyncio.Event(), asyncio.Event()
+
+    class BrokenCloseStream(httpx.AsyncByteStream):
+        """模拟响应头迟到、正文未读且关闭失败的流。"""
+
+        async def aclose(self) -> None:
+            """停在关闭阶段，等测试发出停机取消后再报告传输错误。"""
+            closing.set()
+            await release.wait()
+            raise httpx.CloseError("connection close failed")
+
+    async def respond(request: httpx.Request) -> httpx.Response:
+        """延迟首条路由的响应头，后续路由可正常续租。"""
+        if request.url.path == "/v1/tasks/late":
+            await asyncio.sleep(budget)
+            return httpx.Response(200, stream=BrokenCloseStream())
+        assert request.url.path == "/v1/tasks/healthy"
+        return httpx.Response(200)
+
+    pool = WorkerPool(RouterSettings(local_gpus="none"), transport=httpx.MockTransport(respond))
+    worker, _ = pool.register_remote("http://worker")
+    registry = ResourceRegistry(retention_seconds=60)
+    late, healthy = (
+        router_execution(registry, worker_id=worker.worker_id, upstream_id=name) for name in ("late", "healthy")
+    )
+    late.lease.held = healthy.lease.held = True
+    operation = asyncio.create_task(tasks.maintain_task_result_leases(registry, pool))
+    try:
+        await asyncio.wait_for(closing.wait(), 3)
+        operation.cancel("shutdown")
+        await asyncio.sleep(0)
+        assert not operation.done() and worker.active_requests == 1
+        release.set()
+        with pytest.raises(asyncio.CancelledError, match="^shutdown$"):
+            await asyncio.wait_for(operation, 3)
+        assert healthy.lease.attempted_at == healthy.lease.refreshed_at == 0
+        assert worker.active_requests == 0
+    finally:
+        release.set()
+        operation.cancel()
+        await asyncio.gather(operation, return_exceptions=True)
+        await pool.close()
+
+
+async def test_native_lease_cancellation_releases_expired_routes() -> None:
+    """外部取消在请求进行中向上传播，并清理尚未轮到的过期任务及其结果租约。"""
+    started = asyncio.Event()
+
+    async def respond(request: httpx.Request) -> httpx.Response:
+        """确保取消发生在仍有请求引用的健康租约上。"""
+        started.set()
+        await anyio.sleep_forever()
+
+    pool = WorkerPool(RouterSettings(local_gpus="none"), transport=httpx.MockTransport(respond))
+    worker, _ = pool.register_remote("http://worker")
+    registry = ResourceRegistry(retention_seconds=60)
+    live = router_execution(registry, worker_id=worker.worker_id, upstream_id="live")
+    expired = router_execution(registry, worker_id=worker.worker_id, upstream_id="expired")
+    result = registry.register_file(owner_scope=expired.owner_scope, worker_id=worker.worker_id, upstream_id="zip")
+    live.lease.held = expired.lease.held = result.lease.held = True
+    expired.lease.retain_until = time.time() - 1
+    expired.state.result_file_id = result.public_id
+    operation = asyncio.create_task(tasks.maintain_task_result_leases(registry, pool))
+    try:
+        await asyncio.wait_for(started.wait(), 3)
+        assert worker.active_requests == 1
+        operation.cancel("shutdown")
+        with pytest.raises(asyncio.CancelledError, match="shutdown"):
+            await asyncio.wait_for(operation, 3)
+        assert live.lease.held and live.lease.refreshed_at == 0
+        assert expired.lease.attempted_at == 0 and not expired.lease.held and not result.lease.held
+        assert worker.active_requests == 0
+    finally:
+        operation.cancel()
+        await asyncio.gather(operation, return_exceptions=True)
         await pool.close()
 
 
