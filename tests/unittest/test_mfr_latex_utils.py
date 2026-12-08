@@ -61,3 +61,135 @@ def test_pp_formulanet_fix_latex_uses_shared_mathring_repair() -> None:
 def test_latex_rm_whitespace_name_is_removed() -> None:
     """验证旧职责不符名称不再作为兼容入口保留。"""
     assert not hasattr(mfr_utils, "latex_rm_whitespace")
+
+
+def test_token2str_preserves_limit_arrow_inside_fraction() -> None:
+    """验证真实解码入口保留分式极限下标中的箭头和外层定界符。"""
+    source = r"\frac { \left( \lim _ { n \rightarrow \infty } a _ { n } \right) } { 2 }"
+    tokenizer = SimpleNamespace(decode=lambda token_ids, skip_special_tokens: source)
+    processor = SimpleNamespace(tokenizer=tokenizer)
+    assert UniMERNetDecode.token2str(processor, [np.array([0, 7, 2, 1])]) == [source]
+
+
+@pytest.mark.parametrize("arrow", [r"\rightarrow", r"\leftarrow", r"\leftrightarrow", r"\rightleftharpoons"])
+def test_arrow_inside_fraction(arrow: str) -> None:
+    """验证极限下标中的箭头不会提前闭合外层定界符。"""
+    source = rf"\frac{{\left( a_{{x {arrow} y}} \right)}}{{2}}"
+    assert mfr_utils.fix_left_right_pairs(source) == source
+    assert mfr_utils.fix_pp_formulanet_latex(source) == source
+    assert mfr_utils.fix_latex_left_right(source) == source
+
+
+def test_lefteqn_is_only_removed_by_pp() -> None:
+    """验证配对修复跳过 lefteqn，PP 仍执行已有的不支持命令清理。"""
+    source = r"\frac{\left(\lefteqn{x}\right)}{2}"
+    assert mfr_utils.fix_left_right_pairs(source) == source
+    assert mfr_utils.fix_latex_left_right(source) == source
+    assert mfr_utils.fix_pp_formulanet_latex(source) == r"\frac{\left({x}\right)}{2}"
+
+
+@pytest.mark.parametrize(("source", "expected"), [
+    (r"\frac{\left( a {b \right) c} d}{2}", r"\frac{\left( a {b  c} d\right)}{2}"),
+    (r"x^{\left( a {b \right)}} + y", r"x^{\left( a {b }\right)} + y"),
+    (r"{\left( a} b \right)", r"{\left( a\right)} b "),
+    (r"{\left( \left[ a {b \right] \right) c} d}", r"{\left( \left[ a {b   c} d\right]\right)}"),
+    (r"{\left( a \left[ b {c \right] d} \right)}", r"{\left( a \left[ b {c  d} \right]\right)}"),
+    (r"{\left(\left[\left|{x\right|\right]}\right)}", r"{\left(\left[\left|{x}\right|\right]\right)}"),
+    (r"{\left( a {b \right) c}", r"{\left( a {b \right) c}"),
+    (r"\left( a {b \right) c}", r"\left( a {b \right) c}"),
+    (r"\frac{\left( a {b \right} c}{2}", r"\frac{\left( a {b } c\right}{2}"),
+    (r"\frac{\left( \left( a {b \right \right)}}{2}", r"\frac{\left( \left( a {b  }\right\right)}{2}"),
+    (r"\frac{\left( a {b \right \\ c}}{2}", r"\frac{\left( a {b  \\ c}\right}{2}"),
+    (r"{\left(a} \alpha\right)y", r"{\left(a\right)} \alpha y"),
+    (r"{\left(x\middle.a}y\middle|z\right)", r"{\left(x\middle.a\right)}y|z"),
+    (r"{\left(\left[{x\right]}\middle|y\right)}", r"{\left(\left[{x}\right]\middle|y\right)}"),
+    (r"{\left({a\right)}+\left[{b\right]}}", r"{\left({a}+\right)\left[{b}\right]}"),
+])
+def test_cross_group_relocation(source: str, expected: str) -> None:
+    """验证跨组移动的位置、嵌套顺序和边界，保留缺少分隔符后的内容。"""
+    assert mfr_utils.fix_left_right_pairs(source) == expected
+
+
+@pytest.mark.parametrize(("opening", "closing"), [
+    (r"\{", r"\}"), (r"\langle", r"\rangle"), ("(", " )"), (".", " ."),
+    ("⌊", "⌋"), ("⟮", "⟯"), ("⎰", "⎱"), (r"\uarr", r"\darr"),
+])
+def test_moves_whole_delimiter(opening: str, closing: str) -> None:
+    """验证控制词、转义符号、Unicode 和空白随右定界符一起移动。"""
+    source = rf"{{\left{opening} x}}y\right{closing}"
+    assert mfr_utils.fix_latex_left_right(source) == rf"{{\left{opening} x\right{closing}}}y"
+
+
+@pytest.mark.parametrize(("base", "script"), [
+    ("y^2", "^3"), ("y", r"^\alpha{z}"), ("y", r"^\mathord\alpha"), ("y", r"^\~{n}"),
+    ("y", r"^\sqrt[[a]]{z}"), ("y^2", " '"), ("y^2", r"^{\left[3\right]}"), ("y_i", "_j"),
+])
+def test_script_stays_on_visible_delimiter(base: str, script: str) -> None:
+    """验证右分隔符原位承载上下标或撇号，内部命令及其参数整体保留。"""
+    assert mfr_utils.fix_latex_left_right(r"{\left(x}" + base + r"\right)" + script) == "{(x}" + base + ")" + script
+
+
+@pytest.mark.parametrize("delimiter", [".", ""])
+def test_script_after_null_delimiter(delimiter: str) -> None:
+    """验证空或缺失的右分隔符移走后，原位置提供独立的上下标底符。"""
+    source = r"{\left(x}y^2\right" + delimiter + "^3"
+    assert mfr_utils.fix_latex_left_right(source) == r"{\left(x\right.}y^2{}^3"
+    assert mfr_utils.fix_pp_formulanet_latex(source) == r"{\left(x\right" + delimiter + "}y^2{}^3"
+
+
+def test_degraded_pair_strips_only_its_own_middle() -> None:
+    """验证移除当前配对的伸缩命令和空点时，保留嵌套配对的中间命令。"""
+    inner = r"\left[a\middle|b\right]"
+    source = r"{\alpha\left.x\middle|" + inner + r"\middle.w}y\right)^3"
+    assert mfr_utils.fix_latex_left_right(source) == r"{\alpha x|" + inner + "w}y)^3"
+
+
+@pytest.mark.parametrize("script", ["^3", " \t_i", "\n'"])
+def test_stripped_null_delimiter_supplies_script_base(script: str) -> None:
+    """验证失衡清理和跨组降级都为空点后的上下标或撇号保留独立底符。"""
+    assert mfr_utils.fix_pp_formulanet_latex(r"x^2\right ." + script) == "x^2{}" + script
+    source = r"{\left.x^2\middle." + script + r"}y\right)^4"
+    assert mfr_utils.fix_pp_formulanet_latex(source) == "{x^2{}" + script + "}y)^4"
+
+
+@pytest.mark.parametrize(("source", "expected"), [
+    (r"\left( x \rightarrow y", r"( x \rightarrow y"),
+    (r"\left[ a \leftarrow b \right] \right)", r"[ a \leftarrow b ] )"),
+    (r"\left( x \leftrightarrow y", r"( x \leftrightarrow y"),
+    (r"x\right.", "x"), (r"x\right .", "x"), (r"\sin\left x", r"\sin x"),
+    (r"\alpha\right .x", r"\alpha x"), (r"\\alpha\right .x", r"\\alphax"), (r"\\\alpha\right .x", r"\\\alpha x"),
+    (r"\left\{ x \middle| x > 0", r"\{ x | x > 0"), (r"\left( x \middle| y \right)", r"\left( x \middle| y \right)"),
+    (r"\\left(", r"\\left("), (r"\\\left(", r"\\("),
+    ("x% stray \\right\n.5 + y", "x% stray \n.5 + y"),
+    (r"\verb.\middle.+\left(y", r"\verb.\middle.+(y"),
+])
+def test_unbalanced_removal_preserves_visible_tokens(source: str, expected: str) -> None:
+    """验证数量失衡时保留可见符号，并按反斜线奇偶保护控制词边界。"""
+    assert mfr_utils.fix_pp_formulanet_latex(source) == expected
+
+
+@pytest.mark.parametrize(("source", "expected"), [
+    (r"\left x \right y", r"\left. x \right. y"), (r"\left{x}\right", r"\left.{x}\right."),
+    (r"\left\frac12\right\rightarrow", r"\left.\frac12\right.\rightarrow"),
+    (r"\left↑x\right↓", r"\left.↑x\right.↓"), (r"\left\lparen x\right\rparen", r"\left\lparen x\right\rparen"),
+    (r"\let\R\right \let\L\left \L(x\R)", r"\let\R\right. \let\L\left. \L(x\R)"),
+    (r"\left\ulcorner x \right\urcorner", r"\left.\ulcorner x \right.\urcorner"),
+    (r"\left\llcorner x \right\lrcorner", r"\left.\llcorner x \right.\lrcorner"),
+    (r"\left\arrowvert x \right\Arrowvert", r"\left.\arrowvert x \right.\Arrowvert"),
+    (r"\left\bracevert x \right|", r"\left.\bracevert x \right|"),
+    ("\\left\u00a0(x \\right)", "\\left.\u00a0(x \\right)"),
+])
+def test_default_mode_fills_only_missing_delimiters(source: str, expected: str) -> None:
+    """验证补点模式只在缺少合法分隔符处插入空点。"""
+    assert mfr_utils.fix_latex_left_right(source) == expected
+
+
+@pytest.mark.parametrize("source", [
+    r"\def\L{\left(}\def\R{\right)}\L x\R", r"\def\R{\right)}\left(\frac12\R", r"\let\R\right \let\L\left \L(x\R)",
+    r"\left(\verb|%|\right)", r"\left(\url{a%20b}\right)", "\\left(x%{\n\\right)+y",
+    r"\begin{matrix}\left({x\right)}&y\end{matrix}",
+])
+def test_pp_preserves_baseline_formulas(source: str) -> None:
+    """验证原先无需移动的宏、注释、原样文本和矩阵示例在 PP 中保持原文。"""
+    assert mfr_utils.fix_left_right_pairs(source) == source
+    assert mfr_utils.fix_pp_formulanet_latex(source) == source
