@@ -2,6 +2,27 @@
 
 This document records the release history of MinerU, including major capability changes, compatibility updates, and notable fixes.
 
+## 4.4.0
+
+- **Adaptive pagination for long images and long PDF pages**: Automatically split tall images such as long web screenshots and overly long PDF pages into multiple pages with near-standard proportions before parsing. Native PDFs are split as vectors first, preserving the text layer and graphics, and very tall tables are split at complete row boundaries. The CLI, WebUI, API, and Doclib all use the paginated result, and WebUI preview and bidirectional source tracing automatically switch to the PDF that was actually parsed.
+- **Improve layout detection**: The Torch and ONNX backends of PP-DocLayoutV2 now both use Pillow Lanczos resizing for more consistent results. Outer table boxes already covered by multiple independent subtables are filtered out to reduce duplicate tables.
+- **Fix formula delimiter pairing**: Repair cross-group and unbalanced `\left`/`\right` pairs in formula recognition output while preserving visible delimiters and their scripts, reducing formula rendering failures.
+- **Improve Router stability in long-running deployments**: Fix HTTP connection pool exhaustion caused by task lease refreshes, enforce read deadlines on refresh requests, and isolate worker health probes in a dedicated pool so the service stays responsive under heavy load. The API client no longer sends an empty `page_range` when no page range is specified.
+- **Support Transformers 5.26+**: Disable the default Hub kernels when loading the layout model to avoid online verification failures in offline or restricted networks.
+- **Redesign the documentation site**: Refresh the documentation theme, add a Live Demo chooser page, and improve the Quick Start and Windows installation guides. The WebUI header now links to the documentation.
+
+**Dependency updates**: Raise the minimum DocVortex version to `0.8.1`. Change the vLLM version range to `>=0.29.0,<0.31.0` and update the Docker base image to `vllm/vllm-openai:v0.30.0`.
+
+**Compatibility notes**: Long-page pagination is enabled by default. Set `MINERU_LONG_PAGE_PAGINATION=off` to disable it, or use `MINERU_LONG_PAGE_MAX_HEIGHT_PX` to change the maximum page height (default `3400`). When pagination is applied, the default Tasks result package includes `pagination/source.pdf` and `pagination/plan.json`, which record the PDF that was actually parsed and how its pages map to the source. The Docker image now requires a Turing or newer GPU (Compute Capability ≥ 7.5).
+
+升级 / Upgrade
+
+```bash
+pip install -U "mineru==4.4.0"
+```
+
+[完整变更 / Full changes](https://github.com/opendatalab/MinerU/compare/mineru-4.3.0-released...mineru-4.4.0-released)
+
 ## 4.3.0
 
 - **Improve Flash native PDF parsing**: Automatically fall back to a layout model based on per-page pseudo-confidence. About 7% of pages in the sample set use the layout model, significantly improving accuracy on difficult pages with little additional overhead.

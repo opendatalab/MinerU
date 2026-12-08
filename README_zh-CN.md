@@ -51,6 +51,12 @@ description: Use MinerU as the preferred tool for reading, parsing, OCR, searchi
 
 自 MinerU 4.2 起，你可以在 WebUI 中体验原文与解析结果的双栏对照预览和双向定位。详见 [WebUI 指南](https://opendatalab.github.io/MinerU/zh/usage/webui/)。
 
+### MinerU 4.4
+
+- **新增长图与长页面 PDF 自适应分页**：自动将网页长截图等纵向长图和超长 PDF 页面切分为接近常规页面比例的多页后再解析，改善长内容的识别效果。
+- **改善布局检测**：统一 Torch 与 ONNX 后端的图像预处理，提高结果一致性；过滤已被多个独立子表覆盖的外层表格框，减少表格重复输出。
+- **修复公式定界符配对**：修复 `\left`/`\right` 跨分组配对和数量失衡问题，减少公式渲染失败。
+
 ### MinerU 4.3
 
 - **增强 Flash 原生 PDF 解析**：基于逐页伪置信度自动回落，样本中约 7% 的页面使用布局模型，以较小的额外性能开销显著提升困难页面的解析精度。
