@@ -1657,7 +1657,7 @@
 <p>在包含本次 4.x Dockerfile 的仓库根目录执行：</p>
 <div class="highlight"><pre><span></span><code>docker<span class="w"> </span>build<span class="w"> </span>-t<span class="w"> </span>mineru:4<span class="w"> </span>-f<span class="w"> </span>docker/china/Dockerfile<span class="w"> </span>.
 </code></pre></div>
-<p>基础镜像保留 vLLM 0.30.0，Dockerfile 安装 <code>mineru[torch]&gt;=4.0,&lt;5</code>，复用基础镜像中的 vLLM。默认镜像使用 CUDA 13.0；需要 CUDA 12.9 时启用文件中注释的 <code>v0.30.0-cu129</code> 基础镜像，并确保主机驱动支持所选运行时。</p>
+<p>Dockerfile 安装 <code>mineru[torch]&gt;=4.0,&lt;5</code>，并复用基础镜像自带的 vLLM。默认镜像使用 vLLM 0.30.0 和 CUDA 13.0。需要 CUDA 12.9 时，注释掉默认的 <code>FROM</code> 行，取消 <code>v0.29.0-cu129</code> 行的注释，并确保主机驱动支持所选运行时。</p>
 <p>构建时明确下载 Torch 小模型和 vLLM 原始权重，运行时也固定 <code>MINERU_MODEL_SMALL_BACKEND=torch</code>、<code>MINERU_MODEL_VLM_ENGINE=vllm</code>。这允许无 GPU 构建机准备正确的权重，实际推理仍需要匹配的 GPU。国内 Dockerfile 使用 ModelScope，国际版本使用 Hugging Face。</p>
 <h3 id="_2">镜像版本来源与确认<a class="headerlink" href="#_2" title="Permanent link">¶</a></h3>
 <p>镜像从包索引安装区间 <code>mineru[torch]&gt;=4.0,&lt;5</code>，<strong>不会</strong>安装作为构建上下文的仓库源码；区间安装不随镜像 tag 锁定。即使从开发分支或打过补丁的 checkout 构建，得到的仍是包索引版本镜像；之后用同一 tag 重建也可能装到其他 4.x 版本。两条路径对应不同需求：</p>
@@ -1906,7 +1906,7 @@ docker<span class="w"> </span>compose<span class="w"> </span>-f<span class="w"> 
       
     
   
-  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 84868, "forks": 6994, "version": "mineru-4.3.0-released", "updated_at": "2026-12-08T08:12:12Z"}</script>
+  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 84874, "forks": 6994, "version": "mineru-4.4.0-released", "updated_at": "2026-12-08T10:52:34Z"}</script>
   <script src="../../../javascripts/repo-stats.js" defer></script>
 
   </body>
