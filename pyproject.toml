@@ -38,7 +38,7 @@ classifiers = [
     "Programming Language :: Python :: 3.14",
 ]
 dependencies = [
-    "docvortex>=0.7.2,<0.8",
+    "docvortex>=0.8.0,<0.9",
     "gradio>=6.21,<7",
     "mineru[torch] ; sys_platform == 'darwin' and platform_machine == 'arm64'",
     "mineru-vl-utils>=2.0.9,<3",
@@ -91,6 +91,7 @@ test = [
     "lxml>=4.0.0,<7.0.0",
     "pytest",
     "pytest-cov",
+    "pytest-xdist",
     "coverage",
     "fuzzywuzzy",
 ]
@@ -103,7 +104,7 @@ torch = [
 ]
 full = [
     "mineru[torch]",
-    "vllm>=0.19.1,<0.31.0 ; sys_platform == 'linux'",
+    "vllm>=0.29.0,<0.31.0 ; sys_platform == 'linux'",
     "lmdeploy>=0.17.0,<0.19 ; sys_platform == 'win32'",
     "qwen-vl-utils>=0.0.14,<1 ; sys_platform == 'win32'",
 ]

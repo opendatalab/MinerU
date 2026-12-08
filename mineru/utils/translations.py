@@ -64,6 +64,7 @@ ZH_MESSAGES: dict[str, str] = {
     "Parse queued (tier={tier}). Waiting up to {wait}s...": "解析已排队(tier={tier})。最多等待 {wait} 秒…",
     "  Parse status: {status}": "  解析状态: {status}",
     "Parse failed.": "解析失败。",
+    "Source file changed while waiting for parsing.": "等待解析期间，源文件已发生变化。",
     "Parse did not finish within {seconds} seconds.": "解析未在 {seconds} 秒内完成。",
     "Re-run the same command to continue waiting.": "重新运行同一命令可继续等待。",
     "No content returned from parse.": "解析未返回内容。",

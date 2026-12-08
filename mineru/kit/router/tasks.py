@@ -7,7 +7,7 @@ import copy
 import secrets
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from dataclasses import replace
 from typing import Any
 from urllib.parse import SplitResult, quote, unquote, urljoin, urlsplit
@@ -36,6 +36,7 @@ from ...tasks.service import TERMINAL_TASK_STATUSES, file_chunks, resolve_task_t
 from ...utils.async_utils import drain_future
 from .proxy import (
     RouterProxyError,
+    _drain_shielded,
     request_upstream,
     require_worker_generation,
     rewrite_file_payload,
@@ -78,11 +79,15 @@ async def _worker_request(
     content: bytes | AsyncIterator[bytes] | None = None,
     json_body: dict[str, Any] | None = None,
     headers: Mapping[str, str] | None = None,
+    timeout: float | httpx.Timeout | None = None,
+    read_deadline: float | None = None,
 ) -> httpx.Response:
     """把网络错误转换成共享 tasks 错误，监控阶段可识别临时失败并继续查询。"""
     try:
         return await request_upstream(
-            pool, worker, method, path, request=request, content=content, json_body=json_body, headers=headers
+            pool, worker, method, path,
+            request=request, content=content, json_body=json_body, headers=headers, timeout=timeout,
+            read_deadline=read_deadline,
         )
     except RouterProxyError as exc:
         raise_api_error(exc.status_code, code=exc.code, message=exc.message, param=exc.param)
@@ -114,6 +119,13 @@ def _worker_path(worker: WorkerState, url: str) -> str:
     return target_path[len(prefix) :]
 
 
+def release_execution_reservation(route: ExecutionRoute) -> None:
+    """归还执行预占，并在结果租约也已结束时清除留存的上游认证头。"""
+    route.state.release_reservation()
+    if not route.lease.held:
+        route.state.upstream_headers.clear()
+
+
 def _lost_execution(route: ExecutionRoute) -> TaskExecution:
     """worker 丢失时终结有类型快照，并保留既有资源计数与诊断缓存。"""
     previous = route.state.execution
@@ -127,7 +139,7 @@ def _lost_execution(route: ExecutionRoute) -> TaskExecution:
     route.payload = payload
     route.state.execution = execution
     route.state.upstream_lost = True
-    route.state.release_reservation()
+    release_execution_reservation(route)
     return execution
 
 
@@ -227,7 +239,7 @@ async def read_task_execution(
         else None,
     )
     if execution.status in TERMINAL_TASK_STATUSES:
-        route.state.release_reservation()
+        release_execution_reservation(route)
     # 既有 Registry 仍消费 HTTP 状态缓存做回收和统计；执行协议不再经过 Job 字典转换。
     route.payload = payload.model_dump()
     route.state.execution = execution
@@ -484,7 +496,7 @@ class RouterTaskBackend:
                 if upstream_id is not None and worker.generation == reservation.generation and worker.base_url:
                     await drain_future(asyncio.create_task(self._cancel_remote(worker, upstream_id)))
                 if route is not None:
-                    route.state.release_reservation()
+                    release_execution_reservation(route)
                     route.payload = {"task_id": upstream_id, "status": "failed", "files": []}
                     route.state.execution = replace(route.state.execution, status="failed", finished_at=utc_now_iso())
                     route.finalized_at = utc_now_iso()
@@ -522,7 +534,7 @@ class RouterTaskBackend:
         if route is None:
             return
         if route.state.upstream_lost:
-            route.state.release_reservation()
+            release_execution_reservation(route)
             return
         worker = self.pool.get(route.worker_id)
         response = await _worker_request(
@@ -540,7 +552,7 @@ class RouterTaskBackend:
                 raise_api_error(502, code="invalid_upstream_response", message="Cancellation file identity changed")
         execution = await self.get(task_id)
         if execution.status in TERMINAL_TASK_STATUSES:
-            route.state.release_reservation()
+            release_execution_reservation(route)
 
 
 def install_task_error_handlers(app: FastAPI) -> None:
@@ -565,52 +577,105 @@ _TASK_LEASE_REFRESH_TIMEOUT_SECONDS = 10.0
 _TASK_LEASE_REQUEST_TIMEOUT_SECONDS = 2.0
 
 
+def _is_lease_permanently_ended(response: httpx.Response) -> bool:
+    """任务不存在或上游明确结束租约时停止续租，其他失败留到下一轮重试。"""
+    if response.status_code == 404:
+        return True
+    if response.status_code != 409:
+        return False
+    try:
+        payload = response.json()
+    except ValueError:
+        return False
+    error = payload.get("error") if isinstance(payload, dict) else None
+    return isinstance(error, dict) and error.get("code") == "task_lease_ended"
+
+
+def _clear_local_lease(registry: ResourceRegistry, route: ExecutionRoute) -> None:
+    """同步结束执行和结果文件的租约；待对账任务仍需认证头查询上游。"""
+    route.lease.held = False
+    if route.state.reservation is None:
+        route.state.upstream_headers.clear()
+    if (result_id := route.state.result_file_id) is not None:
+        try:
+            result_route = registry.get("file", result_id)
+        except KeyError:
+            return
+        result_route.lease.held = False
+
+
 async def maintain_task_result_leases(registry: ResourceRegistry, pool: WorkerPool, *, release: bool = False) -> None:
-    """按 worker 隔离续租，并把整轮网络等待限制在远小于 120 秒租约的预算内。"""
+    """按节点和单次续租的剩余预算设置传输超时与正文读取截止时间。"""
     groups: dict[str, list[ExecutionRoute]] = {}
     for route in registry.list("job", include_expired=True):
         # 父任务运行或等待外部租约时尚无本地保留期限，但下游结果同样需要持续保护。
         if route.lease.held:
             groups.setdefault(route.worker_id, []).append(route)
+    if not groups:
+        return
 
     async def maintain_worker(worker_id: str, routes: list[ExecutionRoute]) -> None:
         """按最近尝试时间公平轮转；单请求和整轮分别限时，慢任务不会持续占据队首。"""
         worker = pool.get(worker_id)
         routes.sort(key=lambda route: route.lease.attempted_at)
+        round_deadline = time.monotonic() + _TASK_LEASE_REFRESH_TIMEOUT_SECONDS
         try:
-            async with asyncio.timeout(_TASK_LEASE_REFRESH_TIMEOUT_SECONDS):
-                for route in routes:
-                    until = route.lease.retain_until
-                    ended = release or (until is not None and until <= time.time())
-                    headers = dict(route.state.upstream_headers)
-                    headers["x-mineru-task-lease-seconds"] = "0" if ended else "120"
-                    route.lease.attempted_at = time.monotonic()
-                    try:
-                        async with asyncio.timeout(_TASK_LEASE_REQUEST_TIMEOUT_SECONDS):
-                            response = await _worker_request(
-                                pool, worker, "GET", f"/v1/tasks/{route.upstream_id}", headers=headers
-                            )
-                        if response.status_code < 400:
-                            route.lease.refreshed_at = time.monotonic()
-                    except (ApiServerError, TimeoutError):
-                        continue
-        except TimeoutError:
-            pass
+            for route in routes:
+                now = time.monotonic()
+                remaining = round_deadline - now
+                if remaining <= 0:
+                    break
+                budget = min(_TASK_LEASE_REQUEST_TIMEOUT_SECONDS, remaining)
+                until = route.lease.retain_until
+                ended = release or (until is not None and until <= time.time())
+                headers = dict(route.state.upstream_headers)
+                headers["x-mineru-task-lease-seconds"] = "0" if ended else "120"
+                route.lease.attempted_at = now
+                try:
+                    response = await _worker_request(
+                        pool,
+                        worker,
+                        "GET",
+                        f"/v1/tasks/{quote(route.upstream_id, safe='')}",
+                        headers=headers,
+                        timeout=budget,
+                        read_deadline=now + budget,
+                    )
+                except ApiServerError:
+                    continue
+                if response.status_code < 400:
+                    route.lease.refreshed_at = time.monotonic()
+                elif _is_lease_permanently_ended(response):
+                    _clear_local_lease(registry, route)
         finally:
             # 上游释放超时也必须结束已经到期的本地保留，避免路由永久占用资源。
             for route in routes:
                 until = route.lease.retain_until
                 if release or (until is not None and until <= time.time()):
-                    route.lease.held = False
-                    route.state.upstream_headers.clear()
-                    result_id = route.state.result_file_id
-                    result_route = next(
-                        (item for item in registry.list("file", include_expired=True) if item.public_id == result_id), None
-                    )
-                    if result_route is not None:
-                        result_route.lease.held = False
+                    _clear_local_lease(registry, route)
 
-    await asyncio.gather(*(maintain_worker(worker_id, routes) for worker_id, routes in groups.items()))
+    worker_tasks = [asyncio.create_task(maintain_worker(worker_id, routes)) for worker_id, routes in groups.items()]
+    pending = set(worker_tasks)
+    try:
+        while pending:
+            done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_EXCEPTION)
+            for task in done:
+                task.result()
+    except BaseException as active_exc:
+        cancel_args = active_exc.args if isinstance(active_exc, asyncio.CancelledError) else ()
+        for task in worker_tasks:
+            if not task.done():
+                task.cancel(*cancel_args)
+        for task in worker_tasks:
+            with suppress(asyncio.CancelledError):
+                await _drain_shielded(task, propagate_task_error=False)
+        raise
 
 
-__all__ = ["RouterTaskBackend", "install_task_error_handlers", "read_task_execution", "maintain_task_result_leases"]
+__all__ = [
+    "RouterTaskBackend",
+    "install_task_error_handlers",
+    "read_task_execution",
+    "maintain_task_result_leases",
+    "release_execution_reservation",
+]

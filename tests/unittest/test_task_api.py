@@ -1256,7 +1256,10 @@ def test_router_lease_timeout_does_not_expire_other_worker_results(tmp_path: Pat
                     calls.append(request.url.host)
                     if request.url.host == "worker-a":
                         stalled.set()
-                        await asyncio.Event().wait()
+                        try:
+                            await asyncio.wait_for(asyncio.Event().wait(), timeout=request.extensions["timeout"]["read"])
+                        except TimeoutError as exc:
+                            raise httpx.ReadTimeout("worker-a stalled", request=request) from exc
                     else:
                         await stalled.wait()
                         response = await original(request)

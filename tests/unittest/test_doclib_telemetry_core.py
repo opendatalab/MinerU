@@ -10,6 +10,7 @@ import asyncio
 from types import SimpleNamespace
 
 from mineru.doclib.core.db import DatabaseManager
+from mineru.doclib.core.fts import FTSManager
 from mineru.doclib.services.config_svc import ConfigService
 
 from mineru.doclib.services.scan_svc import ScanService, _ScanCounters
@@ -342,16 +343,6 @@ def test_search_route_records_result_bucket_metrics(tmp_path) -> None:
 
 
 def test_parse_service_process_doc_records_task_metrics(tmp_path) -> None:
-    class _Fts:
-        async def get_tier(self, sha256: str) -> str | None:
-            return None
-
-        async def replace(self, **kwargs) -> None:
-            return None
-
-        async def upsert_filename(self, *args, **kwargs) -> None:
-            return None
-
     class _ParseService(ParseExecutionService):
         async def _parse_via_local(self, file_row: FileRow, tier: Tier, page_range: str) -> ParseResult:
             """仅替换推理，使用真实页面与元数据协议覆盖索引和遥测的成功收尾。"""
@@ -372,7 +363,7 @@ def test_parse_service_process_doc_records_task_metrics(tmp_path) -> None:
         config_svc = ConfigService(db)
         parse_svc = create_parse_services(
             db,
-            _Fts(),
+            FTSManager(db),
             config_svc,
             str(tmp_path),
             parse_lock_timeout_sec=30,

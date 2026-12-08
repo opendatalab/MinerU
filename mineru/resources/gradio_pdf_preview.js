@@ -18,7 +18,7 @@
             const path = /^[a-z]:[\\/]|^\\\\/i.test(file.path) ? file.path.replace(/\\/g, "/") : file.path;
             return route.slice(0, route.indexOf(marker) + marker.length) + path.split("/").map(encodeURIComponent).join("/");
         };
-        // 切换输入才销毁旧 PDF；先停止使用再撤销 Blob URL。
+        // 切换预览文件时先停止使用旧 PDF，再撤销 Blob URL。
         const dispose = () => {
             try { state.frame?.contentWindow?.__mineruPdfDisposePreview?.(); } catch {}
             state.frame?.remove();
@@ -36,7 +36,7 @@
             node.textContent = message;
             host().replaceChildren(node);
         };
-        // 只为当前源文件挂载一次，上传回执和转换结果不会改变文档 URL。
+        // 同一份预览保留已挂载的查看器和浏览位置。
         const mount = file => {
             if (file) state.file = file;
             file = state.file;
@@ -133,24 +133,29 @@
                 if (!receipt.path) return "";
                 window.__mineruUpload?.prepared(receipt.error);
                 if (receipt.error) { if (!state.frame) notice(receipt.error, true); return ""; }
-                if (receipt.pdf) mount(receipt.pdf);
+                // 已显示结果时，迟到的上传准备回执只更新就绪状态。
+                if (!state.result && receipt.pdf) {
+                    if (receipt.replace_preview) dispose();
+                    mount(receipt.pdf);
+                }
                 state.readyPath = receipt.path;
                 return receipt.path;
             }
             if (operation === "begin") {
                 window.__mineruTrace?.reset();
                 state.conversion = state.sourceId;
-                state.result = "";
                 return [];
             }
             const [file, source, viewer, runId] = values;
             if (viewer) state.viewer = viewer;
             if (!state.source || key(source) !== state.source) return skip();
             if (operation === "source") {
-                if (!state.result && file && key(file) === key(source)) mount(file);
+                if (!state.result && file && key(file) === key(source)) mount(state.file || file);
             } else if (operation === "result" && runId && state.conversion === state.sourceId) {
                 state.result = runId;
                 if (file) {
+                    // 结果返回不同的 PDF 表示页坐标已切换，标框须绑定新查看器。
+                    if (key(file) !== key(state.file)) dispose();
                     mount(file);
                     window.__mineruTrace?.activate(runId, state.sourceId);
                 }

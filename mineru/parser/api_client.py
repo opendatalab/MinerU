@@ -23,6 +23,7 @@ import re
 import time
 import tempfile
 import zipfile
+import zlib
 from collections.abc import Callable, Iterator, AsyncIterator
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
@@ -183,11 +184,12 @@ class MinerUApiParser(DocumentParser):
                     "file_name": path.name,
                     "bytes": path.stat().st_size,
                     "sha256sum": _sha256_file(path),
-                    "page_range": page_range,
                 }
             ],
             "output_formats": ["default"],
         }
+        if page_range:
+            payload["files"][0]["page_range"] = page_range
         if self.tier is not None:
             payload["tier"] = self.tier
         if self.ocr_mode is not None:
@@ -905,7 +907,7 @@ def _parse_result_from_zip_bytes(
     *,
     include_images: bool,
 ) -> ParseResult:
-    """解析自包含 zip 包，只读取 Middle JSON 和图片素材。"""
+    """读取自包含结果、按需内联图片，并保留服务端实际分页的 PDF。"""
     try:
         with zipfile.ZipFile(zip_bytes if isinstance(zip_bytes, Path) else io.BytesIO(zip_bytes)) as archive:
             mid_json = _read_middle_json_from_zip(archive)
@@ -913,11 +915,55 @@ def _parse_result_from_zip_bytes(
                 images = _read_image_sidecars_from_zip(archive, mid_json)
                 if images:
                     _inline_image_sidecars(mid_json, images)
-            return _parse_result_from_middle_json(mid_json)
+            result = _parse_result_from_middle_json(mid_json)
+            _read_pagination_sidecars(archive, result)
+            return result
     except zipfile.BadZipFile as exc:
         raise _V1APIError("invalid_zip_output", "zip output is not a valid ZIP archive") from exc
     except ValueError as exc:
         raise _V1APIError("invalid_image_sidecar", str(exc)) from exc
+
+
+_PLAN_LIMIT = 16 * 1024 * 1024
+_PDF_LIMIT = 256 * 1024 * 1024
+_PAGINATION_LIMIT = _PLAN_LIMIT + _PDF_LIMIT
+
+
+def _read_bounded_member(archive: zipfile.ZipFile, member: zipfile.ZipInfo, limit: int) -> bytes:
+    """先检查声明大小，再按块限制实际解压字节数。"""
+    if member.file_size > limit:
+        raise ValueError(f"Pagination member exceeds size limit: {member.filename}")
+    with archive.open(member) as source, io.BytesIO() as data:
+        while chunk := source.read(min(65536, limit - data.tell() + 1)):
+            if data.tell() + len(chunk) > limit:
+                raise ValueError(f"Pagination member exceeds size limit: {member.filename}")
+            data.write(chunk)
+        return data.getvalue()
+
+
+def _read_pagination_sidecars(archive: zipfile.ZipFile, result: ParseResult) -> None:
+    """成对校验分页附件后才绑定结果；旧服务未提供附件时直接返回。"""
+    from .pagination import PaginationPlan
+
+    names = ("pagination/plan.json", "pagination/source.pdf")
+    members = [member for member in archive.infolist() if member.filename in names]
+    if not members:
+        return
+    try:
+        if len(members) != 2 or {item.filename for item in members} != set(names):
+            raise ValueError("Expected exactly one pagination PDF and one plan")
+        if sum(item.file_size for item in members) > _PAGINATION_LIMIT:
+            raise ValueError("Pagination attachments exceed total size limit")
+        raw = _read_bounded_member(archive, archive.getinfo(names[0]), _PLAN_LIMIT)
+        plan_json = raw.decode("utf-8")
+        plan = PaginationPlan.from_json(plan_json)
+        pdf = _read_bounded_member(archive, archive.getinfo(names[1]), min(_PDF_LIMIT, _PAGINATION_LIMIT - len(raw)))
+        plan.validate_pdf(pdf)
+    except (ValueError, zipfile.BadZipFile, zlib.error, RuntimeError, OSError, EOFError) as exc:
+        raise _V1APIError("invalid_pagination_sidecar", str(exc)) from exc
+    result.derived_pdf_bytes = pdf
+    result.pagination_plan_json = plan_json
+    result.pagination_plan_sha256 = hashlib.sha256(raw).hexdigest()
 
 
 def _middle_json_zip_candidates() -> list[str]:

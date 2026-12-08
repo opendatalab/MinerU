@@ -39,7 +39,7 @@ from .parse_server_state import ParseServerHealth, ProbeResult
 from .base import AsyncDoclibInterface
 from .config_schema import validate_config_value
 from .core.db import DatabaseManager
-from .core.parse_artifacts import parse_batch_is_readable, parse_coverage
+from .core.parse_artifacts import parse_batch_is_readable, parse_batch_json_path, parse_coverage, read_batch_plan
 from .remote_api import REMOTE_API_KEY_CONFIG, resolve_remote_api_key
 from .rows import (
     ContentSearchResultRow,
@@ -318,6 +318,7 @@ class DoclibServer(AsyncDoclibInterface):
                 request.path,
                 tier=request.tier,
                 page_range=request.page_range,
+                coordinate_page_count=request.coordinate_page_count,
                 force=request.force,
                 remote=request.remote,
             )
@@ -369,7 +370,26 @@ class DoclibServer(AsyncDoclibInterface):
             or parse_batch_is_readable(_effective_data_dir(self.state, self.config), row["sha256"], row["tier"], row)
         ]
         coverage = parse_coverage(page_range, coverage_rows) if resolved_sha256 and tier and page_range else None
+        source_pages = None
+        if (
+            ids
+            and rows
+            and len({row["sha256"] for row in rows}) == 1
+            and all(row["status"] == PARSE_STATUS_DONE for row in rows)
+        ):
+            for row in coverage_rows:
+                path = parse_batch_json_path(
+                    _effective_data_dir(self.state, self.config), row["sha256"], row["tier"], row["page_range"], row["done_at"]
+                )
+                try:
+                    saved = read_batch_plan(path, row["sha256"], row.get("pagination_plan_sha256"))
+                except (ValueError, OSError, RecursionError) as exc:
+                    raise MineruError("stale_cache", "Pagination attachments changed while reading the batch") from exc
+                if saved and saved[1].kind == "pdf":
+                    source_pages = list(saved[1].source_pages)
+                    break
         return ListParsesResponse(
+            pagination_source_pages=source_pages,
             parses=[_parse_info(row, coverage=coverage) for row in rows],
             coverage=coverage,
             total=total,

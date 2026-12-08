@@ -193,7 +193,7 @@ def test_remote_does_not_upload_recognized_non_document(tmp_path: Path, monkeypa
     monkeypatch.setattr(parse, "MinerUApiParser", Parser)
     result = _invoke([source], tmp_path / "out.md", "--remote-url", "https://example.invalid")
     assert result.exit_code == 1
-    assert "Unsupported file type" in result.output
+    assert "Unsupported file type" in " ".join(result.output.split())
     assert not (tmp_path / "out.md").exists()
 
 

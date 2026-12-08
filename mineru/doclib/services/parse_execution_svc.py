@@ -3,23 +3,35 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import os
 import time
+from functools import partial
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from contextlib import ExitStack
 from typing import TYPE_CHECKING, cast
 from urllib.parse import urlparse
 
+import aiosqlite
+
 from docvortex.options import LatexDelimitersConfig
+from docvortex.schema import DocumentProperties
 
 from ...filetypes import (
+    IMAGE_EXTENSIONS,
     OFD_EXTENSIONS,
     OFFICE_EXTENSIONS,
     PAGE_RANGE_PARSE_EXTENSIONS,
     is_office_temp_lock_file,
 )
 from ...parser.api_client import _APITransportError, _V1APIError
+from ...integrations.docvortex import read_source_properties
 from ...parser.base import ParseResult
+from ...parser.file_type import guess_suffix_by_path
+from ...parser.pagination import PaginationPlan, get_pagination_options, prepare_pdf_for_mineru
+from ...utils.atomic_file import atomic_output_path
 from ...parser.page_range import (
     format_page_range as _page_numbers_to_range_str,
 )
@@ -36,8 +48,12 @@ from ..core.fts import FTSManager
 from ..core.fts_content import render_fts_text
 from ..core.parse_artifacts import (
     accessible_file_for_sha256,
-    parse_artifact_directory,
     parse_batch_json_path,
+    parse_batch_derived_pdf_path,
+    parse_batch_plan_path,
+    read_batch_plan,
+    remove_parse_batch,
+    reserve_parse_batch,
     write_parse_payload,
 )
 from ..remote_api import resolve_remote_api_key
@@ -46,6 +62,8 @@ from ..types import (
     PARSE_STATUS_DONE,
     PARSE_STATUS_FAILED,
     PARSE_STATUS_PARSING,
+    PARSE_STATUS_PENDING,
+    PARSE_STATUS_SUPERSEDED,
 )
 from . import parse_policy
 from .config_svc import ConfigService
@@ -119,31 +137,54 @@ class ParseExecutionService:
                 error_code="file_type_unsupported",
             )
             return False
-        file_ext = file_row.get("ext") or Path(file_row["path"]).suffix.lower().lstrip(".")
-
-        output_dir = parse_artifact_directory(self.data_dir, sha256, tier)
-
         # route parse based on tier
         via = "local"
         execute_start_ms = _now_ms()
         server_dim = "local(flash)" if tier == "flash" else "unknown"
         try:
-            if tier == "flash":
-                logger.debug(
-                    "Local flash parse started task_id=%s path=%s page_range=%s",
-                    task["id"],
-                    file_row["path"],
-                    page_range,
+            file_ext = await asyncio.to_thread(guess_suffix_by_path, file_row["path"])
+            # 非 PDF 后缀按整本入队，首次入库可能还没有探明真实 PDF 页数。
+            renamed_pdf = file_ext == "pdf" and Path(file_row["path"]).suffix.lower() != ".pdf"
+            uncounted_pdf = renamed_pdf and task.get("coordinate_page_count") is None
+            requested_range = "" if uncounted_pdf else page_range
+            if renamed_pdf:
+                file_row = cast(FileRow, {**file_row, "ext": "pdf"})
+            with ExitStack() as stack:
+                parse_file, parse_range, binding = await self._batch_pdf_input(
+                    file_row, requested_range, stack, task.get("coordinate_page_count"), source_ext=file_ext
                 )
-                result = await self._parse_via_local(file_row, tier, page_range)
-                logger.debug(
-                    "Local flash parse completed task_id=%s elapsed_ms=%d",
-                    task["id"],
-                    _now_ms() - execute_start_ms,
+                if tier == "flash":
+                    logger.debug(
+                        "Local flash parse started task_id=%s path=%s page_range=%s", task["id"], file_row["path"], parse_range
+                    )
+                    result = await self._parse_via_local(parse_file, tier, parse_range)
+                    logger.debug(
+                        "Local flash parse completed task_id=%s elapsed_ms=%d", task["id"], _now_ms() - execute_start_ms
+                    )
+                else:
+                    result, via = await self._parse_via_api(parse_file, tier, parse_range, privacy)
+                    server_dim = await self._telemetry_server_dim(via=via, tier=tier)
+                if binding is not None:
+                    if result.derived_pdf_bytes is not None:
+                        raise ParseFailure("invalid_pagination_sidecar", "Parser split an already frozen PDF")
+                    # 部分批次的页码已是全本派生坐标，截图也必须绑定同一份全本。
+                    result.derived_pdf_bytes = Path(parse_file["path"]).read_bytes()
+                    result.pagination_plan_json = binding
+                    result.pagination_plan_sha256 = hashlib.sha256(binding.encode()).hexdigest()
+                    result.middle_json.metadata.document = (
+                        DocumentProperties()
+                        if file_ext in IMAGE_EXTENSIONS
+                        else read_source_properties(Path(file_row["path"]).read_bytes(), "pdf")
+                    )
+                plan = _validate_batch_result(
+                    result,
+                    file_ext=file_ext,
+                    source_path=Path(file_row["path"]),
+                    sha256=sha256,
+                    page_range=requested_range,
+                    parse_range=parse_range,
+                    bound=binding is not None,
                 )
-            else:
-                result, via = await self._parse_via_api(file_row, tier, page_range, privacy)
-                server_dim = await self._telemetry_server_dim(via=via, tier=tier)
         except ParseFailure as exc:
             await self._record_execute(
                 execute_start_ms,
@@ -197,82 +238,117 @@ class ParseExecutionService:
 
         persisted_page_range = page_range
         full_document_page_count: int | None = None
-        if file_ext not in PAGE_RANGE_PARSE_EXTENSIONS:
+        if uncounted_pdf or file_ext not in PAGE_RANGE_PARSE_EXTENSIONS or result.derived_pdf_bytes is not None:
             actual_page_numbers = {page.page_idx + 1 for page in result.pages}
             persisted_page_range = _page_numbers_to_range_str(actual_page_numbers)
-            full_document_page_count = max(actual_page_numbers)
+            full_document_page_count = plan.output_count if plan else max(actual_page_numbers)
 
         # save per-batch JSON (markdown is generated on read from /docs/{doc_ref}/content)
-        done_at_ms = _now_ms()
-        json_path = parse_batch_json_path(self.data_dir, sha256, tier, persisted_page_range, done_at_ms)
         write_start_ms = _now_ms()
+        published_path = None
         try:
-            os.makedirs(output_dir, exist_ok=True)
-            write_parse_payload(json_path, export_payload)
-        except Exception as exc:
-            logger.error(
-                "Parse post-write finalization failed for task_id=%s path=%s tier=%s page_range=%s: %s",
-                task["id"],
-                file_row["path"],
-                tier,
-                persisted_page_range,
-                exc,
-                exc_info=(type(exc), exc, exc.__traceback__),
-            )
-            await self._fail_task(task["id"], "parse_json_write_failed", str(exc)[:500])
-            await self._record_write(
-                write_start_ms,
-                tier=tier,
-                status="failed",
-                error_code="parse_json_write_failed",
-            )
-            await self._record_parse_task_finished(
-                task_start_ms,
-                tier=tier,
-                status="failed",
-                error_code="parse_json_write_failed",
-            )
-            return False
-
-        try:
+            with reserve_parse_batch(self.data_dir, sha256, tier, persisted_page_range, write_start_ms) as (
+                json_path,
+                done_at_ms,
+            ):
+                plan_digest = None
+                if result.derived_pdf_bytes is not None:
+                    with atomic_output_path(parse_batch_derived_pdf_path(json_path)) as temporary:
+                        temporary.write_bytes(result.derived_pdf_bytes)
+                    if result.pagination_plan_json is not None:
+                        plan_bytes = result.pagination_plan_json.encode("utf-8")
+                        with atomic_output_path(parse_batch_plan_path(json_path)) as temporary:
+                            temporary.write_bytes(plan_bytes)
+                        plan_digest = hashlib.sha256(plan_bytes).hexdigest()
+                write_parse_payload(json_path, export_payload)
+                published_path = json_path
             # 新解析与缓存重建使用相同的检索表示，在截断前排除图片载荷。
             md_text = render_fts_text(result.middle_json, latex_delimiters=self.latex_delimiters)
 
             # 原文件属性不受推理档位限制，先更新数据库和已有索引，再处理正文索引。
-            await self._update_source_metadata(sha256, result)
+            await self._update_source_metadata(sha256, result, update_page_count=False)
             refreshed_doc = await self.db.fetchone("SELECT title, author FROM docs WHERE sha256=?", (sha256,))
             if refreshed_doc:
                 file_row = cast(FileRow, {**file_row, **refreshed_doc})
 
-            # update fts_contents (tier-gated)
-            await self._maybe_update_fts(sha256, tier, md_text, file_row)
-
-            # update docs metadata (tier-gated)
             await self._maybe_update_docs_meta(sha256, tier)
+            done_update = (
+                "UPDATE parses SET status=?, page_range=?, done_at=?, locked_at=NULL, via=?, updated_at=?, "
+                "pagination_plan_sha256=? WHERE id=?",
+                (PARSE_STATUS_DONE, persisted_page_range, done_at_ms, via, done_at_ms, plan_digest, task["id"]),
+            )
+            statements = [
+                done_update,
+                *self.fts.replacement_statements(
+                    sha256=sha256,
+                    tier=tier,
+                    text=md_text,
+                    title=file_row.get("title") or "",
+                    author=file_row.get("author") or "",
+                    keep_higher_or_equal=True,
+                ),
+            ]
+            if file_ext == "pdf" and plan is None:
+                physical_count = metadata_to_doclib(result.middle_json.metadata)["page_count"]
+                if physical_count is not None:
+                    statements.insert(
+                        0,
+                        (
+                            "UPDATE docs SET page_count=? WHERE sha256=? AND (page_count IS NULL OR page_count < ?)",
+                            (physical_count, sha256, physical_count),
+                        ),
+                    )
             if full_document_page_count is not None:
-                await self.db.execute(
-                    "UPDATE docs SET page_count=?, updated_at=? WHERE sha256=?",
-                    (full_document_page_count, done_at_ms, sha256),
+                statements.insert(
+                    0,
+                    (
+                        "UPDATE docs SET page_count=?, updated_at=? WHERE sha256=?",
+                        (full_document_page_count, done_at_ms, sha256),
+                    ),
                 )
 
-            # mark done
-            await self.db.execute(
-                "UPDATE parses SET status=?, page_range=?, done_at=?, locked_at=NULL, via=?, updated_at=? WHERE id=?",
-                (PARSE_STATUS_DONE, persisted_page_range, done_at_ms, via, done_at_ms, task["id"]),
-            )
-        except Exception as exc:
-            await self._fail_task(task["id"], "parse_json_write_failed", str(exc)[:500])
+            if (
+                plan is not None
+                or file_ext in IMAGE_EXTENSIONS
+                or uncounted_pdf
+                or (file_ext == "pdf" and task.get("coordinate_page_count") is not None)
+            ):
+                validate = partial(
+                    self._publish_coordinates,
+                    task=task,
+                    source_ext=file_ext,
+                    uncounted_pdf=uncounted_pdf,
+                    plan=plan,
+                    plan_json=result.pagination_plan_json,
+                    persisted_range=persisted_page_range,
+                )
+                await self.db.execute_atomic(statements, before=validate)
+            else:
+                await self.db.execute_atomic(statements)
+        except (Exception, asyncio.CancelledError) as exc:
+            if isinstance(exc, asyncio.CancelledError):
+                status = await self.db.fetchone("SELECT status FROM parses WHERE id=?", (task["id"],))
+                if status and status["status"] == PARSE_STATUS_DONE:
+                    raise
+            # 正文和冻结文件同时失效；取消继续传给 worker 的生命周期管理。
+            if published_path is not None:
+                remove_parse_batch(published_path)
+            logger.exception("Failed to persist parse batch %s", task["id"])
+            code = exc.code if isinstance(exc, ParseFailure) else "parse_json_write_failed"
+            await self._fail_task(task["id"], code, str(exc)[:500])
+            if isinstance(exc, asyncio.CancelledError):
+                raise
             await self._record_write(
                 write_start_ms,
                 tier=tier,
                 status="failed",
-                error_code="parse_json_write_failed",
+                error_code=code,
             )
             await self._record_parse_task_finished(
                 task_start_ms,
                 tier=tier,
                 status="failed",
-                error_code="parse_json_write_failed",
+                error_code=code,
             )
             return False
 
@@ -281,6 +357,155 @@ class ParseExecutionService:
         await self._record_count("parse_task.pages.count", value=len(new_pages), dimensions={"tier": tier})
         await self._record_parse_task_finished(task_start_ms, tier=tier, status="succeeded")
         return True
+
+    async def _publish_coordinates(
+        self,
+        conn: aiosqlite.Connection,
+        *,
+        task: ParseRow,
+        source_ext: str,
+        uncounted_pdf: bool,
+        plan: PaginationPlan | None,
+        plan_json: str | None,
+        persisted_range: str,
+    ) -> None:
+        """在发布锁内核对坐标版本，并在首次切换全本坐标时翻译所有活动批次。"""
+        sha = task["sha256"]
+        cursor = await conn.execute(
+            "SELECT p.status, p.page_range, d.page_count FROM parses p JOIN docs d ON p.sha256=d.sha256 WHERE p.id=?",
+            (task["id"],),
+        )
+        current = await cursor.fetchone()
+        if current is None or current["status"] != PARSE_STATUS_PARSING:
+            raise ParseFailure("stale_cache", "Parse batch is no longer active")
+        count = current["page_count"]
+        claimed = task.get("coordinate_page_count")
+        if plan is None:
+            # 单页图片可能在另一个档位发布多页计划前已经开始解析。
+            if (source_ext in IMAGE_EXTENSIONS and (count or 1) > 1) or (
+                (uncounted_pdf or claimed is not None) and claimed != count
+            ):
+                raise ParseFailure("stale_cache", "Document pagination changed during parsing")
+            return
+        # 整图和未取得页数的整本输入都可能用一页占位，首次发布时以实际全本范围替换。
+        whole_document = (uncounted_pdf and count is None) or (plan.kind == "image" and count in (None, 1))
+        if plan.output_count > plan.source_count and (whole_document or count == plan.source_count):
+            cursor = await conn.execute(
+                "SELECT id, page_range, status, tier FROM parses WHERE sha256=? AND status IN (?, ?, ?) AND id<>?",
+                (sha, PARSE_STATUS_PENDING, PARSE_STATUS_PARSING, PARSE_STATUS_DONE, task["id"]),
+            )
+            for row in await cursor.fetchall():
+                translated = persisted_range if whole_document else plan.translate(row["page_range"])
+                if not whole_document and translated == row["page_range"]:
+                    continue
+                if row["status"] == PARSE_STATUS_DONE:
+                    # 旧正文中的页号已失效，后续请求须在冻结本上补齐这些页。
+                    await conn.execute("UPDATE parses SET status=? WHERE id=?", (PARSE_STATUS_SUPERSEDED, row["id"]))
+                    await conn.execute("DELETE FROM fts_contents WHERE sha256=? AND tier=?", (sha, row["tier"]))
+                else:
+                    await conn.execute("UPDATE parses SET page_range=? WHERE id=?", (translated, row["id"]))
+            return
+        if whole_document:
+            return
+        if count != plan.output_count or (plan.kind == "pdf" and current["page_range"] != persisted_range):
+            raise ParseFailure("stale_cache", "Batch page coordinates changed during parsing")
+        if claimed == count:
+            return
+        # 两个任务可能都从原件独立生成了冻结计划，页数相同仍须核对切点。
+        cursor = await conn.execute(
+            "SELECT tier, page_range, done_at, pagination_plan_sha256 FROM parses WHERE sha256=? AND status IN (?, ?) "
+            "ORDER BY done_at DESC, id DESC",
+            (sha, PARSE_STATUS_DONE, PARSE_STATUS_SUPERSEDED),
+        )
+        for row in await cursor.fetchall():
+            path = parse_batch_json_path(self.data_dir, sha, row["tier"], row["page_range"], row["done_at"])
+            try:
+                saved = read_batch_plan(path, sha, row["pagination_plan_sha256"])
+            except (OSError, ValueError, RecursionError) as exc:
+                raise ParseFailure("stale_cache", "Invalid frozen pagination plan") from exc
+            if saved and saved[1].output_count == count:
+                if saved[0] != plan_json:
+                    raise ParseFailure("stale_cache", "Concurrent parse used different pagination cuts")
+                return
+        raise ParseFailure("stale_cache", "Document pagination binding is no longer available")
+
+    async def _batch_pdf_input(
+        self, file_row: FileRow, page_range: str, stack: ExitStack, coordinate_count: int | None, *, source_ext: str
+    ) -> tuple[FileRow, str, str | None]:
+        """复用图片和 PDF 的已发布全本坐标，首次局部 PDF 解析按原件选页。"""
+        path = Path(file_row["path"])
+        is_image = source_ext in IMAGE_EXTENSIONS
+        if not is_image and source_ext != "pdf":
+            return file_row, page_range, None
+        sha256 = file_row["sha256"]
+        doc = await self.db.fetchone("SELECT page_count FROM docs WHERE sha256=?", (sha256,))
+        if not doc or not (count := doc.get("page_count")):
+            return file_row, page_range, None
+        if is_image and count == 1:
+            return file_row, page_range, None
+
+        # 页数已切换到派生坐标后，后续按页重试或提升档位直接使用已有全本。
+        rows = await self.db.fetchall(
+            "SELECT tier, page_range, done_at, pagination_plan_sha256 FROM parses WHERE sha256=? AND status IN (?, ?) "
+            "ORDER BY done_at DESC, id DESC",
+            (sha256, PARSE_STATUS_DONE, PARSE_STATUS_SUPERSEDED),
+        )
+        stale_error = None
+        for row in rows:
+            batch = parse_batch_json_path(self.data_dir, sha256, row["tier"], row["page_range"], row["done_at"])
+            frozen = parse_batch_derived_pdf_path(batch)
+            try:
+                saved = read_batch_plan(batch, sha256, row["pagination_plan_sha256"])
+                if saved is None:
+                    continue
+                raw, plan = saved
+                if (plan.kind == "image") != is_image:
+                    raise ValueError("Frozen pagination plan has a different source type")
+                if plan.output_count != count:
+                    continue
+                frozen_bytes = frozen.read_bytes()
+                plan.validate_pdf(frozen_bytes)
+            except (ValueError, OSError, RecursionError) as exc:
+                stale_error = exc
+                continue
+            resolved = page_range
+            if is_image:
+                # 图片只支持整本，入队时的估计范围不能截断已有切片。
+                resolved = ""
+            elif page_range in {"", "all"}:
+                resolved = f"1-{plan.output_count}"
+            elif coordinate_count == plan.source_count:
+                resolved = plan.translate(page_range)
+            return _temporary_pdf_input(file_row, frozen_bytes, stack), resolved, raw
+
+        if stale_error is not None:
+            raise ParseFailure("stale_cache", "Cached pagination attachments are invalid") from stale_error
+        if is_image:
+            raise ParseFailure("stale_cache", "Multi-page image requires the missing frozen PDF")
+        if rows:
+            # 两个附件同时丢失时，源 PDF 页数仍可证明派生坐标不能用于原件。
+            from docvortex.document.pdf import PDFDocument
+
+            with PDFDocument(str(path)) as original:
+                if original.page_count < count:
+                    raise ParseFailure("stale_cache", "Derived page range requires the missing frozen PDF")
+        if page_range in {"", "all"}:
+            page_range = f"1-{count}"
+        selected = parse_page_range_set(page_range)
+        if len(selected) == count and min(selected) == 1 and max(selected) == count:
+            return file_row, page_range, None
+        # 首次局部解析按原件选页，再用映射提交对应切片；普通 PDF 沿用原路径。
+        options = get_pagination_options()
+        if options is None:
+            return file_row, page_range, None
+        source_bytes = await asyncio.to_thread(path.read_bytes)
+        prepared = await asyncio.to_thread(prepare_pdf_for_mineru, source_bytes, options=options)
+        if not prepared.paginated or prepared.plan_json is None:
+            return file_row, page_range, None
+        derived_range = PaginationPlan.from_json(prepared.plan_json).translate(page_range)
+        if not derived_range:
+            raise ParseFailure("page_range_invalid", f"No source pages matched {page_range}")
+        return _temporary_pdf_input(file_row, prepared.pdf_bytes, stack), derived_range, prepared.plan_json
 
     async def _parse_via_local(
         self,
@@ -337,7 +562,7 @@ class ParseExecutionService:
                 code,
                 f"{target} transport failed during {exc.stage} after {exc.attempts} attempt(s) ({type(exc.cause).__name__}).",
             ) from exc
-        if file_ext in PAGE_RANGE_PARSE_EXTENSIONS:
+        if file_ext in PAGE_RANGE_PARSE_EXTENSIONS and result.derived_pdf_bytes is None and page_range not in {"", "all"}:
             _remap_api_result_pages_to_page_range(result, page_range)
         return result, via
 
@@ -474,21 +699,7 @@ class ParseExecutionService:
         await self._record_count("parse_task.write.count", dimensions=dimensions)
         await self._record_duration("parse_task.write_duration_bucket.count", start_ms, dimensions=dimensions)
 
-    async def _maybe_update_fts(self, sha256: str, tier: Tier, text: str, file_row: FileRow) -> None:
-        """只用更高档位替换已有索引；调用方传入已按统一预算处理的检索文本。"""
-        existing_tier = await self.fts.get_tier(sha256)
-        if existing_tier and TIER_ORDER.get(existing_tier, -1) >= TIER_ORDER.get(tier, -1):
-            return  # current FTS data is from a higher or equal tier
-
-        await self.fts.replace(
-            sha256=sha256,
-            tier=tier,
-            text=text,
-            title=file_row.get("title") or "",
-            author=file_row.get("author") or "",
-        )
-
-    async def _update_source_metadata(self, sha256: str, result: ParseResult) -> None:
+    async def _update_source_metadata(self, sha256: str, result: ParseResult, *, update_page_count: bool = True) -> None:
         """使用原文档属性补齐数据库与已有索引，空字段不清除旧值。"""
         values = metadata_to_doclib(result.middle_json.metadata)
         await self.db.execute(
@@ -502,8 +713,16 @@ class ParseExecutionService:
             "author=COALESCE((SELECT author FROM docs WHERE sha256=?),'') WHERE sha256=?",
             (sha256, sha256, sha256),
         )
-        if result.middle_json.metadata.file_suffix == "pdf" and values["page_count"] is not None:
-            await self.db.execute("UPDATE docs SET page_count=? WHERE sha256=?", (values["page_count"], sha256))
+        if (
+            update_page_count
+            and result.derived_pdf_bytes is None
+            and result.middle_json.metadata.file_suffix == "pdf"
+            and values["page_count"] is not None
+        ):
+            await self.db.execute(
+                "UPDATE docs SET page_count=? WHERE sha256=? AND (page_count IS NULL OR page_count < ?)",
+                (values["page_count"], sha256, values["page_count"]),
+            )
 
     async def _maybe_update_docs_meta(self, sha256: str, tier: Tier) -> None:
         """按档位更新文档元数据标记并清理已恢复的错误。"""
@@ -537,6 +756,59 @@ class ParseExecutionService:
             await self.telemetry_svc.record_duration_bucket(
                 metric_name, duration_ms=max(0, _now_ms() - start_ms), dimensions=dimensions
             )
+
+
+def _temporary_pdf_input(file_row: FileRow, pdf_bytes: bytes, stack: ExitStack) -> FileRow:
+    """任务独占已校验的全本 PDF，直至推理结束并取回附件；旧批次可独立回收。"""
+    path = Path(stack.enter_context(TemporaryDirectory())) / Path(file_row["path"]).with_suffix(".pdf").name
+    path.write_bytes(pdf_bytes)
+    return cast(FileRow, {**file_row, "path": str(path), "ext": "pdf", "filename": path.name})
+
+
+def _validate_batch_result(
+    result: ParseResult,
+    *,
+    file_ext: str,
+    source_path: Path,
+    sha256: str,
+    page_range: str,
+    parse_range: str,
+    bound: bool,
+) -> PaginationPlan | None:
+    """核对实际覆盖、原件身份及全本范围后，才允许写入全局缓存。"""
+    plan = None
+    actual = [page.page_idx + 1 for page in result.pages]
+    if result.derived_pdf_bytes is not None or result.pagination_plan_json is not None:
+        try:
+            if result.pagination_plan_json is None or result.derived_pdf_bytes is None:
+                raise ValueError("Incomplete pagination attachments")
+            plan = PaginationPlan.from_json(result.pagination_plan_json)
+            plan.validate_pdf(result.derived_pdf_bytes)
+            if (
+                plan.scope != "document"
+                or plan.source_sha256 != sha256
+                or (plan.kind == "image" and file_ext not in IMAGE_EXTENSIONS)
+                or (plan.kind == "pdf" and file_ext != "pdf")
+            ):
+                raise ValueError("Pagination plan is not bound to the complete source document")
+            if not bound and file_ext == "pdf":
+                if page_range not in ("", "all") and parse_page_range_set(page_range) != set(range(1, plan.source_count + 1)):
+                    raise ValueError("Selection-local pagination cannot establish document coordinates")
+                from docvortex.document.pdf import PDFDocument
+
+                with PDFDocument(source_path.read_bytes()) as source:
+                    if source.page_count != plan.source_count:
+                        raise ValueError("Pagination source page count differs from original")
+        except (ValueError, RecursionError) as exc:
+            raise ParseFailure("invalid_pagination_sidecar", str(exc)) from exc
+    expected = None
+    if plan and (not bound or plan.kind == "image"):
+        expected = range(1, plan.output_count + 1)
+    elif file_ext in PAGE_RANGE_PARSE_EXTENSIONS and parse_range not in ("", "all"):
+        expected = sorted(parse_page_range_set(parse_range))
+    if actual and expected is not None and actual != list(expected):
+        raise ParseFailure("parse_page_remap_failed", f"Returned pages do not cover the requested range {parse_range}")
+    return plan
 
 
 def _remap_api_result_pages_to_page_range(result: ParseResult, page_range: str) -> None:

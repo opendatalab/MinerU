@@ -274,3 +274,69 @@ def test_template_checks_have_no_product_dependency_installation() -> None:
     lightweight = "\n".join(step.get("run", "") for step in jobs["lint"]["steps"] if "if" not in step)
     assert "--confcutdir=tests/ci tests/ci" in lightweight
     assert "PyYAML" in lightweight and "'.[test]'" not in lightweight and "compileall" not in lightweight
+
+
+def test_release_build_and_tests_share_source_gate() -> None:
+    """构建与测试可并行，发布仍等待全部验证，模板同步只获取分支顶端。"""
+    jobs = yaml.safe_load((ROOT / ".github/workflows/python-package.yml").read_text(encoding="utf-8"))["jobs"]
+    assert jobs["tests"]["needs"] == "validate-source"
+    assert jobs["build"]["needs"] == ["validate-source"]
+    assert jobs["check-install"]["needs"] == ["build"]
+    assert set(jobs["publish"]["needs"]) == {"tests", "build", "check-install"}
+    assert jobs["publish"]["environment"]["name"] == "pypi"
+    steps = jobs["sync-issue-template"]["steps"]
+    checkout = next(step for step in steps if step.get("uses", "").startswith("actions/checkout@"))
+    assert checkout["with"]["fetch-depth"] == 1
+    assert any('git fetch --depth=1 origin "$RELEASE_BRANCH"' in step.get("run", "") for step in steps)
+
+
+def test_release_install_matrix_keeps_equivalent_wheel_smokes() -> None:
+    """三个系统都用原生 pip 验证 3.12，其余版本在选定解释器的 uv 环境执行相同冒烟。"""
+    workflow = yaml.safe_load((ROOT / ".github/workflows/python-package.yml").read_text(encoding="utf-8"))
+    job = workflow["jobs"]["check-install"]
+    assert set(job["strategy"]["matrix"]["os"]) == {"ubuntu-latest", "windows-latest", "macos-latest"}
+    assert set(job["strategy"]["matrix"]["python-version"]) == {"3.11", "3.12", "3.13", "3.14"}
+    steps = job["steps"]
+    assert all("pip install --upgrade pip" not in step.get("run", "") for step in steps)
+    pip = next(step for step in steps if "python -m pip install" in step.get("run", ""))
+    uv = next(step for step in steps if "uv pip install" in step.get("run", ""))
+    setup_uv = next(step for step in steps if step.get("uses") == "astral-sh/setup-uv@v7")
+    assert pip["if"] == "matrix.python-version == '3.12'"
+    assert uv["if"] == setup_uv["if"] == "matrix.python-version != '3.12'"
+    assert setup_uv["with"]["enable-cache"] is False
+    assert "uv venv --python \"$(python -c 'import sys; print(sys.executable)')\"" in uv["run"].splitlines()
+    for step, installer, runner in [(pip, "python -m pip", ""), (uv, "uv pip", "uv run --no-project --no-sync ")]:
+        commands = step["run"].splitlines()
+        assert f"{installer} install --only-binary=docvortex dist/*.whl" in commands
+        assert f"{installer} check" in commands
+        assert f"{runner}mineru version --json" in commands
+        assert f"{runner}mineru-kit --version" in commands
+    smoke = next(line for line in pip["run"].splitlines() if line.startswith("python -I -c "))
+    assert f"uv run --no-project --no-sync {smoke}" in uv["run"].splitlines()
+
+
+@pytest.mark.parametrize("python", ["3.11", "3.12", "3.13", "3.14"])
+def test_linux_pytest_arguments_and_coverage_core(python: str) -> None:
+    """以各矩阵版本执行真实 Bash 分支，记录 pytest 收到的参数和覆盖率环境。"""
+    jobs = yaml.safe_load((ROOT / ".github/workflows/cli.yml").read_text(encoding="utf-8"))["jobs"]
+    step = next(step for step in jobs["cli-test"]["steps"] if step.get("name") == "Run Linux unit tests")
+    assert step["if"] == "runner.os == 'Linux'"
+    assert set(jobs["ci-result"]["needs"]) == {"changes", "lint", "cli-test", "torch-test"}
+    script = step["run"].replace("${{ matrix.python }}", python)
+    probe = """unset COVERAGE_CORE
+jq() { :; }
+uv() { printf '%s\\n' "${COVERAGE_CORE-unset}" "$@"; }
+"""
+    core, *args = subprocess.check_output(["bash", "-e", "-c", probe + script], text=True).splitlines()
+    assert args[:6] == ["run", "--no-project", "--no-sync", "python", "-m", "pytest"]
+    assert "--strict-markers" in args and "not torch" in args and "tests/unittest" in args
+    assert args[args.index("-n") + 1] == "4" and "--dist=loadgroup" in args
+    assert core == ("sysmon" if python == "3.12" else "unset")
+    expected = {
+        "--cov=mineru",
+        "--cov-report=term:skip-covered",
+        "--cov-report=xml:build/ci/coverage.xml",
+        "--cov-precision=2",
+        "--cov-fail-under=58",
+    }
+    assert {arg for arg in args if arg.startswith("--cov")} == (expected if python == "3.12" else set())

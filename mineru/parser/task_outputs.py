@@ -34,6 +34,11 @@ def build_task_output(
                 ),
             }
         )
+        if (result.derived_pdf_bytes is None) != (result.pagination_plan_json is None):
+            raise ValueError("Default output requires both pagination attachments")
+        if result.derived_pdf_bytes is not None and result.pagination_plan_json is not None:
+            entries["pagination/source.pdf"] = result.derived_pdf_bytes
+            entries["pagination/plan.json"] = result.pagination_plan_json.encode("utf-8")
     if "docx" in formats:
         entries["document.docx"] = render_docx(middle, asset_resolver=assets.__getitem__)
     if "html" in formats:

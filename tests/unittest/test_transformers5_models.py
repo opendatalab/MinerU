@@ -77,6 +77,7 @@ def test_layout_loader_adapts_position_embeddings_for_mps_and_xpu(monkeypatch: p
     assert load.call_args.kwargs["config"] is loaded.config
     assert not hasattr(loaded, "conf")
     assert load.call_args.kwargs["device_map"] == {"": device}
+    assert load.call_args.kwargs["use_kernels"] is False
     model.to.assert_called_once_with(device)
     model.eval.assert_called_once_with()
     if torch.device(device).type in {"mps", "xpu"}:

@@ -10,7 +10,7 @@ try:
 except ImportError:
     jieba = None  # type: ignore[assignment]
 
-from ...types import Tier
+from ...types import TIER_ORDER, Tier
 from ..rows import FtsContentSearchRow, FtsFilenameSearchRow
 from .db import DatabaseManager
 
@@ -48,6 +48,26 @@ class FTSManager:
 
     # ── fts_contents ────────────────────────────────────────────
 
+    @staticmethod
+    def replacement_statements(
+        *, sha256: str, tier: Tier | None, text: str, title: str, author: str, keep_higher_or_equal: bool = False
+    ) -> list[tuple[str, tuple]]:
+        """构造原子替换语句；解析发布时在同一事务中保留已有同档或更高档正文。"""
+        delete_sql = "DELETE FROM fts_contents WHERE sha256=?"
+        keep = ()
+        if keep_higher_or_equal and tier is not None:
+            keep = tuple(name for name, rank in TIER_ORDER.items() if rank >= TIER_ORDER[tier])
+            delete_sql += f" AND (tier IS NULL OR tier NOT IN ({','.join('?' for _ in keep)}))"
+        return [
+            (delete_sql, (sha256, *keep)),
+            (
+                "INSERT INTO fts_contents (sha256, tier, text, title, author) "
+                "SELECT ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM fts_contents WHERE sha256=?)",
+                (sha256, tier, tokenize_for_index(text), title or "", author or "", sha256),
+            ),
+            ("DELETE FROM fts_rebuild_queue WHERE sha256=? AND changes()>0", (sha256,)),
+        ]
+
     async def replace(
         self,
         *,
@@ -59,16 +79,8 @@ class FTSManager:
     ) -> None:
         """Insert or replace content for a doc.  Caller is responsible
         for tier-gating (only call if new tier >= current)."""
-        tokenized = tokenize_for_index(text)
         await self.db.execute_atomic(
-            [
-                ("DELETE FROM fts_contents WHERE sha256=?", (sha256,)),
-                (
-                    "INSERT INTO fts_contents (sha256, tier, text, title, author) VALUES (?, ?, ?, ?, ?)",
-                    (sha256, tier, tokenized, title or "", author or ""),
-                ),
-                ("DELETE FROM fts_rebuild_queue WHERE sha256=?", (sha256,)),
-            ]
+            self.replacement_statements(sha256=sha256, tier=tier, text=text, title=title, author=author)
         )
 
     async def search(

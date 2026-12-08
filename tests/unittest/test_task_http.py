@@ -17,6 +17,7 @@ import threading
 import time
 import zipfile
 from collections.abc import AsyncIterator, Iterator
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -32,7 +33,7 @@ from test_http_api_example_script import _Server
 
 from mineru.kit.router import RouterSettings
 from mineru.kit.router import create_app as create_router
-from mineru.parser import api_server, url_source
+from mineru.parser import api_client, api_server, url_source
 from mineru.filetypes import batch_effective_parse_tier
 from mineru.tasks.contracts import TaskFileInput, UploadTaskOptions
 from mineru.tasks.errors import ApiServerError
@@ -96,17 +97,20 @@ class _LiveService:
 
 
 @pytest.fixture(params=["api", "router"])
-def live_service(request: pytest.FixtureRequest, tmp_path: Path, direct_worker_concurrency: int) -> Iterator[_LiveService]:
+def live_service(
+    request: pytest.FixtureRequest, tmp_path: Path, direct_worker_concurrency: int, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[_LiveService]:
     """启动真实 Uvicorn 服务；Router 的两个 worker 同样使用真实 TCP。"""
-    servers: list[_Server] = []
+    monkeypatch.setattr(api_client, "_POLL_INTERVAL_SECONDS", 0.01)
     execution_apps: list[FastAPI] = []
-    try:
+    with ExitStack() as cleanup:
         if request.param == "api":
             app = api_server.create_app(
                 upload_dir=str(tmp_path / "api"), tiers=("flash",), api_key="test-key", concurrency=direct_worker_concurrency
             )
             execution_apps.append(app)
         else:
+            workers: list[_Server] = []
             for index in range(2):
                 worker_app = api_server.create_app(
                     upload_dir=str(tmp_path / f"worker-{index}"), tiers=("flash",), api_key="test-key"
@@ -114,10 +118,14 @@ def live_service(request: pytest.FixtureRequest, tmp_path: Path, direct_worker_c
                 execution_apps.append(worker_app)
                 worker = _Server(worker_app)
                 worker.start()
-                servers.append(worker)
+                cleanup.callback(worker.stop)
+                workers.append(worker)
+            # Router 退出后同时通知两个 worker，再逐个等待它们完成优雅关闭。
+            for worker in workers:
+                cleanup.callback(worker.request_stop)
             app = create_router(
                 RouterSettings(
-                    upstream_urls=tuple(server.url for server in servers),
+                    upstream_urls=tuple(worker.url for worker in workers),
                     local_gpus="none",
                     worker_refresh_interval_seconds=0,
                 )
@@ -126,11 +134,8 @@ def live_service(request: pytest.FixtureRequest, tmp_path: Path, direct_worker_c
         app.add_middleware(_UploadCounter, counts=counts)
         server = _Server(app)
         server.start()
-        servers.append(server)
+        cleanup.callback(server.stop)
         yield _LiveService(server.url, app, counts, execution_apps)
-    finally:
-        for server in reversed(servers):
-            server.stop()
 
 
 def _client(service: _LiveService) -> httpx.Client:
@@ -499,6 +504,78 @@ def test_large_page_count_pdf_is_not_rejected(live_service: _LiveService, page_c
         middle = json.loads(_members(download.content)["middle_json.json"])
         assert len(middle["pages"]) == page_count
         assert middle["pages"][-1]["page_idx"] == page_count - 1
+
+
+def test_pdf_page_ranges_and_usage(live_service: _LiveService, tmp_path: Path) -> None:
+    """同一 PDF 复用上传后，核对任务和 SDK 返回的逐页正文、原始页号、整本标记与实际计量。"""
+    from reportlab.pdfgen.canvas import Canvas
+
+    def page_text(page: dict[str, Any]) -> str:
+        """拼接本页所有正文片段，允许同一标记被拆成多个片段。"""
+        return "".join(span["content"] for block in page["blocks"] for span in block["content"])
+
+    source = tmp_path / "six-pages.pdf"
+    canvas = Canvas(str(source))
+    for number in range(1, 7):
+        canvas.drawString(72, 600, f"PAGE-{number}")
+        canvas.showPage()
+    canvas.save()
+    data = source.read_bytes()
+    manifest = {"file_name": source.name, "bytes": len(data), "sha256sum": hashlib.sha256(data).hexdigest()}
+    full = [0, 1, 2, 3, 4, 5]
+    subset = [1, 2, 3, 4]
+    expected_usage = 0
+    # None 表示省略字段，空字符串则显式覆盖顶层范围。
+    cases = [
+        (None, "1-6", full),
+        (None, "all", full),
+        ("all", None, full),
+        (None, None, full),
+        (None, "2-5", subset),
+        ("2-5", None, subset),
+        ("2-5", "", full),
+    ]
+    with _client(live_service) as client:
+        for index, (task_range, file_range, expected) in enumerate(cases):
+            item = manifest.copy()
+            payload = {"tier": "flash", "ocr_mode": "txt", "files": [item]}
+            if task_range is not None:
+                payload["page_range"] = task_range
+            if file_range is not None:
+                item["page_range"] = file_range
+            response = client.post("/v1/tasks", json=payload)
+            assert response.status_code == 202, response.text
+            task = response.json()
+            uploads = pending_files(task)
+            if index == 0:
+                (file,) = uploads
+                upload = file["upload"]
+                response = client.put(upload["url"], content=data, headers=upload["headers"])
+                assert response.status_code == 200, response.text
+            else:
+                assert uploads == []
+            completed = _wait(client, task)
+            assert completed["status"] == "completed", completed
+            download = client.get(completed["files"][0]["result_url"])
+            assert download.status_code == 200, download.text
+            middle = json.loads(_members(download.content)["middle_json.json"])
+            assert [page["page_idx"] for page in middle["pages"]] == expected, (task_range, file_range)
+            assert [page_text(page) for page in middle["pages"]] == [f"PAGE-{idx + 1}" for idx in expected]
+            assert middle["is_full_document"] is (expected == full)
+            expected_usage += len(expected)
+
+    parser = api_client.MinerUApiParser(api_url=live_service.url, api_key="test-key", tier="flash", ocr_mode="txt")
+    for page_range, expected in [("", full), ("all", full), ("1-6", full), ("2-5", subset)]:
+        result = parser.parse(source, page_range=page_range)
+        assert [page.page_idx for page in result.pages] == expected, page_range
+        assert [page_text(page.to_dict()) for page in result.pages] == [f"PAGE-{idx + 1}" for idx in expected]
+        assert result.middle_json.is_full_document is (expected == full)
+        expected_usage += len(expected)
+
+    pages_processed = sum(
+        app.state.execution_store.usage("registered").current.pages_processed for app in live_service.execution_apps
+    )
+    assert pages_processed == expected_usage
 
 
 @pytest.mark.parametrize("document", ["html", "pdf"])
@@ -1016,6 +1093,11 @@ def test_client_does_not_renew_expired_upload(cloud: _CloudState, tmp_path: Path
     assert result.returncode == 1, result.stdout + result.stderr
     assert len(cloud.tasks) == 1 and cloud.upload_attempts == {"cloud_1/file-cloud_1-1": 1}
     assert not (tmp_path / "results/file-cloud_1-1/a.zip").exists()
+
+
+def test_sdk_default_poll_interval() -> None:
+    """线上同步和异步客户端共享一秒的默认轮询间隔。"""
+    assert api_client._POLL_INTERVAL_SECONDS == 1
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])

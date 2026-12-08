@@ -1,4 +1,4 @@
-"""上传级输入准备及文件租期；解析结果不拥有第二份预览文档。"""
+"""上传级输入准备及文件租期，供同一上传的多次解析复用。"""
 
 from __future__ import annotations
 
@@ -9,7 +9,12 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from docvortex.schema import DocumentProperties
+
 from ...filetypes import IMAGE_EXTENSIONS, PDF_EXTENSIONS
+from ...integrations.docvortex import read_source_properties
+from ...parser.pagination import prepare_image_for_mineru, prepare_pdf_for_mineru
+from ...utils.atomic_file import atomic_output_path
 from .conversion import await_task_completion, run_sync_output
 
 if TYPE_CHECKING:
@@ -27,6 +32,10 @@ class PreparedSource:
     parse_path: Path
     preview_pdf_path: Path | None
     file_suffix: str
+
+    def read_pdf_properties(self) -> DocumentProperties:
+        """从租期内的上传原件读取属性，保留派生 PDF 重写前的标题、作者和页数。"""
+        return read_source_properties(self.source_path.read_bytes(), "pdf")
 
     def as_state(self) -> dict[str, str]:
         """转成纯字符串记录，不传递 PDFium 句柄或文件内容。"""
@@ -62,13 +71,20 @@ def prepare_source(path: Path, *, source_id: str, output_root: Path) -> Prepared
         source = root / path.name
         shutil.copyfile(path, source)
         suffix = path.suffix.lower().lstrip(".")
-        preview = source if suffix in PDF_EXTENSIONS else None
-        if suffix in IMAGE_EXTENSIONS:
-            from docvortex.document.pdf import PDFDocument
-
-            preview = root / f"{path.stem}.pdf"
-            with PDFDocument.from_image(source.read_bytes()) as document:
-                preview.write_bytes(document.bytes)
+        preview = None
+        if suffix in IMAGE_EXTENSIONS or suffix in PDF_EXTENSIONS:
+            if suffix in IMAGE_EXTENSIONS:
+                prepared = prepare_image_for_mineru(source.read_bytes())
+                preview = root / f"{path.stem}.pdf"
+            else:
+                prepared = prepare_pdf_for_mineru(source.read_bytes())
+                preview = root / f"{path.stem}.paginated.pdf" if prepared.paginated else source
+            if preview != source:
+                with atomic_output_path(preview) as temporary:
+                    temporary.write_bytes(prepared.pdf_bytes)
+            if prepared.paginated and prepared.plan_json is not None:
+                with atomic_output_path(root / f"{path.stem}.pagination.json") as temporary:
+                    temporary.write_text(prepared.plan_json, encoding="utf-8")
         return PreparedSource(source_id, root, path, source, preview or source, preview, suffix)
     except BaseException:
         shutil.rmtree(root, ignore_errors=True)

@@ -191,8 +191,10 @@ def test_compaction_merges_page_geometry_with_latest_content(tmp_path: Path) -> 
     assert len(list(tmp_path.rglob("*.json"))) == 2
     before = deepcopy(envelope)
     written = compaction._write_compacted_json_files(sha, "standard", ["1-3"], 2, pages_by_index, envelope)
-    assert written is not None and len(written) == 1
-    replayed = MiddleJson.from_json(Path(next(iter(written))).read_text())
+    assert written is not None and set(written) == {"1-3"}
+    path, timestamp = written["1-3"]
+    assert path == parse_batch_json_path(str(tmp_path), sha, "standard", "1-3", timestamp)
+    replayed = MiddleJson.from_json(Path(path).read_text())
     assert replayed.extensions == envelope["extensions"]
     assert envelope == before
     assert len(PdfReader(BytesIO(render_pdf(replayed, layout=PdfLayout.ORIGINAL))).pages) == 3
