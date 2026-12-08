@@ -300,6 +300,7 @@ def test_right_delimiter_moves_with_attached_scripts(scripts: str) -> None:
 @pytest.mark.parametrize("suffix", [
     r"^{\left[a\right]}", r"^\begin{m}", r"^\end{m}", r"^\\", "^{x",
     r"^\frac{1}{\left(2\right)}", r"^\frac{1}{2", r"^\sqrt[\left(3\right)]{2}", r"^\sqrt[3{2}",
+    r"^\frac{1}", r"^\mathrm", r"^\sqrt[3]", r"_\frac1\customsym", r"^\mathrm\sqrt{2}", r"^\frac1\\",
 ])
 def test_right_delimiter_leaves_unsafe_script_arguments(suffix: str) -> None:
     """验证含独立配对、环境、换行命令或未闭合的上下标留在原组。"""
@@ -316,6 +317,104 @@ def test_right_delimiter_leaves_independent_square_brackets() -> None:
     """验证无花括号实参时，只移动作为上标的控制词。"""
     source = r"\frac{\left(x}{y\right)^\alpha [z]}"
     assert mfr_utils.fix_left_right_pairs(source) == r"\frac{\left(x\right)^\alpha}{y [z]}"
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (r"\frac{\left(x}{y\right)^\alpha{z}}", r"\frac{\left(x\right)^\alpha}{y{z}}"),
+        (r"\frac{\left(x}{y^2\right)^\top{z}}", r"\frac{\left(x\right)^\top}{y^2{z}}"),
+        (r"\frac{\left(x}{y\right)^\infty{z}}", r"\frac{\left(x\right)^\infty}{y{z}}"),
+        (r"\frac{\left(x}{y\right)^\mathrm{T}{z}}", r"\frac{\left(x\right)^\mathrm{T}}{y{z}}"),
+        (r"\frac{\left(x}{y\right)^\frac{1}{2}{z}}", r"\frac{\left(x\right)^\frac{1}{2}}{y{z}}"),
+        (r"\frac{\left(x}{y\right)^\sqrt[3]{2}{z}}", r"\frac{\left(x\right)^\sqrt[3]{2}}{y{z}}"),
+        (r"\frac{\left(x}{y^2\right)^\frac12}", r"\frac{\left(x\right)^\frac12}{y^2}"),
+        (r"\frac{\left(x}{y^2\right)^\sqrt 2}", r"\frac{\left(x\right)^\sqrt 2}{y^2}"),
+        (r"\frac{\left(x}{y\right)^\frac\alpha\beta{z}}", r"\frac{\left(x\right)^\frac\alpha\beta}{y{z}}"),
+        (r"\frac{\left(x}{y\right)_\xrightarrow[a]\%{z}}", r"\frac{\left(x\right)_\xrightarrow[a]\%}{y{z}}"),
+        (r"\frac{\left(x}{y\right)^\customcmd{z}}", r"\frac{\left(x\right)}{y^\customcmd{z}}"),
+        (r"\frac{\left(x}{y\right)^\customcmd[a]{z}}", r"\frac{\left(x\right)}{y^\customcmd[a]{z}}"),
+        (r"\frac{\left(x}{y\right)_\customcmd {z}}", r"\frac{\left(x\right)}{y_\customcmd {z}}"),
+        (r"\frac{\left(x}{y\right)^\customsym + 1}", r"\frac{\left(x\right)^\customsym}{y + 1}"),
+    ],
+)
+def test_right_delimiter_respects_script_command_arity(source: str, expected: str) -> None:
+    """验证移动上下标时只取命令自身的参数，未知命令与其可能的参数一起保留在原组。"""
+    assert mfr_utils.fix_latex_left_right(source) == expected
+
+
+@pytest.mark.parametrize(("moved", "kept"), [
+    (r"^\cfrac[l]{1}{2}", ""),
+    (r"^\textcolor[RGB]{1,2,3}{a}", "{z}"),
+    (r"^\cfrac12", "{z}"),
+    (r"^\textcolor{red}{a}", "{z}"),
+    ("^\\cfrac%opt\n[l]%num\n{1}%den\n{2}", "{z}"),
+    (r"^\frac12", "_\\customcmd%\n{R}"),
+    ("^\\frac12_\\Bbb%\n{R}", ""),
+    ("%script\n^%arg\n\\bold{R}", "{z}"),
+    (r"^\operatorname *{lim}", ""),
+    (r"^\operatorname*{lim}", "{z}"),
+    ("^\\operatorname%star\n*%arg\n{lim}", "{z}"),
+    ("^\\frac1v\u0307", ""),
+    (r"^\frac1\%", "{z}"),
+    ("", r"^\cfrac[l]{1}"),
+    ("", r"^\textcolor[RGB{red}{a}"),
+    ("", r"^\cfrac[\left(l\right)]{1}{2}"),
+])
+def test_right_delimiter_keeps_script_arguments_intact(moved: str, kept: str) -> None:
+    """验证可选参数、注释、星号和组合重音均随所属记号移动，后续独立内容留在原组。"""
+    source = r"\frac{\left(x}{y\right)" + moved + kept + "}"
+    assert mfr_utils.fix_latex_left_right(source) == r"\frac{\left(x\right)" + moved + "}{y" + kept + "}"
+
+
+@pytest.mark.parametrize(("base", "suffix"), [
+    ("y^2", r"^\customcmd{R}"),
+    ("y^2", r"^{\left[3\right]}"),
+    ("y^{2}", r"^\customcmd{R}"),
+    ("y^2_i ", r"^\customcmd{R}"),
+    ("y'", r"^\customcmd{R}"),
+    (r"y_\alpha", r"_\customcmd{R}"),
+    (r"y^\%", r"^\customcmd{R}"),
+    (r"y_i", r"^2_\customcmd{R}"),
+    ("y^{2%}\n}%note\n", r"^\customcmd{R}"),
+])
+def test_rejected_script_keeps_visible_delimiter_as_base(base: str, suffix: str) -> None:
+    """验证前一底符已有同类上下标时，仅移除伸缩命令，所有上下标仍有原来的底符。"""
+    source = r"\frac{\left(x}{" + base + r"\right)" + suffix + "}"
+    expected = r"\frac{(x}{" + base + ")" + suffix + "}"
+    assert mfr_utils.fix_latex_left_right(source) == expected
+    assert mfr_utils.fix_latex_left_right(expected) == expected
+
+
+@pytest.mark.parametrize("base", ["y", "y_i", "y^{2}z", r"y\^2", "{y^2}", "y% ^2\n", r"\verb|y^2|"])
+def test_rejected_script_moves_delimiter_when_base_allows_it(base: str) -> None:
+    """验证仅当前底符的同类上下标阻止移动，组内、注释及逐字文本中的记号均忽略。"""
+    suffix = r"^\customcmd{R}"
+    assert mfr_utils.fix_latex_left_right(r"{\left(x}" + base + r"\right)" + suffix) == (
+        r"{\left(x\right)}" + base + suffix
+    )
+
+
+@pytest.mark.parametrize("cmd", [r"\Bbb", r"\bold"])
+def test_font_alias_script_moves_off_scripted_base(cmd: str) -> None:
+    """验证已知字体别名只取一个参数，即使原组已有上标也能完整移动。"""
+    source = r"\frac{\left(x}{y^2\right)^" + cmd + "{R}}"
+    assert mfr_utils.fix_latex_left_right(source) == r"\frac{\left(x\right)^" + cmd + "{R}}{y^2}"
+
+
+def test_rejected_script_strips_null_left_delimiter() -> None:
+    """验证原地保留可见右分隔符时移除左侧空点，并保留注释及控制词边界。"""
+    source = r"{\alpha\left." + r"x}y^2\right\rangle^\customcmd{R}"
+    assert mfr_utils.fix_latex_left_right(source) == r"{\alpha x}y^2\rangle^\customcmd{R}"
+    source = "{\\left%note\n.x}y^2\\right)^\\customcmd{R}"
+    assert mfr_utils.fix_latex_left_right(source) == "{%note\nx}y^2)^\\customcmd{R}"
+
+
+def test_rejected_script_strips_only_middle_commands_owned_by_pair() -> None:
+    """验证去除伸缩定界符时只处理此配对的中间分隔符，嵌套配对仍可独立伸缩。"""
+    nested = r"\left[a\middle|b\right]"
+    source = r"\frac{\left(x\middle|" + nested + r"\middle.w}{y^2\right)^{\left[3\right]}}"
+    assert mfr_utils.fix_latex_left_right(source) == r"\frac{(x|" + nested + r"w}{y^2)^{\left[3\right]}}"
 
 
 @pytest.mark.parametrize(
