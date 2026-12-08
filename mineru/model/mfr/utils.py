@@ -33,7 +33,7 @@ _ZERO_ARG_SCRIPT_COMMANDS = frozenset({
     r"\pm", r"\mp", r"\times", r"\cdot", r"\partial", r"\nabla", r"\ell", r"\hbar", r"\Re", r"\Im", r"\aleph", r"\wp",
     r"\emptyset", r"\varnothing", r"\neg", r"\lnot", r"\flat", r"\natural", r"\sharp", r"\forall", r"\exists",
     r"\triangle", r"\square", r"\diamond", r"\oplus", r"\otimes", r"\ominus", r"\odot", r"\vee", r"\wedge", r"\cup",
-    r"\cap", r"\in", r"\notin", r"\subset", r"\supset", r"\equiv", r"\sim", r"\approx", r"\cong", r"\propto",
+    r"\cap", r"\in", r"\not", r"\notin", r"\subset", r"\supset", r"\equiv", r"\sim", r"\approx", r"\cong", r"\propto",
     r"\parallel", r"\angle", r"\degree", r"\dots", r"\ldots", r"\cdots",
 })
 _OPAQUE_COMMAND = re.compile(r"\\(verb|url|href)(?![a-zA-Z])")
@@ -42,7 +42,7 @@ _MACRO_DEF_COMMANDS = frozenset({
     r"\newcommand", r"\renewcommand", r"\providecommand", r"\newenvironment", r"\renewenvironment",
     r"\DeclareMathOperator",
 })
-_ENVIRONMENT_COMMAND = re.compile(r"\\(begin|end)(?=\s*\{)")
+_ENVIRONMENT_COMMAND = re.compile(r"\\(begin|end)(?![a-zA-Z])")
 _CONTROL_SYMBOL_DELIMITERS = frozenset({r"\{", r"\}", r"\|"})
 _CONTROL_WORD_DELIMITERS = frozenset({
     r"\langle", r"\rangle", r"\lang", r"\rang", r"\lfloor", r"\rfloor", r"\lceil", r"\rceil",
@@ -344,10 +344,10 @@ def _read_required_script_arg(text: str, pos: int, limit: int) -> int | None:
 
 
 def _control_word_script_end(text: str, word: re.Match[str], limit: int) -> int | None:
-    """按上下标控制词的参数个数确定移动终点，参数个数不明且后接分组时保留原位。"""
+    """按上下标控制词的参数个数确定移动终点，参数个数不明时保留原位。"""
     cmd = word[0]
     cursor = word.end()
-    if cursor > limit or cmd in (r"\left", r"\right", r"\begin", r"\end"):
+    if cursor > limit:
         return None
     if cmd in _OPTIONAL_ONE_ARG_SCRIPT_COMMANDS or cmd in _OPTIONAL_TWO_ARG_SCRIPT_COMMANDS:
         scan = _skip_trivia(text, cursor)
@@ -367,12 +367,29 @@ def _control_word_script_end(text: str, word: re.Match[str], limit: int) -> int 
         return _read_required_script_arg(text, cursor, limit)
     if cmd in _ZERO_ARG_SCRIPT_COMMANDS:
         return cursor
-    scan = _skip_trivia(text, cursor)
-    return None if scan < len(text) and text[scan] in "{[" else cursor
+    return None
 
 
-def _extend_attached_scripts(text: str, pos: int, limit: int | None = None) -> tuple[int, str | None]:
-    """返回可随分隔符移动的末尾，以及首个不能移动的上下标符号。"""
+def _rejected_script_kinds(text: str, kind: str, word: re.Match[str] | None, limit: int) -> frozenset[str]:
+    """跳过原地保留的控制词及其成组参数，识别紧随其后的另一类上下标。"""
+    rejected = {kind}
+    if word and word[0] not in {r"\left", r"\right", r"\begin", r"\end"}:
+        scan = _skip_trivia(text, word.end())
+        while scan < limit and text[scan] in "{[":
+            if text[scan] == "{":
+                end = _find_exit_to_depth(text, scan + 1, 1, 0)
+            else:
+                end = _optional_script_argument_end(text, scan, limit)
+            if end is None or end > limit:
+                break
+            scan = _skip_trivia(text, end)
+        if scan < limit and text[scan] in "^_'":
+            rejected.add("^" if text[scan] == "'" else text[scan])
+    return frozenset(rejected)
+
+
+def _extend_attached_scripts(text: str, pos: int, limit: int | None = None) -> tuple[int, frozenset[str]]:
+    """返回可随分隔符移动的末尾，以及留在原处的上下标类型。"""
     end = pos
     limit = len(text) if limit is None else min(limit, len(text))
     while end < limit:
@@ -387,16 +404,16 @@ def _extend_attached_scripts(text: str, pos: int, limit: int | None = None) -> t
         script_char = text[scan]
         scan = _skip_trivia(text, scan + 1)
         if scan >= limit:
-            return end, script_char
+            return end, frozenset({script_char})
         word = _CONTROL_WORD.match(text, scan)
         if word:
             arg_end = _control_word_script_end(text, word, limit)
         else:
             arg_end = _read_required_script_arg(text, scan, limit)
         if arg_end is None:
-            return end, script_char
+            return end, _rejected_script_kinds(text, script_char, word, limit)
         end = arg_end
-    return end, None
+    return end, frozenset()
 
 
 def _has_preceding_script(text: str, pos: int, script_char: str, *, group_start: int = 0) -> bool:
@@ -421,6 +438,11 @@ def _has_preceding_script(text: str, pos: int, script_char: str, *, group_start:
                     arg_end = _find_exit_to_depth(text, arg + 1, 1, 0)
                 elif word := _CONTROL_WORD.match(text, arg):
                     arg_end = _control_word_script_end(text, word, pos)
+                    if arg_end is None:
+                        next_tok = _skip_trivia(text, word.end())
+                        if next_tok == pos or (next_tok < pos and text[next_tok] in "^_'"):
+                            # 控制词后紧跟右定界符或另一上下标时，把它计入同一底符的上下标。
+                            arg_end = word.end()
                 else:
                     arg_end = _read_required_script_arg(text, arg, pos)
                 if arg_end is None or arg_end > pos:
@@ -493,6 +515,7 @@ def fix_left_right_pairs(latex_formula: str) -> str:
     close_positions: list[int | None] = [None] * len(pairs)
     adjustments: list[tuple[int, int, int]] = []
     removed: set[int] = set()
+    empty_base_positions: set[int] = set()
     for idx, pair in enumerate(pairs):
         if pair.right is None:
             continue
@@ -522,7 +545,7 @@ def fix_left_right_pairs(latex_formula: str) -> str:
                         if exit_pos is not None:
                             # 连续花括号可能是同一命令的后续参数，闭合点应越过整个参数组。
                             while exit_pos < target:
-                                brace_pos = _skip_whitespace(latex_formula, exit_pos)
+                                brace_pos = _skip_trivia(latex_formula, exit_pos)
                                 if brace_pos >= target or latex_formula[brace_pos] != "{":
                                     break
                                 group_end = _find_exit_to_depth(latex_formula, brace_pos + 1, 1, 0)
@@ -537,17 +560,17 @@ def fix_left_right_pairs(latex_formula: str) -> str:
             next_command = command_positions[next_idx]
             script_limit = next_command if script_limit is None else min(script_limit, next_command)
         move_end, rejected = _extend_attached_scripts(latex_formula, right_end, limit=script_limit)
-        if (
-            rejected is not None and right_has_delim and latex_formula[right_end - 1] != "."
-            and _has_preceding_script(latex_formula, right_pos, rejected, group_start=right_group + 1)
-        ):
-            # 可见的右分隔符留作上下标的底符，避免与前一底符已有的上下标冲突。
-            removed.update(range(pair.left_pos, pair.left_pos + len(r"\left")))
-            if pair.left_has_delim and latex_formula[pair.left_end - 1] == ".":
-                removed.add(pair.left_end - 1)
-            removed.update(range(right_pos, right_pos + len(r"\right")))
-            removed.update(middle_positions.get(idx, ()))
-            continue
+        if any(_has_preceding_script(latex_formula, right_pos, kind, group_start=right_group + 1) for kind in rejected):
+            if right_has_delim and latex_formula[right_end - 1] != ".":
+                # 可见的右分隔符留作上下标的底符，避免与前一底符已有的上下标冲突。
+                removed.update(range(pair.left_pos, pair.left_pos + len(r"\left")))
+                if pair.left_has_delim and latex_formula[pair.left_end - 1] == ".":
+                    removed.add(pair.left_end - 1)
+                removed.update(range(right_pos, right_pos + len(r"\right")))
+                removed.update(middle_positions.get(idx, ()))
+                continue
+            # 空分隔符仍需移动以闭合配对，给留在原处的上下标补上独立底符。
+            empty_base_positions.add(right_pos)
         adjustments.append((right_pos, move_end, target))
         close_positions[idx] = target
 
@@ -566,6 +589,8 @@ def fix_left_right_pairs(latex_formula: str) -> str:
         if index in insertions:
             result.extend(insertions[index])
             needs_boundary_check = True
+        if index in empty_base_positions:
+            result.append("{}")
         if index in removed:
             needs_boundary_check = True
             continue
@@ -609,7 +634,10 @@ def find_group_end(text: str, pos: int, depth: int) -> int:
                     return i
                 i += 2
                 continue
-            if current_depth == depth and (match := _ENVIRONMENT_COMMAND.match(text, i)):
+            if (
+                current_depth == depth and (match := _ENVIRONMENT_COMMAND.match(text, i))
+                and text.startswith("{", _skip_trivia(text, match.end()))
+            ):
                 if match[1] == "begin":
                     env_depth += 1
                 elif env_depth == 0:

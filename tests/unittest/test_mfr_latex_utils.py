@@ -227,6 +227,12 @@ def test_default_left_right_inserts_null_before_invalid_unicode(char: str) -> No
         (r"\left({x\right)}\&\ending{x}", r"\left({x}\&\ending{x}\right)"),
         (r"\left( {x \right)", r"\left( {x \right)"),
         (r"\left({x\right)}\begin {matrix} a & b", r"\left({x\right)}\begin {matrix} a & b"),
+        ("{\\left(\\begin%comment\n{matrix}a&b\\end {matrix}x}y\\right)",
+         "{\\left(\\begin%comment\n{matrix}a&b\\end {matrix}x\\right)}y"),
+        ("{\\left(\\begin{matrix}a&b\\end%comment\n{matrix}x}y\\right)",
+         "{\\left(\\begin{matrix}a&b\\end%comment\n{matrix}x\\right)}y"),
+        ("{\\left(\\begin{matrix}a&b\\end%comment\n{matrix}x&z}y\\right)",
+         "{\\left(\\begin{matrix}a&b\\end%comment\n{matrix}x\\right)&z}y"),
     ],
 )
 def test_left_right_respects_alignment_and_environment_boundaries(source: str, expected: str) -> None:
@@ -245,6 +251,7 @@ def test_left_right_respects_alignment_and_environment_boundaries(source: str, e
         ("\\left%note\n(x\\right)", "\\left%note\n(x\\right)"),
         ("x\\right %first\n%second\n .y", "x %first\n%second\n y"),
         (r"\left({x\right)}%tail", r"\left({x}\right)%tail"),
+        ("\\left(\\frac{x\\right)}%note\n{y}+\\left[z\\right]", "\\left(\\frac{x}%note\n{y}\\right)+\\left[z\\right]"),
         (r"{\left({x\right)}%tail", r"{\left({x\right)}%tail"),
     ],
 )
@@ -260,6 +267,7 @@ def test_left_right_preserves_comments(source: str, expected: str) -> None:
         (r"\left(\verb*+\right){+x\right)", r"\left(\verb*+\right){+x\right)"),
         (r"\left({x\right)}\verb|&|y", r"\left({x}\verb|&|y\right)"),
         (r"\left(\url{a%20b}\right)", r"\left(\url{a%20b}\right)"),
+        ("\\href%\n{\\frac{\\left(x}{y\\right)}}", "\\href%\n{\\frac{\\left(x\\right)}{y}}"),
         (r"\url{\right)}", r"\url{\right)}"),
         (r"\href{\left(}{x}", r"\href{\left(}{x}"),
         (r"\left(\href{https://example.com/a%20b}{x}\right)", r"\left(\href{https://example.com/a%20b}{x}\right)"),
@@ -323,6 +331,7 @@ def test_right_delimiter_leaves_independent_square_brackets() -> None:
     ("source", "expected"),
     [
         (r"\frac{\left(x}{y\right)^\alpha{z}}", r"\frac{\left(x\right)^\alpha}{y{z}}"),
+        (r"\frac{\left(x}{y\right)^\not\in A}", r"\frac{\left(x\right)^\not}{y\in A}"),
         (r"\frac{\left(x}{y^2\right)^\top{z}}", r"\frac{\left(x\right)^\top}{y^2{z}}"),
         (r"\frac{\left(x}{y\right)^\infty{z}}", r"\frac{\left(x\right)^\infty}{y{z}}"),
         (r"\frac{\left(x}{y\right)^\mathrm{T}{z}}", r"\frac{\left(x\right)^\mathrm{T}}{y{z}}"),
@@ -335,7 +344,8 @@ def test_right_delimiter_leaves_independent_square_brackets() -> None:
         (r"\frac{\left(x}{y\right)^\customcmd{z}}", r"\frac{\left(x\right)}{y^\customcmd{z}}"),
         (r"\frac{\left(x}{y\right)^\customcmd[a]{z}}", r"\frac{\left(x\right)}{y^\customcmd[a]{z}}"),
         (r"\frac{\left(x}{y\right)_\customcmd {z}}", r"\frac{\left(x\right)}{y_\customcmd {z}}"),
-        (r"\frac{\left(x}{y\right)^\customsym + 1}", r"\frac{\left(x\right)^\customsym}{y + 1}"),
+        (r"\frac{\left(x}{y\right)^\customsym + 1}", r"\frac{\left(x\right)}{y^\customsym + 1}"),
+        (r"{\left(x}y\right)^\customop\alpha", r"{\left(x\right)}y^\customop\alpha"),
     ],
 )
 def test_right_delimiter_respects_script_command_arity(source: str, expected: str) -> None:
@@ -369,6 +379,12 @@ def test_right_delimiter_keeps_script_arguments_intact(moved: str, kept: str) ->
 
 @pytest.mark.parametrize(("base", "suffix"), [
     ("y^2", r"^\customcmd{R}"),
+    ("y^2", r"^\customsym + 1"),
+    (r"y^\customsym", r"^\customcmd{R}"),
+    (r"y^\clubsuit_i", r"^{\left[3\right]}"),
+    ("y_i", r"^\clubsuit_j"),
+    ("y^2", r"_\clubsuit'"),
+    ("y_i", "^\\customcmd[a{]}]%note\n{b}_j"),
     ("y^2", r"^{\left[3\right]}"),
     ("y^{2}", r"^\customcmd{R}"),
     ("y^2_i ", r"^\customcmd{R}"),
@@ -393,6 +409,23 @@ def test_rejected_script_moves_delimiter_when_base_allows_it(base: str) -> None:
     assert mfr_utils.fix_latex_left_right(r"{\left(x}" + base + r"\right)" + suffix) == (
         r"{\left(x\right)}" + base + suffix
     )
+
+
+@pytest.mark.parametrize("cmd", [
+    r"\mathord", r"\mathop", r"\mathbin", r"\mathrel", r"\mathopen", r"\mathclose", r"\mathpunct", r"\mathinner",
+    r"\pmb",
+])
+def test_unbraced_function_script_stays_in_original_group(cmd: str) -> None:
+    """验证不能作为无括号上标的函数与后续符号一起留在原组。"""
+    script = "^" + cmd + r"\alpha"
+    assert mfr_utils.fix_latex_left_right(r"{\left(x}y\right)" + script) == r"{\left(x\right)}y" + script
+
+
+@pytest.mark.parametrize("delimiter", [".", ""])
+def test_rejected_script_gets_empty_base_after_null_right_delimiter(delimiter: str) -> None:
+    """验证移动空分隔符时为冲突的上标保留独立底符。"""
+    source = r"\frac{\left(x}{y^2\right" + delimiter + r"^\clubsuit}"
+    assert mfr_utils.fix_latex_left_right(source) == r"\frac{\left(x\right.}{y^2{}^\clubsuit}"
 
 
 @pytest.mark.parametrize("cmd", [r"\Bbb", r"\bold"])
