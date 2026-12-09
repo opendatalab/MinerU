@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import zipfile
@@ -699,6 +700,44 @@ def test_compaction_removes_only_evicted_sidecars(tmp_path: Path) -> None:
     asyncio.run(scenario())
 
 
+def _failed_image_browser_state(path: Path, receipt_json: str, *, node: str) -> dict[str, object]:
+    """把真实准备回执交给前端脚本，读取预览提示、就绪路径和转换按钮状态。"""
+    script = """
+        const fs = require("node:fs");
+        const vm = require("node:vm");
+        const path = process.argv[1];
+        const resource = name => fs.readFileSync(name, "utf8");
+        // DOM 替身只记录实际挂载的节点，固定随机字节以重放同一张准备票据。
+        const host = { replaceChildren(node) { this.child = node; } };
+        const context = vm.createContext({
+            document: {
+                querySelector: selector => selector === ".mineru-pdf-host" ? host : null,
+                createElement: () => ({ setAttribute(key, value) { this[key] = value; } }),
+            },
+            crypto: { getRandomValues: bytes => bytes.fill(0xaa) },
+            window: { addEventListener() {}, __mineruI18n: { text: key => key, message: value => value } },
+        });
+        const preview = vm.runInContext(resource("gradio_pdf_preview.js"), context);
+        const range = vm.runInContext(resource("gradio_page_range.js")
+            .replace("__MINERU_PAGE_RANGE_MODEL__", resource("gradio_page_range_model.js")), context);
+        preview("prepare", { path });
+        const sourceReady = preview("prepared", fs.readFileSync(0, "utf8"));
+        const updates = range(["flash"], [], ["png"], null, path, 0, "{}", "{}", "{}", "{}", sourceReady);
+        console.log(JSON.stringify({ sourceReady, role: host.child.role, text: host.child.textContent,
+            interactive: updates[4].interactive }));
+    """
+    result = subprocess.run(
+        [node, "-e", script, str(path)],
+        cwd=Path(__file__).resolve().parents[2] / "mineru" / "resources",
+        input=receipt_json,
+        text=True,
+        encoding="utf-8",
+        stdout=subprocess.PIPE,
+        check=True,
+    )
+    return json.loads(result.stdout)
+
+
 @pytest.mark.parametrize(
     ("name", "pages"), [("long.pdf", 4), ("long.png", 4), ("single.png", 1), ("short.pdf", 1), ("bad.png", 0)]
 )
@@ -727,12 +766,23 @@ def test_gradio_browser_page_metadata_uses_prepared_source(
     request = SimpleNamespace(session_hash="prepared-pages")
     try:
         ticket = json.dumps({"id": "a" * 32, "revision": 1, "path": str(path)})
-        receipt = json.loads(asyncio.run(_callback(app, "prepare_uploaded_source")(str(path), ticket, request)))
+        receipt_json = asyncio.run(_callback(app, "prepare_uploaded_source")(str(path), ticket, request))
+        receipt = json.loads(receipt_json)
+        read_metadata = _callback(app, "read_page_metadata")
         if name == "long.pdf":
             assert receipt["replace_preview"] and receipt["pdf"]["path"].endswith(".paginated.pdf")
-        metadata = json.loads(_callback(app, "read_page_metadata")(str(path), request))
-        assert metadata == {"path": str(path), "page_count": pages, "error": receipt["error"]}
-        assert bool(metadata["error"]) == (pages == 0)
+        if pages:
+            assert receipt["error"] == ""
+            assert json.loads(read_metadata(str(path), request)) == {"path": str(path), "page_count": pages, "error": ""}
+        else:
+            assert receipt["error"] and receipt["pdf"] is None
+            assert json.loads(read_metadata("", request)) == {"path": "", "page_count": 0, "error": ""}
+            # 直接读取失败租约的路径也应返回错误回执，浏览器实际提交的是上面的空路径。
+            direct_metadata = json.loads(read_metadata(str(path), request))
+            assert direct_metadata == {"path": str(path), "page_count": 0, "error": receipt["error"]}
+            if (node := shutil.which("node")) is not None:
+                browser = _failed_image_browser_state(path, receipt_json, node=node)
+                assert browser == {"sourceReady": "", "role": "alert", "text": receipt["error"], "interactive": False}
     finally:
         app.close()
 

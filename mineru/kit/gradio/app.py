@@ -1023,7 +1023,9 @@ def build_gradio_app(
                             return json.dumps({"path": file_path, "page_count": 0, "error": str(error)}, ensure_ascii=False)
                         prepared = task.result()
                         if prepared.output_page_count is not None:
-                            return json.dumps({"path": file_path, "page_count": prepared.output_page_count, "error": ""})
+                            return json.dumps(
+                                {"path": file_path, "page_count": prepared.output_page_count, "error": ""}, ensure_ascii=False
+                            )
                         count_path = str(prepared.parse_path)
             metadata = document_io.pdf_page_metadata(count_path)
             return json.dumps({**metadata, "path": file_path or ""}, ensure_ascii=False)

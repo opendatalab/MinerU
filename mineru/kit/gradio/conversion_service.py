@@ -209,16 +209,9 @@ class ConversionService:
                 single_page_image = prepared.output_page_count == 1
             page_text = ""
             if not single_page_image:
-                try:
-                    page_text = await run_sync_output(
-                        self.document_io.effective_page_range, parse_path, inputs.page_range, max_pages=self.max_pages
-                    )
-                except InvalidRequestError as exc:
-                    # 公共页码解析器返回英文语法错误；保留原始原因并说明本实例的选页限制。
-                    if exc.code == "page_range_invalid" and exc.message.startswith("Invalid page range "):
-                        limit = f"单次最多解析 {self.max_pages} 页。" if self.max_pages else ""
-                        raise InvalidRequestError(exc.code, f"页码范围无效。{limit}{exc}", exc.param) from exc
-                    raise
+                page_text = await run_sync_output(
+                    self.document_io.effective_page_range, parse_path, inputs.page_range, max_pages=self.max_pages
+                )
             result = await self.client.parse_file(
                 parse_path,
                 tier=validated.tier,

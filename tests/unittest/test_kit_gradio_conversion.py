@@ -514,10 +514,14 @@ def test_public_image_range_uses_prepared_pdf(tmp_path: Path, legacy: bool, monk
     async def scenario() -> None:
         """先拒绝超限或语法错误的请求，再通过同一入口检查三个合法选区。"""
         request = SimpleNamespace(session_hash="range-test")
-        for raw in ("all", "1-21", "bad range"):
+        for raw in ("all", "1-21"):
             outputs = await convert(str(source), 0, raw, False, request)
-            assert "单次最多解析 20 页" in outputs[0]
+            assert "单次最多解析 20 页，当前选择了 21 页。" in outputs[0]
             client.parse_file.assert_not_awaited()
+        outputs = await convert(str(source), 0, "bad range", False, request)
+        assert "page_range_invalid" in outputs[0] and "Invalid page range" in outputs[0]
+        assert "单次最多解析 20 页" not in outputs[0]
+        client.parse_file.assert_not_awaited()
         for raw, expected in (("", "1-20"), ("2-21", "2-21"), ("21", "21")):
             outputs = await convert(str(source), 0, raw, True, request)
             state = outputs[6]["prepared_source"]
