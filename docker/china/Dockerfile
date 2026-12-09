@@ -3,7 +3,8 @@
 # Compute Capability version query (https://developer.nvidia.com/cuda-gpus)
 # support x86_64 architecture and ARM(AArch64) architecture
 FROM docker.m.daocloud.io/vllm/vllm-openai:v0.30.0
-# FROM docker.m.daocloud.io/vllm/vllm-openai:v0.30.0-cu129
+# vLLM 0.30.0's CUDA 12.9 image fails to import torchvision on amd64 (https://github.com/vllm-project/vllm/issues/59057).
+# FROM docker.m.daocloud.io/vllm/vllm-openai:v0.29.0-cu129
 
 # Install libgl for opencv support
 RUN apt-get update && \
