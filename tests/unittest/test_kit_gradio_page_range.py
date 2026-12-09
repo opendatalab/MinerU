@@ -17,7 +17,7 @@ from pypdf import PdfWriter
 from typer.testing import CliRunner
 
 from mineru.errors import InvalidRequestError
-from mineru.filetypes import FLASH_ONLY_PARSE_EXTENSIONS, TIERED_PARSE_EXTENSIONS
+from mineru.filetypes import FLASH_ONLY_PARSE_EXTENSIONS, IMAGE_EXTENSIONS, TIERED_PARSE_EXTENSIONS
 from mineru.kit.gradio import app as gradio_app
 from mineru.kit.gradio.i18n import MESSAGES
 from mineru.kit.gradio import page_range as ranges
@@ -391,6 +391,7 @@ def test_frontend_page_range_state_machine() -> None:
             str(Path(__file__).with_suffix(".cjs")),
             json.dumps(sorted(FLASH_ONLY_PARSE_EXTENSIONS)),
             json.dumps(sorted(TIERED_PARSE_EXTENSIONS)),
+            json.dumps(sorted(IMAGE_EXTENSIONS)),
         ],
         input=json.dumps(MESSAGES),
         capture_output=True,

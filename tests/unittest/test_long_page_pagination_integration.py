@@ -215,23 +215,21 @@ def test_gradio_caps_the_previewed_document(tmp_path: Path, ext: str) -> None:
         accepted = await service.execute(ConversionRun("b"), request, public_base_url="http://test.local")
         assert isinstance(accepted, ConversionSuccess)
         assert accepted.output.preview.pdf_path == client.parse_file.await_args.args[0] == source.parse_path
-        if ext == "png":
-            assert client.parse_file.await_args.kwargs["page_range"] == ""
-        else:
+        if ext == "pdf":
             exported = ParseResult.from_json(accepted.output.artifacts.middle_json_path.read_text())
             assert (
                 exported.middle_json.metadata.document.title,
                 exported.middle_json.metadata.document.authors,
                 exported.middle_json.metadata.document.page_count,
             ) == ("Original long PDF", ["Original author"], 1)
-            service.max_pages = 2
-            default = await service.execute(ConversionRun("default"), request, public_base_url="http://test.local")
-            assert isinstance(default, ConversionSuccess)
-            assert client.parse_file.await_args.kwargs["page_range"] == "1-2"
-            selection = ConversionInput(str(path), 0, "3-4", False, "session", source.source_id)
-            subset = await service.execute(ConversionRun("c"), selection, public_base_url="http://test.local")
-            assert isinstance(subset, ConversionSuccess)
-            assert client.parse_file.await_args.kwargs["page_range"] == "3-4"
+        service.max_pages = 2
+        default = await service.execute(ConversionRun("default"), request, public_base_url="http://test.local")
+        assert isinstance(default, ConversionSuccess)
+        assert client.parse_file.await_args.kwargs["page_range"] == "1-2"
+        selection = ConversionInput(str(path), 0, "3-4", False, "session", source.source_id)
+        subset = await service.execute(ConversionRun("c"), selection, public_base_url="http://test.local")
+        assert isinstance(subset, ConversionSuccess)
+        assert client.parse_file.await_args.kwargs["page_range"] == "3-4"
 
     asyncio.run(scenario())
 
@@ -701,20 +699,40 @@ def test_compaction_removes_only_evicted_sidecars(tmp_path: Path) -> None:
     asyncio.run(scenario())
 
 
-def test_gradio_browser_page_metadata_uses_prepared_source(tmp_path: Path) -> None:
-    """浏览器收到分页回执后，滑块显示与预览相同的四页，保留原件作为选择身份。"""
+@pytest.mark.parametrize(
+    ("name", "pages"), [("long.pdf", 4), ("long.png", 4), ("single.png", 1), ("short.pdf", 1), ("bad.png", 0)]
+)
+def test_gradio_browser_page_metadata_uses_prepared_source(
+    tmp_path: Path, name: str, pages: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """就绪回执绑定原上传身份，优先复用已知页数并传递准备错误。"""
+    from mineru.kit.gradio.document_io import LocalGradioDocumentIO
     from test_kit_gradio_conversion import _application, _callback
 
-    path = tmp_path / "long.pdf"
-    path.write_bytes(_pdf())
+    path = tmp_path / name
+    if name == "short.pdf":
+        monkeypatch.setenv("MINERU_LONG_PAGE_PAGINATION", "off")
+    elif pages:
+
+        def no_reread(*args: object) -> None:
+            """已知页数不得再打开派生文件。"""
+            pytest.fail("unexpected metadata lookup")
+
+        monkeypatch.setattr(LocalGradioDocumentIO, "pdf_page_metadata", no_reread)
+    if name.endswith(".pdf"):
+        path.write_bytes(_pdf(height=200 if pages == 1 else 960))
+    else:
+        path.write_bytes(_image(height=120 if pages == 1 else 960) if pages else b"bad")
     app = _application(tmp_path, SimpleNamespace())
     request = SimpleNamespace(session_hash="prepared-pages")
     try:
         ticket = json.dumps({"id": "a" * 32, "revision": 1, "path": str(path)})
         receipt = json.loads(asyncio.run(_callback(app, "prepare_uploaded_source")(str(path), ticket, request)))
-        assert receipt["replace_preview"] and receipt["pdf"]["path"].endswith(".paginated.pdf")
+        if name == "long.pdf":
+            assert receipt["replace_preview"] and receipt["pdf"]["path"].endswith(".paginated.pdf")
         metadata = json.loads(_callback(app, "read_page_metadata")(str(path), request))
-        assert metadata == {"path": str(path), "page_count": 4, "error": ""}
+        assert metadata == {"path": str(path), "page_count": pages, "error": receipt["error"]}
+        assert bool(metadata["error"]) == (pages == 0)
     finally:
         app.close()
 
