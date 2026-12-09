@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import time
 from collections.abc import AsyncIterator, Mapping
 from contextlib import suppress
 from typing import Any
@@ -89,6 +90,7 @@ async def request_upstream(
     headers: Mapping[str, str] | None = None,
     follow_redirects: bool = False,
     timeout: float | httpx.Timeout | None = None,
+    read_deadline: float | None = None,
 ) -> httpx.Response:
     """执行普通 upstream 请求，并把连接失败与超时转成稳定 Router 错误。"""
     generation = worker.generation
@@ -98,16 +100,38 @@ async def request_upstream(
         outgoing_headers["content-type"] = "application/json"
     outgoing_headers.update(headers or {})
     reference = worker.acquire_request()
+    upstream: httpx.Response | None = None
+    active_error: BaseException | None = None
     try:
-        response = await pool.client.request(
-            method,
-            f"{worker.base_url}{path}",
-            json=json_body,
-            content=content,
-            headers=outgoing_headers,
-            follow_redirects=follow_redirects,
-            timeout=httpx.USE_CLIENT_DEFAULT if timeout is None else timeout,
-        )
+        if read_deadline is None:
+            response = await pool.client.request(
+                method,
+                f"{worker.base_url}{path}",
+                json=json_body,
+                content=content,
+                headers=outgoing_headers,
+                follow_redirects=follow_redirects,
+                timeout=httpx.USE_CLIENT_DEFAULT if timeout is None else timeout,
+            )
+        else:
+            upstream_request = pool.client.build_request(
+                method,
+                f"{worker.base_url}{path}",
+                json=json_body,
+                content=content,
+                headers=outgoing_headers,
+                timeout=httpx.USE_CLIENT_DEFAULT if timeout is None else timeout,
+            )
+            upstream = await pool.client.send(upstream_request, stream=True, follow_redirects=follow_redirects)
+            if isinstance(upstream.stream, httpx.AsyncByteStream) and not upstream.is_closed:
+                upstream.stream = _CloseProtectedStream(upstream.stream, read_deadline=read_deadline)
+            if not upstream.is_closed and read_deadline <= time.monotonic():
+                raise RouterProxyError(504, "upstream_timeout", f"Upstream {worker.worker_id} timed out")
+            try:
+                await upstream.aread()
+            except TimeoutError as exc:
+                raise RouterProxyError(504, "upstream_timeout", f"Upstream {worker.worker_id} timed out") from exc
+            response = upstream
         if response.status_code == 503 and worker.generation == generation:
             try:
                 if (response.json().get("error") or {}).get("code") == "engine_dead":
@@ -116,11 +140,30 @@ async def request_upstream(
                 pass
         return response
     except httpx.TimeoutException as exc:
-        raise RouterProxyError(504, "upstream_timeout", f"Upstream {worker.worker_id} timed out") from exc
+        active_error = RouterProxyError(504, "upstream_timeout", f"Upstream {worker.worker_id} timed out")
+        raise active_error from exc
     except httpx.HTTPError as exc:
-        raise RouterProxyError(502, "upstream_unavailable", f"Upstream {worker.worker_id} is unavailable") from exc
+        active_error = RouterProxyError(502, "upstream_unavailable", f"Upstream {worker.worker_id} is unavailable")
+        raise active_error from exc
+    except BaseException as exc:
+        # 保留首次取消或读取失败，避免关闭响应时的传输错误覆盖它。
+        active_error = exc
+        raise
     finally:
-        reference.release()
+        try:
+            if upstream is not None and not upstream.is_closed:
+                await _close_upstream_response(upstream)
+        except asyncio.CancelledError:
+            if not isinstance(active_error, asyncio.CancelledError):
+                raise
+        except httpx.TimeoutException as exc:
+            if active_error is None:
+                raise RouterProxyError(504, "upstream_timeout", f"Upstream {worker.worker_id} timed out") from exc
+        except httpx.HTTPError as exc:
+            if active_error is None:
+                raise RouterProxyError(502, "upstream_unavailable", f"Upstream {worker.worker_id} is unavailable") from exc
+        finally:
+            reference.release()
 
 
 async def _drain_shielded(task: asyncio.Task[Any], *, propagate_task_error: bool = True) -> None:
@@ -134,7 +177,7 @@ async def _drain_shielded(task: asyncio.Task[Any], *, propagate_task_error: bool
                 if cancelled_exc is None:
                     cancelled_exc = exc
     if not task.cancelled():
-        if propagate_task_error:
+        if propagate_task_error and cancelled_exc is None:
             task.result()
         else:
             task.exception()
@@ -152,9 +195,10 @@ async def _close_upstream_response(upstream: httpx.Response | httpx.AsyncByteStr
 class _CloseProtectedStream(httpx.AsyncByteStream):
     """保护 HTTPX 在正文读完时触发的自动关闭，包括读取错误响应的路径。"""
 
-    def __init__(self, stream: httpx.AsyncByteStream) -> None:
+    def __init__(self, stream: httpx.AsyncByteStream, *, read_deadline: float | None = None) -> None:
         """保留原始字节流及其连接归还逻辑。"""
         self._stream = stream
+        self._read_deadline = read_deadline
         self._reader_task: asyncio.Task[None] | None = None
         self._receive_stream: MemoryObjectReceiveStream[bytes] | None = None
         self._read_scope: anyio.CancelScope | None = None
@@ -170,9 +214,15 @@ class _CloseProtectedStream(httpx.AsyncByteStream):
                 self._read_scope = scope
                 if self._stop_requested:
                     scope.cancel()
-                iterator = self._stream.__aiter__()
-                async for chunk in iterator:
-                    await send_stream.send(chunk)
+                remaining: float | None = None
+                if self._read_deadline is not None:
+                    remaining = self._read_deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise TimeoutError("Upstream response body timed out")
+                with anyio.fail_after(remaining):
+                    iterator = self._stream.__aiter__()
+                    async for chunk in iterator:
+                        await send_stream.send(chunk)
         except BaseException as exc:
             self._read_error = exc
         finally:

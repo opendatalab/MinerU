@@ -7,7 +7,7 @@ import copy
 import secrets
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from dataclasses import replace
 from typing import Any
 from urllib.parse import SplitResult, quote, unquote, urljoin, urlsplit
@@ -36,6 +36,7 @@ from ...tasks.service import TERMINAL_TASK_STATUSES, file_chunks, resolve_task_t
 from ...utils.async_utils import drain_future
 from .proxy import (
     RouterProxyError,
+    _drain_shielded,
     request_upstream,
     require_worker_generation,
     rewrite_file_payload,
@@ -79,11 +80,14 @@ async def _worker_request(
     json_body: dict[str, Any] | None = None,
     headers: Mapping[str, str] | None = None,
     timeout: float | httpx.Timeout | None = None,
+    read_deadline: float | None = None,
 ) -> httpx.Response:
     """把网络错误转换成共享 tasks 错误，监控阶段可识别临时失败并继续查询。"""
     try:
         return await request_upstream(
-            pool, worker, method, path, request=request, content=content, json_body=json_body, headers=headers, timeout=timeout
+            pool, worker, method, path,
+            request=request, content=content, json_body=json_body, headers=headers, timeout=timeout,
+            read_deadline=read_deadline,
         )
     except RouterProxyError as exc:
         raise_api_error(exc.status_code, code=exc.code, message=exc.message, param=exc.param)
@@ -601,24 +605,27 @@ def _clear_local_lease(registry: ResourceRegistry, route: ExecutionRoute) -> Non
 
 
 async def maintain_task_result_leases(registry: ResourceRegistry, pool: WorkerPool, *, release: bool = False) -> None:
-    """按 worker 隔离续租，并按本轮剩余预算为每次请求设置传输超时。"""
+    """按节点和单次续租的剩余预算设置传输超时与正文读取截止时间。"""
     groups: dict[str, list[ExecutionRoute]] = {}
     for route in registry.list("job", include_expired=True):
         # 父任务运行或等待外部租约时尚无本地保留期限，但下游结果同样需要持续保护。
         if route.lease.held:
             groups.setdefault(route.worker_id, []).append(route)
+    if not groups:
+        return
 
     async def maintain_worker(worker_id: str, routes: list[ExecutionRoute]) -> None:
         """按最近尝试时间公平轮转；单请求和整轮分别限时，慢任务不会持续占据队首。"""
         worker = pool.get(worker_id)
         routes.sort(key=lambda route: route.lease.attempted_at)
-        deadline = time.monotonic() + _TASK_LEASE_REFRESH_TIMEOUT_SECONDS
+        round_deadline = time.monotonic() + _TASK_LEASE_REFRESH_TIMEOUT_SECONDS
         try:
             for route in routes:
                 now = time.monotonic()
-                remaining = deadline - now
+                remaining = round_deadline - now
                 if remaining <= 0:
                     break
+                budget = min(_TASK_LEASE_REQUEST_TIMEOUT_SECONDS, remaining)
                 until = route.lease.retain_until
                 ended = release or (until is not None and until <= time.time())
                 headers = dict(route.state.upstream_headers)
@@ -626,8 +633,13 @@ async def maintain_task_result_leases(registry: ResourceRegistry, pool: WorkerPo
                 route.lease.attempted_at = now
                 try:
                     response = await _worker_request(
-                        pool, worker, "GET", f"/v1/tasks/{quote(route.upstream_id, safe='')}",
-                        headers=headers, timeout=min(_TASK_LEASE_REQUEST_TIMEOUT_SECONDS, remaining),
+                        pool,
+                        worker,
+                        "GET",
+                        f"/v1/tasks/{quote(route.upstream_id, safe='')}",
+                        headers=headers,
+                        timeout=budget,
+                        read_deadline=now + budget,
                     )
                 except ApiServerError:
                     continue
@@ -642,7 +654,22 @@ async def maintain_task_result_leases(registry: ResourceRegistry, pool: WorkerPo
                 if release or (until is not None and until <= time.time()):
                     _clear_local_lease(registry, route)
 
-    await asyncio.gather(*(maintain_worker(worker_id, routes) for worker_id, routes in groups.items()))
+    worker_tasks = [asyncio.create_task(maintain_worker(worker_id, routes)) for worker_id, routes in groups.items()]
+    pending = set(worker_tasks)
+    try:
+        while pending:
+            done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_EXCEPTION)
+            for task in done:
+                task.result()
+    except BaseException as active_exc:
+        cancel_args = active_exc.args if isinstance(active_exc, asyncio.CancelledError) else ()
+        for task in worker_tasks:
+            if not task.done():
+                task.cancel(*cancel_args)
+        for task in worker_tasks:
+            with suppress(asyncio.CancelledError):
+                await _drain_shielded(task, propagate_task_error=False)
+        raise
 
 
 __all__ = [
