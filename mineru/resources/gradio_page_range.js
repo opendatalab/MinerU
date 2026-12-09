@@ -1,4 +1,4 @@
-(tiers, flashOnlyExtensions, maxPages, file, position, metadata, previous, selection, tierSelection, sourceReady,
+(tiers, flashOnlyExtensions, imageExtensions, maxPages, file, position, metadata, previous, selection, tierSelection, sourceReady,
     startValue = null, endValue = null, preset = false) => {
     // 纯前端状态转换：经原生组件事件读写值，不逐次向 Python 发送拖动请求。
     // 内部元数据使用 JSON 文本，避免不同 Gradio 版本的 JSON 组件封装差异。
@@ -22,7 +22,8 @@
     const selectedTier = flashOnly ? "flash" : tiers[effectivePosition];
     tierSelection.locked = flashOnly;
     const isPdf = path.toLowerCase().endsWith(".pdf");
-    const needsRange = isPdf;
+    const isImage = imageExtensions.some((extension) => path.toLowerCase().endsWith(`.${extension}`));
+    const expectsMetadata = isPdf || isImage;
     const fileChanged = previous?.path !== path;
     const state = !fileChanged ? { ...previous } : {
         path, page_count: 0, handle_a: 1, handle_b: 1, start_handle: "a", error: "",
@@ -30,7 +31,7 @@
 
     // 只缓存当前文件的元数据；晚到的旧文件响应不能覆盖已经读好的新文件页数。
     let initialized = false;
-    if (isPdf && metadata?.path === path && !state.page_count && !state.error) {
+    if (expectsMetadata && sourceReady === path && metadata?.path === path && !state.page_count && !state.error) {
         state.page_count = metadata.page_count || 0;
         state.error = metadata.error || "";
         state.handle_a = 1;
@@ -72,7 +73,7 @@
         state.start_handle = "b";
     }
     // PDF 页数读取期间保留选页控件的占位，避免切换文件时整列高度跳动。
-    const visible = needsRange;
+    const visible = isPdf || (isImage && count > 1);
     const interactive = visible && count > 1;
     const start = Math.min(state.handle_a, state.handle_b);
     const end = Math.max(state.handle_a, state.handle_b);
@@ -89,14 +90,14 @@
         + `</div>`
         + `<div class="mineru-page-axis"><span>1</span><span class="mineru-page-interval" data-mineru-page-live>${intervalText}</span>`
         + `<span>${count || "–"}</span></div>`;
-    const notice = needsRange && !count ? message(state.error) : "";
-    const range = count ? (start === end ? String(start) : `${start}-${end}`) : "";
+    const notice = expectsMetadata && !count ? message(state.error) : "";
+    const range = visible && count ? (start === end ? String(start) : `${start}-${end}`) : "";
     // 数字框确认输入时夹紧到真实页数；单页保持可见但不可编辑。
     const number = (value, label) => update({ minimum: 1, maximum: Math.max(1, count), value, interactive, label });
     return [
         update({ value: JSON.stringify(state) }),
         summary, range, JSON.stringify(state),
-        update({ interactive: Boolean(path) && sourceReady === path && (!needsRange || count > 0) }),
+        update({ interactive: Boolean(path) && sourceReady === path && (!expectsMetadata || count > 0) }),
         update({ value: escapeHtml(notice), visible: Boolean(notice) }),
         // 同时更新公开 API 数值与胶囊状态；程序赋值不触发胶囊的 input 事件。
         update({ value: effectivePosition }),

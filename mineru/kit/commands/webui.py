@@ -70,7 +70,9 @@ def webui_cmd(
         None, "--server-port", help=t("Web UI bind port; omitted: auto-select from 7860 or GRADIO_SERVER_PORT")
     ),
     output_dir: str = typer.Option("./output", "--output-dir", help=t("Directory for Web UI artifacts")),
-    max_pages: int | None = typer.Option(None, "--max-pages", help=t("Maximum pages per PDF conversion; omitted: unlimited")),
+    max_pages: int | None = typer.Option(
+        None, "--max-pages", help=t("Maximum pages per PDF or paginated image conversion; omitted: unlimited")
+    ),
     task_timeout: int = typer.Option(
         DEFAULT_TASK_TIMEOUT_SECONDS, "--task-timeout", min=1,
         help=t("Maximum execution seconds per file (managed mode only; default: 3600)")

@@ -657,6 +657,7 @@ def build_gradio_app(
         clear_button.add(
             [
                 input_file,
+                page_metadata,
                 page_range,
                 force_ocr,
                 html_output,
@@ -970,6 +971,9 @@ def build_gradio_app(
         range_script = _resource_text("gradio_page_range.js").replace(
             "__MINERU_PAGE_RANGE_MODEL__", _resource_text("gradio_page_range_model.js")
         )
+        range_args = ", ".join(
+            json.dumps(arg) for arg in (tier_choices, sorted(FLASH_ONLY_PARSE_EXTENSIONS), sorted(IMAGE_EXTENSIONS), max_pages)
+        )
         # 共用一个 always_last 事件流，避免文件、元数据、清除与拖动的并行回调互相覆盖。
         gr.on(
             triggers=[
@@ -986,10 +990,7 @@ def build_gradio_app(
             fn=None,
             inputs=range_inputs,
             outputs=range_outputs,
-            js=(
-                f"(...args) => ({range_script})({json.dumps(tier_choices)}, "
-                f"{json.dumps(sorted(FLASH_ONLY_PARSE_EXTENSIONS))}, {json.dumps(max_pages)}, ...args)"
-            ),
+            js=f"(...args) => ({range_script})({range_args}, ...args)",
             trigger_mode="always_last",
             **private_event_kwargs,
         )
@@ -998,10 +999,7 @@ def build_gradio_app(
             fn=None,
             inputs=range_inputs,
             outputs=range_outputs,
-            js=(
-                f"(...args) => ({range_script})({json.dumps(tier_choices)}, "
-                f"{json.dumps(sorted(FLASH_ONLY_PARSE_EXTENSIONS))}, {json.dumps(max_pages)}, ...args, true)"
-            ),
+            js=f"(...args) => ({range_script})({range_args}, ...args, true)",
             **private_event_kwargs,
         )
 
@@ -1016,11 +1014,19 @@ def build_gradio_app(
                 if (
                     current
                     and current[1].original_path == Path(file_path).resolve()
-                    and _file_suffix(file_path) in PDF_EXTENSIONS
+                    and _file_suffix(file_path) in PDF_EXTENSIONS | IMAGE_EXTENSIONS
                 ):
                     task = current[1].task
-                    if task.done() and not task.cancelled() and task.exception() is None:
-                        count_path = str(task.result().parse_path)
+                    if task.done() and not task.cancelled():
+                        error = task.exception()
+                        if error is not None:
+                            return json.dumps({"path": file_path, "page_count": 0, "error": str(error)}, ensure_ascii=False)
+                        prepared = task.result()
+                        if prepared.output_page_count is not None:
+                            return json.dumps(
+                                {"path": file_path, "page_count": prepared.output_page_count, "error": ""}, ensure_ascii=False
+                            )
+                        count_path = str(prepared.parse_path)
             metadata = document_io.pdf_page_metadata(count_path)
             return json.dumps({**metadata, "path": file_path or ""}, ensure_ascii=False)
 

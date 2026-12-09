@@ -6,13 +6,13 @@ import asyncio
 import time
 from collections.abc import Callable, Sequence
 from contextlib import nullcontext, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal, Protocol
 
 from loguru import logger
 
-from ...errors import MineruError
+from ...errors import InvalidRequestError, MineruError
 from ...filetypes import (
     FLASH_ONLY_PARSE_EXTENSIONS,
     HTML_EXTENSIONS,
@@ -196,18 +196,22 @@ class ConversionService:
         async with self.slot if self.slot is not None else nullcontext():
             run.publish(STATUS_PREPARING_REQUEST)
             parse_path = prepared.parse_path if prepared else validated.source_path
-            raw_range = inputs.page_range
-            whole_image = validated.suffix in IMAGE_EXTENSIONS
-            if whole_image:
-                raw_range = "all"
-            page_text = await run_sync_output(
-                self.document_io.effective_page_range,
-                parse_path,
-                raw_range,
-                max_pages=self.max_pages,
-            )
-            if whole_image:
-                page_text = ""
+            single_page_image = False
+            if prepared is not None and validated.suffix in IMAGE_EXTENSIONS:
+                if prepared.output_page_count is None:
+                    metadata = await run_sync_output(self.document_io.pdf_page_metadata, str(parse_path))
+                    count = metadata["page_count"]
+                    if count < 1 or metadata["error"]:
+                        raise InvalidRequestError(
+                            "page_range_invalid", metadata["error"] or "无法读取图片拆页后的页数。", "page_range"
+                        )
+                    prepared = replace(prepared, output_page_count=count)
+                single_page_image = prepared.output_page_count == 1
+            page_text = ""
+            if not single_page_image:
+                page_text = await run_sync_output(
+                    self.document_io.effective_page_range, parse_path, inputs.page_range, max_pages=self.max_pages
+                )
             result = await self.client.parse_file(
                 parse_path,
                 tier=validated.tier,

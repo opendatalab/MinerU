@@ -30,10 +30,21 @@ def test_pdf_preparation_preserves_bytes_and_image_has_one_pdf(tmp_path: Path) -
     image = tmp_path / "photo.png"
     Image.new("RGBA", (40, 60), (255, 0, 0, 128)).save(image)
     prepared = prepare_source(image, source_id="b" * 32, output_root=tmp_path)
+    assert prepared.output_page_count == 1
     assert prepared.file_suffix == "png"
     assert prepared.preview_pdf_path == prepared.parse_path != prepared.source_path
     assert len(list(prepared.root.glob("*.pdf"))) == 1
     assert PreparedSource.from_state(prepared.as_state(), source_root=tmp_path / "gradio/sources") == prepared
+
+    state = prepared.as_state()
+    assert state.pop("output_page_count") == "1"
+    assert PreparedSource.from_state(state, source_root=prepared.root.parent).output_page_count is None
+    for value in ("", None, 3, "21"):
+        restored = PreparedSource.from_state({**state, "output_page_count": value}, source_root=prepared.root.parent)
+        assert restored.output_page_count == (int(value) if value else None)
+    for invalid in (True, False, 0, -1, "1.5", "no", 1.5):
+        with pytest.raises(ValueError, match="Invalid prepared source page count"):
+            PreparedSource.from_state({**state, "output_page_count": invalid}, source_root=prepared.root.parent)
 
 
 def test_shared_preparation_and_active_lease_cleanup(tmp_path: Path) -> None:
@@ -77,7 +88,7 @@ def test_image_preparation_keeps_public_conversion_rules(tmp_path: Path, mode: s
 
 
 def test_repeated_image_conversion_reuses_prepared_pdf_bytes(tmp_path: Path) -> None:
-    """上传准备、两次解析和预览共用一份 PDF，原图身份继续禁止图片选页。"""
+    """上传准备、两次解析和预览共用一份 PDF，单页图片忽略隐藏选区。"""
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
