@@ -15,6 +15,7 @@ const tiers = ["flash", "basic", "standard", "advanced"];
 // 使用 Python 测试传入的统一格式集合，测试和产品代码均不维护另一份后缀清单。
 const flashOnlyExtensions = JSON.parse(process.argv[2]);
 const tieredExtensions = JSON.parse(process.argv[3]);
+const imageExtensions = JSON.parse(process.argv[4]);
 
 // 模拟原生 Gradio 组件值与纯前端输出更新，不复制实际联动算法。
 function createUi(limit = 20, availableTiers = tiers) {
@@ -34,10 +35,10 @@ function createUi(limit = 20, availableTiers = tiers) {
             Object.assign(state, patch);
             if (action === "clear") state.file = null;
             const result = reduce(
-                availableTiers, flashOnlyExtensions, limit, state.file, state.position,
+                availableTiers, flashOnlyExtensions, imageExtensions, limit, state.file, state.position,
                 JSON.stringify(state.metadata), JSON.stringify(state.previous),
                 JSON.stringify({ ...state.previous, handle_a: state.a, handle_b: state.b }),
-                JSON.stringify(state.tierSelection), (typeof state.file === "string" ? state.file : state.file?.path) || "",
+                JSON.stringify(state.tierSelection), state.sourceReady ?? ((typeof state.file === "string" ? state.file : state.file?.path) || ""),
                 state.start, state.end, action === "preset"
             );
             state.a = JSON.parse(result[0].value).handle_a;
@@ -81,7 +82,7 @@ for (const extension of flashOnlyExtensions.flatMap((extension) => [extension, e
     assert.equal(cleared[4].interactive, false);
 }
 
-// 切回任意 PDF/图片后在同一次事件恢复档位，PDF 等待页数、图片可立即转换。
+// 切回任意 PDF/图片后在同一次事件恢复档位，两者均等待页数就绪。
 for (const extension of tieredExtensions.flatMap((extension) => [extension, extension.toUpperCase()])) {
     const ui = createUi();
     ui.step("file", { file: "/source.csv" });
@@ -89,7 +90,7 @@ for (const extension of tieredExtensions.flatMap((extension) => [extension, exte
     assert.equal(out[6].value, 2);
     assert.equal(out[7].props.locked, false);
     assert.equal(out[7].props.selected_tier, "standard");
-    assert.equal(out[4].interactive, extension.toLowerCase() !== "pdf");
+    assert.equal(out[4].interactive, false);
     assert.deepEqual(ui.state.tierSelection, { tier: "standard", locked: false });
 }
 
@@ -108,7 +109,7 @@ for (const availableTiers of [["standard"], ["basic", "standard", "advanced"], [
     assert.equal(restored[6].value, originalPosition);
     assert.equal(restored[7].props.locked, false);
     assert.equal(restored[6].visible, undefined);
-    assert.equal(restored[4].interactive, true);
+    assert.equal(restored[4].interactive, false);
     assert.equal(restored[5].visible, false);
 }
 
@@ -277,6 +278,39 @@ ui = createUi(1);
 ui.upload(48);
 assertSelection(ui.step("end", { end: 40 }), 40, 40, "a");
 assertSelection(ui.step("preset"), 1, 1, "a");
+
+// 图片与 PDF 共用范围模型，只有确认图片有多页时才显示控件。
+ui = createUi();
+out = ui.step("file", { file: "/long.PNG" });
+assert.match(out[1], /data-range-visible="false"/);
+assert.equal(out[4].interactive, false);
+out = ui.upload(21, "/long.PNG");
+assert.match(out[1], /data-range-visible="true"/);
+assert.equal(out[2], "1-20");
+assert.equal(ui.step("end", { end: 21 })[2], "2-21");
+assert.equal(ui.step("start", { start: 21 })[2], "21");
+ui.step("clear");
+out = ui.step("file", { file: "/long.PNG", sourceReady: "" });
+assert.equal(out[2], "");
+assert.equal(out[4].interactive, false);
+ui.step("file", { file: "/single.png", sourceReady: "/single.png" });
+out = ui.upload(1, "/single.png");
+assert.match(out[1], /data-range-visible="false"/);
+assert.equal(out[2], "");
+assert.equal(out[4].interactive, true);
+out = ui.step("metadata", { metadata: { path: "/long.PNG", page_count: 21 } });
+assert.equal(out[2], "");
+assert.equal(ui.step("clear")[4].interactive, false);
+ui = createUi();
+out = ui.upload(8, "/short.jpg");
+assert.match(out[1], /data-range-visible="true"/);
+assert.equal(out[2], "1-8");
+out = ui.step("file", { file: "/bad.png", metadata: { path: "/bad.png", error: "<bad>" } });
+assert.equal(out[5].value, "&lt;bad&gt;");
+assert.equal(out[4].interactive, false);
+ui = createUi(null);
+assert.equal(ui.upload(21, "/long.png")[2], "1-21");
+assert.equal(ui.step("start", { start: 18 })[2], "18-21");
 
 // 一次提交的两端必须同时生效，保留页数上限联动和交叉后的物理身份。
 ui = createUi();

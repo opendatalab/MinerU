@@ -235,12 +235,18 @@ def _add_trace_preview(document: str, artifacts: RunArtifacts, *, middle_json: M
     from .i18n import MESSAGES
 
     base = urlsplit(public_base_url)
+    # 服务端可能再次拆页；旧结果也可从已有页面判断是否需要页码联动。
+    multi_page_image = artifacts.file_suffix in IMAGE_EXTENSIONS and (
+        (artifacts.prepared_source is not None and (artifacts.prepared_source.output_page_count or 0) > 1)
+        or len(middle_json.pages) > 1
+        or any(page.page_idx > 0 for page in middle_json.pages)
+    )
     config = (
         json.dumps(
             {
                 "documentId": artifacts.root.name,
                 "initialPageIdx": artifacts.initial_page_idx,
-                "pdfPageSync": artifacts.file_suffix in PDF_EXTENSIONS,
+                "pdfPageSync": artifacts.file_suffix in PDF_EXTENSIONS or multi_page_image,
                 "parentOrigin": f"{base.scheme}://{base.netloc}",
                 "pageLabels": MESSAGES["trace_source"],
                 "layoutRegions": [asdict(region) for region in collect_layout_regions(middle_json.pages)],
