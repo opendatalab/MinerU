@@ -10,7 +10,7 @@ import time
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from typing import TYPE_CHECKING, cast
 from urllib.parse import urlparse
 
@@ -30,7 +30,7 @@ from ...parser.api_client import _APITransportError, _V1APIError
 from ...integrations.docvortex import read_source_properties
 from ...parser.base import ParseResult
 from ...parser.file_type import guess_suffix_by_path
-from ...parser.pagination import PaginationPlan, get_pagination_options, prepare_pdf_for_mineru
+from ...parser.pagination import PaginationPlan, disable_pdf_pagination, get_pagination_options, prepare_pdf_for_mineru
 from ...utils.atomic_file import atomic_output_path
 from ...parser.page_range import (
     format_page_range as _page_numbers_to_range_str,
@@ -150,14 +150,15 @@ class ParseExecutionService:
             if renamed_pdf:
                 file_row = cast(FileRow, {**file_row, "ext": "pdf"})
             with ExitStack() as stack:
-                parse_file, parse_range, binding = await self._batch_pdf_input(
+                parse_file, parse_range, binding, skip_pagination = await self._batch_pdf_input(
                     file_row, requested_range, stack, task.get("coordinate_page_count"), source_ext=file_ext
                 )
                 if tier == "flash":
                     logger.debug(
                         "Local flash parse started task_id=%s path=%s page_range=%s", task["id"], file_row["path"], parse_range
                     )
-                    result = await self._parse_via_local(parse_file, tier, parse_range)
+                    with disable_pdf_pagination() if skip_pagination else nullcontext():
+                        result = await self._parse_via_local(parse_file, tier, parse_range)
                     logger.debug(
                         "Local flash parse completed task_id=%s elapsed_ms=%d", task["id"], _now_ms() - execute_start_ms
                     )
@@ -431,18 +432,18 @@ class ParseExecutionService:
 
     async def _batch_pdf_input(
         self, file_row: FileRow, page_range: str, stack: ExitStack, coordinate_count: int | None, *, source_ext: str
-    ) -> tuple[FileRow, str, str | None]:
-        """复用图片和 PDF 的已发布全本坐标，首次局部 PDF 解析按原件选页。"""
+    ) -> tuple[FileRow, str, str | None, bool]:
+        """返回解析输入、选区、全本绑定，以及整本预检是否已决定跳过分页。"""
         path = Path(file_row["path"])
         is_image = source_ext in IMAGE_EXTENSIONS
         if not is_image and source_ext != "pdf":
-            return file_row, page_range, None
+            return file_row, page_range, None, False
         sha256 = file_row["sha256"]
         doc = await self.db.fetchone("SELECT page_count FROM docs WHERE sha256=?", (sha256,))
         if not doc or not (count := doc.get("page_count")):
-            return file_row, page_range, None
+            return file_row, page_range, None, False
         if is_image and count == 1:
-            return file_row, page_range, None
+            return file_row, page_range, None, False
 
         # 页数已切换到派生坐标后，后续按页重试或提升档位直接使用已有全本。
         rows = await self.db.fetchall(
@@ -476,7 +477,7 @@ class ParseExecutionService:
                 resolved = f"1-{plan.output_count}"
             elif coordinate_count == plan.source_count:
                 resolved = plan.translate(page_range)
-            return _temporary_pdf_input(file_row, frozen_bytes, stack), resolved, raw
+            return _temporary_pdf_input(file_row, frozen_bytes, stack), resolved, raw, False
 
         if stale_error is not None:
             raise ParseFailure("stale_cache", "Cached pagination attachments are invalid") from stale_error
@@ -493,19 +494,19 @@ class ParseExecutionService:
             page_range = f"1-{count}"
         selected = parse_page_range_set(page_range)
         if len(selected) == count and min(selected) == 1 and max(selected) == count:
-            return file_row, page_range, None
+            return file_row, page_range, None, False
         # 首次局部解析按原件选页，再用映射提交对应切片；普通 PDF 沿用原路径。
         options = get_pagination_options()
         if options is None:
-            return file_row, page_range, None
+            return file_row, page_range, None, False
         source_bytes = await asyncio.to_thread(path.read_bytes)
         prepared = await asyncio.to_thread(prepare_pdf_for_mineru, source_bytes, options=options)
         if not prepared.paginated or prepared.plan_json is None:
-            return file_row, page_range, None
+            return file_row, page_range, None, not prepared.paginated
         derived_range = PaginationPlan.from_json(prepared.plan_json).translate(page_range)
         if not derived_range:
             raise ParseFailure("page_range_invalid", f"No source pages matched {page_range}")
-        return _temporary_pdf_input(file_row, prepared.pdf_bytes, stack), derived_range, prepared.plan_json
+        return _temporary_pdf_input(file_row, prepared.pdf_bytes, stack), derived_range, prepared.plan_json, False
 
     async def _parse_via_local(
         self,
