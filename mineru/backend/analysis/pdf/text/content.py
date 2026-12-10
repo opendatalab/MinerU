@@ -13,7 +13,7 @@ from docvortex.content.text import merge_text_line_contents
 from docvortex.document.pdf import PDFPage, PDFPageTextGeometry, PDFPageVectorGeometry, get_lines_from_chars
 from PIL import Image
 
-from ..snapshots import PageSnapshotCache, get_page_snapshot_entry
+from ..snapshots import PageSnapshotCache, get_page_snapshot_entry, get_page_unicode_map_errors
 
 from .....model.ocr.image import rotate_vertical_crop_if_needed
 from .....model.ocr.results import OcrConfidence
@@ -28,6 +28,7 @@ from .lines import group_spans_to_lines
 from .models import _AnalyzeLine, _AnalyzeSpan
 from .native import (
     MAX_NATIVE_TEXT_CHARS_PER_PAGE,
+    POST_OCR_FALLBACK_CONTENT_KEY,
     SpanBlockMatcher,
     __replace_ligatures,
     __replace_unicode,
@@ -220,6 +221,7 @@ def _fill_native_pdf_text_spans(
     page_text_geometry: PDFPageTextGeometry | None = None,
     detect_scripts: bool = True,
     _native_text: Any = None,
+    unicode_map_errors: frozenset[int] = frozenset(),
 ) -> list[_AnalyzeSpan]:
     """复用原生 PDF 字符回填逻辑，并允许共享同页删除线检测读取的字符。"""
     page_width, page_height = page_size
@@ -235,6 +237,7 @@ def _fill_native_pdf_text_spans(
         tight_bboxes=page_text_geometry.tight_bboxes if page_text_geometry is not None else None,
         origins=page_text_geometry.origins if page_text_geometry is not None else None,
         detect_scripts=detect_scripts,
+        **({"unicode_map_errors": unicode_map_errors} if unicode_map_errors else {}),
         **({"_native_text": _native_text} if _native_text is not None else {}),
     )
 
@@ -388,7 +391,9 @@ def _apply_window_post_ocr(
 
     for span, ocr_res in zip(need_ocr_spans, ocr_res_list):
         ocr_text, ocr_score = ocr_res
-        if ocr_score > OcrConfidence.min_confidence:
+        if ocr_score > OcrConfidence.min_confidence and (
+            POST_OCR_FALLBACK_CONTENT_KEY not in span.metadata or ocr_text.strip()
+        ):
             span.content = ocr_text
             span.score = float(f"{ocr_score:.3f}")
             _clear_post_ocr_fallback(span)
@@ -557,6 +562,7 @@ def _fill_window_block_content_and_lines(
         if parse_mode == "txt":
             _protect_code_span_spacing(page_spans, page_model_list, page_size)
             native_text_owner = None
+            unicode_map_errors: frozenset[int] = frozenset()
             page_text_geometry = page_text_geometries[page_idx] if page_text_geometries is not None else None
             try:
                 page_char_count = pdf_page.get_char_count()
@@ -594,6 +600,17 @@ def _fill_window_block_content_and_lines(
                         excluded_script_regions=inline_math_regions,
                         table_regions=table_regions,
                     )
+                if (
+                    use_shared_script_sidecar
+                    and evidence.geometry is not None
+                    and any(span.type == ContentType.TEXT for span in page_spans)
+                ):
+                    unicode_map_errors = get_page_unicode_map_errors(
+                        pdf_page,
+                        evidence.geometry,
+                        page_snapshots[page_idx] if page_snapshots is not None else None,
+                        supplied_geometry=page_text_geometry is not None,
+                    )
                 page_text_geometry = evidence.geometry
                 if page_text_geometries is not None:
                     page_text_geometries[page_idx] = page_text_geometry
@@ -605,6 +622,7 @@ def _fill_window_block_content_and_lines(
                 page_size,
                 page_text_geometry=page_text_geometry,
                 detect_scripts=not use_shared_script_sidecar,
+                **({"unicode_map_errors": unicode_map_errors} if unicode_map_errors else {}),
                 **({"_native_text": native_text_owner} if native_text_owner is not None else {}),
             )
             # 后续只消费已物化证据；逐页释放 Rust owner，避免与窗口 Python 几何长期双份驻留。
