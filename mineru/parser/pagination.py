@@ -209,7 +209,7 @@ def prepare_pdf_for_mineru(
         options = None if _PDF_PAGINATION_DISABLED.get() else get_pagination_options()
     if options is None:
         return PreparedPaginatedPdf(pdf_bytes, False, "pdf", source_page_count=0, output_page_count=0)
-    from docvortex.document import pdf_pagination
+    import docvortex.document.pdf_pagination as pdf_pagination
 
     with translate_document_errors():
         if source_indices is not None:
