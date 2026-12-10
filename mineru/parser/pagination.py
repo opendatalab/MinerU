@@ -166,6 +166,33 @@ def prepare_image_for_mineru(
         return PreparedPaginatedPdf(document.bytes, False, "image", strategy=strategy)
 
 
+def _pdf_without_duplicate_page_mode(pdf_bytes: bytes, cause: BaseException | None) -> bytes | None:
+    """仅对重复的文档视图设置追加目录更新，交回默认分页流程重新校验。"""
+    from pypdf import PdfReader, PdfWriter
+    from pypdf.errors import PdfReadError
+    from pypdf.generic import NameObject
+
+    if not isinstance(cause, PdfReadError) or not re.fullmatch(
+        r"Multiple definitions in dictionary at byte 0x[0-9a-fA-F]+ for key /PageMode", str(cause)
+    ):
+        return None
+    try:
+        reader = PdfReader(BytesIO(pdf_bytes), strict=False)
+        if reader.is_encrypted:
+            return None
+        catalog = reader.root_object
+        if "/PageMode" not in catalog or "/AcroForm" in catalog or "/Perms" in catalog:
+            return None
+        # 只追加目录对象，保留原件和其余对象的原始字节。
+        writer = PdfWriter(reader, incremental=True)
+        del writer.root_object[NameObject("/PageMode")]
+        with BytesIO() as buffer:
+            writer.write(buffer)
+            return buffer.getvalue()
+    except PdfReadError:
+        return None
+
+
 def prepare_pdf_for_mineru(
     pdf_bytes: bytes,
     *,
@@ -181,8 +208,16 @@ def prepare_pdf_for_mineru(
         return PreparedPaginatedPdf(pdf_bytes, False, "pdf", source_page_count=0, output_page_count=0)
     from docvortex.document.pdf_pagination import prepare_long_page_pdf
 
+    pagination_input = pdf_bytes
     with translate_document_errors():
-        result = prepare_long_page_pdf(pdf_bytes, pagination=options)
+        try:
+            result = prepare_long_page_pdf(pagination_input, pagination=options)
+        except ValueError as exc:
+            repaired = _pdf_without_duplicate_page_mode(pdf_bytes, exc.__cause__)
+            if repaired is None:
+                raise
+            pagination_input = repaired
+            result = prepare_long_page_pdf(pagination_input, pagination=options)
     if result.status == "not_applicable":
         return PreparedPaginatedPdf(
             pdf_bytes,
@@ -195,7 +230,7 @@ def prepare_pdf_for_mineru(
     output = result.pdf_bytes
     mappings = [asdict(mapping) for mapping in result.page_mappings]
     source_count = result.source_page_count
-    source_hash = result.source_pdf_sha256
+    source_hash = result.source_pdf_sha256 if pagination_input is pdf_bytes else hashlib.sha256(pdf_bytes).hexdigest()
     if source_indices is not None:
         from docvortex.document.pdf import PDFDocument
 
