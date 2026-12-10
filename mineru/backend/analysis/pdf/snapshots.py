@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 from weakref import ReferenceType, ref
@@ -20,6 +21,8 @@ class _PageSnapshotEntry:
     page_ref: ReferenceType[PDFPage]
     text_owner: Any
     full_snapshot: PDFPageSnapshot | None = None
+    table_geometry: PDFPageTextGeometry | None = None
+    unicode_map_errors: frozenset[int] | None = None
 
     def validate_page(self, page: PDFPage) -> None:
         """拒绝将当前窗口条目误用于其他页面对象。"""
@@ -37,9 +40,34 @@ class _PageSnapshotEntry:
         """清除强引用；快照不持有需手工关闭的 PDFium 页面句柄。"""
         self.full_snapshot = None
         self.text_owner = None
+        self.table_geometry = None
+        self.unicode_map_errors = None
 
 
 PageSnapshotCache = list[_PageSnapshotEntry | None]
+
+
+def get_page_unicode_map_errors(
+    page: PDFPage, geometry: PDFPageTextGeometry, entry: _PageSnapshotEntry | None, *, supplied_geometry: bool = False
+) -> frozenset[int]:
+    """为本页内部提取的几何读取稀疏原始索引，兼容旧 DocVortex，并随窗口复用空结果。"""
+    if supplied_geometry and (entry is None or geometry is not entry.table_geometry):
+        return frozenset()
+    if entry is not None:
+        entry.validate_page(page)
+        if entry.unicode_map_errors is not None:
+            return entry.unicode_map_errors
+        owner_errors = getattr(entry.text_owner, "unicode_map_error_indices", None)
+        if owner_errors is not None:
+            entry.unicode_map_errors = frozenset(owner_errors)
+            return entry.unicode_map_errors
+    reader: Callable[[Any], frozenset[int]] | None = (
+        getattr(page, "_get_unicode_map_error_indices", None) if type(page) is PDFPage else None
+    )
+    errors: frozenset[int] = reader(geometry.chars) if callable(reader) else frozenset()
+    if entry is not None:
+        entry.unicode_map_errors = errors
+    return errors
 
 
 def create_page_snapshot_cache(pages: list[PDFPage], *, enabled: bool) -> PageSnapshotCache | None:
@@ -47,7 +75,7 @@ def create_page_snapshot_cache(pages: list[PDFPage], *, enabled: bool) -> PageSn
     if not enabled or not pages or not callable(getattr(PDFPage, "get_text_snapshot", None)):
         return None
     # MagicMock(spec=PDFPage) 可伪造 isinstance，必须检查真实类型。
-    return [None] * len(pages) if all(type(page) is PDFPage for page in pages) else None
+    return [None for _ in pages] if all(type(page) is PDFPage for page in pages) else None
 
 
 def get_page_snapshot_entry(

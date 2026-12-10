@@ -462,6 +462,12 @@ def _prepare_pdf_window(
                     f"removed_formula_layout_items={native_table_stats['removed_formula_layout_items']}"
                 )
 
+        # 两个几何列表由本窗口新建；紧凑快照不可用时，记录表格阶段亲自读取的文字几何。
+        if page_snapshots is not None and page_text_geometries is not None:
+            for entry, geometry in zip(page_snapshots, page_text_geometries, strict=True):
+                if entry is not None:
+                    entry.table_geometry = geometry
+
         high_vlm_blocks = vl_style_layout_blocks
         accepted_native_tables = []
         if parse_mode == "txt" and effort == "high":

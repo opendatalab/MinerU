@@ -32,6 +32,7 @@ POST_OCR_FALLBACK_CONTENT_KEY = "_post_ocr_fallback_content"
 POST_OCR_FALLBACK_SCORE_KEY = "_post_ocr_fallback_score"
 POST_OCR_REASON_KEY = "_post_ocr_reason"
 POST_OCR_REASON_PRIVATE_USE_TEXT = "private_use_text"
+POST_OCR_REASON_UNICODE_MAP_ERROR = "unicode_map_error"
 SPACING_DIACRITIC_MIN_OVERLAP_RATIO = 0.5
 _SPAN_FILL_BASELINE_TOLERANCE_DEGREES = 0.1
 _SPAN_FILL_BASELINE_MIN_ADVANCE = 0.001
@@ -84,6 +85,7 @@ def txt_spans_extract(
     origins: dict[int, tuple[float, float]] | None = None,
     detect_scripts: bool = True,
     _native_text: Any = None,
+    unicode_map_errors: frozenset[int] = frozenset(),
 ) -> list[_AnalyzeSpan]:
     """从 PDF 原生字符中提取文本 Span，并允许复用调用方已读取的页面字符。"""
     page_char_count = None
@@ -198,6 +200,7 @@ def txt_spans_extract(
         tight_bboxes=tight_bboxes,
         origins=origins,
         detect_scripts=detect_scripts,
+        **({"unicode_map_errors": unicode_map_errors} if unicode_map_errors else {}),
         **({"_native_text": _native_text} if _native_text is not None else {}),
     )
 
@@ -695,13 +698,17 @@ def fill_char_in_spans(
     origins: dict[int, tuple[float, float]] | None = None,
     detect_scripts: bool = True,
     _native_text: Any = None,
+    unicode_map_errors: frozenset[int] = frozenset(),
 ) -> list[_AnalyzeSpan]:
     """以 tight-first、loose-fallback 将字符分配到 Span，并返回待 OCR Span。"""
     spans = sorted(spans, key=lambda x: x.bbox[1])
     tight_bboxes = tight_bboxes or {}
     origins = origins or {}
 
-    native_contents = _owned_span_texts(_native_text, spans, median_span_height, detect_scripts)
+    has_actionable_map_errors = len(unicode_map_errors) >= PRIVATE_USE_TEXT_COUNT_THRESHOLD
+    native_contents = (
+        None if has_actionable_map_errors else _owned_span_texts(_native_text, spans, median_span_height, detect_scripts)
+    )
     if native_contents is not None and len(native_contents) != len(spans):
         raise RuntimeError("Native content count differs from span count")
     assigned_span_indices = _owned_span_assignments(_native_text, spans, median_span_height) if native_contents is None else []
@@ -805,9 +812,14 @@ def fill_char_in_spans(
 
     need_ocr_spans = []
     for span_index, span in enumerate(spans):
+        should_post_ocr_map_error = False
         if native_contents is None:
             private_use_signal = _get_private_use_text_signal(span.metadata["chars"])
             should_post_ocr_private_use = _should_fallback_to_post_ocr_for_private_use_text(private_use_signal)
+            if has_actionable_map_errors:
+                should_post_ocr_map_error = _should_post_ocr_map_errors(
+                    span.metadata["chars"], unicode_map_errors, int(private_use_signal["text_char_count"])
+                )
             chars_to_content(span, tight_bboxes=tight_bboxes, origins=origins, detect_scripts=detect_scripts)
         else:
             text, pua_count, text_count, pua_run = native_contents[span_index]
@@ -823,10 +835,12 @@ def fill_char_in_spans(
                 span.content = text
             del span.metadata["chars"]
         # 有的span中虽然没有字但有一两个空的占位符，用宽高和content长度过滤
-        if should_post_ocr_private_use and span.content:
+        if (should_post_ocr_private_use or should_post_ocr_map_error) and span.content:
             span.metadata[POST_OCR_FALLBACK_CONTENT_KEY] = span.content
             span.metadata[POST_OCR_FALLBACK_SCORE_KEY] = span.score
-            span.metadata[POST_OCR_REASON_KEY] = POST_OCR_REASON_PRIVATE_USE_TEXT
+            span.metadata[POST_OCR_REASON_KEY] = (
+                POST_OCR_REASON_PRIVATE_USE_TEXT if should_post_ocr_private_use else POST_OCR_REASON_UNICODE_MAP_ERROR
+            )
             need_ocr_spans.append(span)
         elif len(span.content) * span.metadata["height"] < span.metadata["width"] * 0.5:
             # logger.info(f"maybe empty span: {len(span['content'])}, {span['height']}, {span['width']}")
@@ -943,6 +957,21 @@ def _should_fallback_to_post_ocr_for_private_use_text(signal: dict[str, float | 
         return False
 
     return signal["max_pua_run"] >= PRIVATE_USE_TEXT_RUN_THRESHOLD or signal["pua_ratio"] >= PRIVATE_USE_TEXT_RATIO_THRESHOLD
+
+
+def _should_post_ocr_map_errors(chars: list[Char], errors: frozenset[int], non_ws_count: int) -> bool:
+    """按已分配字符的 PDFium 原始索引统计错误，空白和正常字符均中断连续段。"""
+    count = run = max_run = 0
+    for char in chars:
+        if char["char_idx"] in errors and not char["char"].isspace():
+            count += 1
+            run += 1
+            max_run = max(max_run, run)
+        else:
+            run = 0
+    return count >= PRIVATE_USE_TEXT_COUNT_THRESHOLD and (
+        max_run >= PRIVATE_USE_TEXT_RUN_THRESHOLD or count / non_ws_count >= PRIVATE_USE_TEXT_RATIO_THRESHOLD
+    )
 
 
 def _clear_post_ocr_fallback(span: _AnalyzeSpan) -> None:
