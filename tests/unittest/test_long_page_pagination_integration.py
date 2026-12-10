@@ -19,6 +19,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from test_cli_parse_full_document import doclib_harness as doclib_harness
 from doclib_test_utils import ParseServices, create_content_read_service, create_parse_services
+from docvortex.document import pdf_pagination as _pdf_pagination
 from docvortex.document.image_pagination import ImagePaginationOptions
 from docvortex.document.pdf import PDFDocument
 from loguru import logger
@@ -29,6 +30,7 @@ from mineru.doclib.background.compaction import Compaction
 from mineru.doclib.core.db import DatabaseManager
 from mineru.doclib.core.fts import FTSManager
 from mineru.doclib.core.parse_artifacts import parse_batch_derived_pdf_path, parse_batch_json_path, parse_batch_plan_path
+from mineru.doclib.rows import FileRow
 from mineru.doclib.services.cleanup_svc import CleanupService
 from mineru.doclib.services.config_svc import ConfigService
 from mineru.errors import InvalidRequestError, MineruError
@@ -46,6 +48,12 @@ from mineru.parser.pagination import (
 )
 from mineru.parser.task_outputs import build_task_output
 from mineru.render import RenderMode
+from mineru.types import Tier
+
+
+requires_pdf_preflight = pytest.mark.skipif(
+    not hasattr(_pdf_pagination, "preflight_long_page_pdf"), reason="requires docvortex preflight_long_page_pdf"
+)
 
 
 def _image(height: int = 960) -> bytes:
@@ -79,8 +87,8 @@ def _pdf(*, mixed: bool = False, height: int = 960) -> bytes:
         return buffer.getvalue()
 
 
-def _structure_pdf(case: str, height: int, *, second_page: bool = False) -> bytes:
-    """构造指定结构的文本 PDF，可追加普通短页，按实际字节位置生成交叉引用表。"""
+def _structure_pdf(case: str, height: int, *, second_height: int | None = None) -> bytes:
+    """构造带交叉引用表的文本 PDF；双页样本的重复 Tabs 或 ProcSet 键仅放在末页。"""
     catalog = {
         "PageMode": "/PageMode /UseNone /PageMode /UseOutlines",
         "layout": "/PageLayout /SinglePage /PageLayout /SinglePage",
@@ -97,15 +105,25 @@ def _structure_pdf(case: str, height: int, *, second_page: bool = False) -> byte
     info = "/Title (First) /Title (Second)" if case == "info" else "/Title (Test)"
     objects = [
         f"<< /Type /Catalog /Pages 2 0 R {catalog} >>",
-        "<< /Type /Pages /Kids [3 0 R 8 0 R] /Count 2 >>" if second_page else "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-        f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 180 {height}] /Resources 4 0 R /Contents 5 0 R {tabs} >>",
-        f"<< /Font << /F1 6 0 R >> {resources} >>",
+        (
+            "<< /Type /Pages /Kids [3 0 R 8 0 R] /Count 2 >>"
+            if second_height is not None
+            else "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"
+        ),
+        f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 180 {height}] /Resources 4 0 R /Contents 5 0 R "
+        f"{tabs if second_height is None else ''} >>",
+        f"<< /Font << /F1 6 0 R >> {resources if second_height is None else ''} >>",
         f"<< /Length {len(rows)} >>\nstream\n{rows}endstream",
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
         f"<< {info} >>",
     ]
-    if second_page:
-        objects.append("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 180 240] /Resources 4 0 R >>")
+    if second_height is not None and case != "danglingPage":
+        resource_ref = 9 if resources else 4
+        objects.append(
+            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 180 {second_height}] /Resources {resource_ref} 0 R {tabs} >>"
+        )
+        if resources:
+            objects.append(f"<< {resources} >>")
     pdf = bytearray(b"\n" if case == "prefix" else b"")
     pdf.extend(b"%PDF-1.4\n")
     offsets = []
@@ -176,6 +194,52 @@ def test_structure_empty_form(tmp_path: Path) -> None:
     result = MinerUParser(tier="flash", parse_mode="txt", image_analysis=False).parse(path)
     assert len(result.pages) == 1
     assert result.derived_pdf_bytes is None
+
+
+@requires_pdf_preflight
+@pytest.mark.parametrize("case", ["PageMode", "emptyForm", "formRef", "pageTabs", "prefix", "danglingPage", "clean"])
+def test_sdk_partial_long_page(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str) -> None:
+    """对照关闭分页的选区正文，检查原件排除条件及正常长页的全部切片。"""
+    path = tmp_path / "source.pdf"
+    path.write_bytes(_structure_pdf(case, 960, second_height=240))
+    parser = MinerUParser(tier="flash", parse_mode="txt", image_analysis=False)
+    result = parser.parse(path, page_range="1")
+    if case == "clean":
+        assert len(result.pages) == 4
+        assert json.loads(result.pagination_plan_json)["scope"] == "selection"
+        rows = re.findall(r"Test row \d+", result.markdown(mode=RenderMode.FULL))
+        assert rows == [f"Test row {y}" for y in reversed(range(30, 960, 60))]
+    else:
+        assert len(result.pages) == 1
+        assert result.derived_pdf_bytes is None and result.pagination_plan_json is None
+        monkeypatch.setenv("MINERU_LONG_PAGE_PAGINATION", "off")
+        assert "Test row" in result.markdown()
+        assert result.markdown() == parser.parse(path, page_range="1").markdown()
+
+
+def test_sdk_partial_long_page_without_preflight(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """旧版 DocVortex 缺少预检入口时仍能切分选区并记录选区范围。"""
+    monkeypatch.delattr(_pdf_pagination, "preflight_long_page_pdf", raising=False)
+    path = tmp_path / "source.pdf"
+    path.write_bytes(_structure_pdf("clean", 960, second_height=240))
+    result = MinerUParser(tier="flash", parse_mode="txt", image_analysis=False).parse(path, page_range="1")
+    assert len(result.pages) == 4
+    assert json.loads(result.pagination_plan_json)["scope"] == "selection"
+
+
+@requires_pdf_preflight
+def test_sdk_partial_short_page_skips_original_preflight(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """选中短页时只预检提取的单页，即使原件包含长页和重复目录键。"""
+    path = tmp_path / "source.pdf"
+    original = _structure_pdf("PageMode", 240, second_height=960)
+    path.write_bytes(original)
+    preflight = Mock(wraps=_pdf_pagination.preflight_long_page_pdf)
+    monkeypatch.setattr(_pdf_pagination, "preflight_long_page_pdf", preflight)
+    result = MinerUParser(tier="flash", parse_mode="txt", image_analysis=False).parse(path, page_range="1")
+    assert len(result.pages) == 1
+    assert result.derived_pdf_bytes is None and result.pagination_plan_json is None
+    preflight.assert_called_once()
+    assert preflight.call_args.args[0] != original
 
 
 @pytest.mark.parametrize("data,code", [(b"%PDF-1.4\ntruncated", "file_corrupted"), (b"text", "file_type_unsupported")])
@@ -1076,21 +1140,52 @@ async def _fresh_pdf_queue(tmp_path: Path, source: bytes | None = None) -> tuple
     return path, db, services
 
 
-@pytest.mark.parametrize("case", ["PageMode", "emptyForm", "clean"])
-def test_doclib_partial_first_page_respects_document_pagination(tmp_path: Path, native_doclib: None, case: str) -> None:
+@pytest.mark.parametrize(
+    "case,tier",
+    [
+        pytest.param("PageMode", "flash", marks=requires_pdf_preflight),
+        pytest.param("PageMode", "basic", marks=requires_pdf_preflight),
+        ("emptyForm", "flash"),
+        pytest.param("emptyForm", "basic", marks=requires_pdf_preflight),
+        pytest.param("pageTabs", "flash", marks=requires_pdf_preflight),
+        pytest.param("pageTabs", "basic", marks=requires_pdf_preflight),
+        pytest.param("resource", "flash", marks=requires_pdf_preflight),
+        pytest.param("resource", "basic", marks=requires_pdf_preflight),
+        ("clean", "flash"),
+        ("clean", "basic"),
+    ],
+)
+def test_doclib_partial_first_page_respects_document_pagination(
+    tmp_path: Path, native_doclib: None, monkeypatch: pytest.MonkeyPatch, case: str, tier: Tier
+) -> None:
     """相同长页随整本结构决定是否切分，局部解析必须沿用该决定并保留所有行。"""
+    if tier == "flash" and case == "emptyForm":
+        # 屏蔽原件预检以验证本地 Flash 仍通过 disable_pdf_pagination() 沿用整本跳过决定。
+        monkeypatch.delattr(_pdf_pagination, "preflight_long_page_pdf", raising=False)
 
     async def scenario() -> None:
         """经真实队列解析第一页，核对批次正文、全本页数和冻结附件。"""
-        path, db, services = await _fresh_pdf_queue(tmp_path, _structure_pdf(case, 960, second_page=True))
+        source = _structure_pdf(case, 960, second_height=960 if case == "resource" else 240)
+        path, db, services = await _fresh_pdf_queue(tmp_path, source)
+
+        async def parse_via_api(file_row: FileRow, tier: Tier, page_range: str, privacy: str) -> tuple[ParseResult, str]:
+            """用真实 SDK 解析服务端收到的文件与范围，并回传请求档位。"""
+            assert tier == "basic"
+            result = MinerUParser(tier="flash", parse_mode="txt", image_analysis=False).parse(
+                file_row["path"], page_range=page_range
+            )
+            with_mineru_metadata(result.middle_json, MinerUMetadata(tier=tier, parse_mode="txt"))
+            return result, "local"
+
+        monkeypatch.setattr(services.execution, "_parse_via_api", parse_via_api)
         try:
-            await services.queue.request_parse(str(path), tier="flash", page_range="1")
+            await services.queue.request_parse(str(path), tier=tier, page_range="1")
             task = await services.queue.acquire_task()
             assert task["page_range"] == "1"
             assert await services.execution.process_doc(task)
             row = await services.queue.get_parse_record(task["id"])
             assert row["status"] == "done"
-            batch = Path(parse_batch_json_path(str(tmp_path), task["sha256"], "flash", row["page_range"], row["done_at"]))
+            batch = Path(parse_batch_json_path(str(tmp_path), task["sha256"], tier, row["page_range"], row["done_at"]))
             cached = ParseResult.from_json(batch.read_text())
             rows = re.findall(r"Test row \d+", cached.markdown(mode=RenderMode.FULL))
             assert rows == [f"Test row {y}" for y in reversed(range(30, 960, 60))]
@@ -1105,9 +1200,9 @@ def test_doclib_partial_first_page_respects_document_pagination(tmp_path: Path, 
                 plan = json.loads(plan_path.read_text())
                 assert plan["scope"] == "document" and plan["source_page_count"] == 2
                 with PDFDocument(frozen.read_bytes()) as document:
-                    assert document.page_count == doc["page_count"] == plan["output_page_count"]
-                assert len(cached.pages) == doc["page_count"] - 1 > 1
-                assert row["page_range"] == f"1-{len(cached.pages)}"
+                    assert document.page_count == doc["page_count"] == plan["output_page_count"] == 5
+                assert [page.page_idx for page in cached.pages] == list(range(4))
+                assert row["page_range"] == "1-4"
         finally:
             await db.close()
 
