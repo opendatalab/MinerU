@@ -6,10 +6,15 @@ import hashlib
 import json
 import os
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from io import BytesIO
 from dataclasses import asdict, dataclass
 from types import EllipsisType
 from typing import TYPE_CHECKING, Literal
+
+from loguru import logger
 
 if TYPE_CHECKING:
     from docvortex.document.image_pagination import ImagePaginationOptions
@@ -18,6 +23,17 @@ from ..integrations.docvortex import translate_document_errors
 
 
 SINGLE_PAGE_IMAGE_PLAN = "mineru_single_page_image_plan"
+_PDF_PAGINATION_DISABLED = ContextVar[bool]("_PDF_PAGINATION_DISABLED", default=False)
+
+
+@contextmanager
+def disable_pdf_pagination() -> Iterator[None]:
+    """在当前解析上下文内沿用整本 PDF 不分页的决定。"""
+    token = _PDF_PAGINATION_DISABLED.set(True)
+    try:
+        yield
+    finally:
+        _PDF_PAGINATION_DISABLED.reset(token)
 
 
 @dataclass(frozen=True)
@@ -166,6 +182,18 @@ def prepare_image_for_mineru(
         return PreparedPaginatedPdf(document.bytes, False, "image", strategy=strategy)
 
 
+def _log_unreadable_pdf_structure(reason: str | None, source_page_count: int | None, source_sha256: str) -> None:
+    """仅在结构不可读时记录触发回退的 PDF 页数和短指纹。"""
+    if reason == "unreadable_pdf_structure":
+        logger.warning(
+            "PDF pagination skipped: reason={reason} source_page_count={source_page_count} "
+            "source_sha256_prefix={source_sha256_prefix}",
+            reason=reason,
+            source_page_count=source_page_count or 0,
+            source_sha256_prefix=source_sha256[:12],
+        )
+
+
 def prepare_pdf_for_mineru(
     pdf_bytes: bytes,
     *,
@@ -175,15 +203,54 @@ def prepare_pdf_for_mineru(
     broken_indices: list[int] | None = None,
 ) -> PreparedPaginatedPdf:
     """切分保留的 PDF 页面，将源身份和逐页坐标映射编码为稳定 JSON。"""
+    if source_indices is not None and original_pdf is None:
+        raise ValueError("Selected PDF pages require the original document")
     if options is ...:
-        options = get_pagination_options()
+        options = None if _PDF_PAGINATION_DISABLED.get() else get_pagination_options()
     if options is None:
         return PreparedPaginatedPdf(pdf_bytes, False, "pdf", source_page_count=0, output_page_count=0)
-    from docvortex.document.pdf_pagination import prepare_long_page_pdf
+    import docvortex.document.pdf_pagination as pdf_pagination
 
     with translate_document_errors():
-        result = prepare_long_page_pdf(pdf_bytes, pagination=options)
+        if source_indices is not None:
+            # DocVortex 0.8.3 尚无独立预检入口；仅当选区有长页时才检查原件。
+            preflight = getattr(pdf_pagination, "preflight_long_page_pdf", None)
+            if preflight is not None:
+                subset_excluded = preflight(pdf_bytes, pagination=options)
+                if subset_excluded is not None:
+                    _log_unreadable_pdf_structure(
+                        subset_excluded.reason, subset_excluded.source_page_count, subset_excluded.source_pdf_sha256
+                    )
+                    return PreparedPaginatedPdf(
+                        pdf_bytes, False, "pdf", subset_excluded.reason,
+                        source_page_count=subset_excluded.source_page_count or 0,
+                        output_page_count=subset_excluded.output_page_count or 0,
+                    )
+                from docvortex.document.image_pagination import ImagePaginationLimitError
+
+                try:
+                    original_excluded = preflight(original_pdf, pagination=options)
+                except ImagePaginationLimitError:
+                    raise
+                except ValueError:
+                    # 选区已提取并通过预检，原件中的其他坏页只阻止分页。
+                    reason = "unreadable_pdf_structure"
+                    _log_unreadable_pdf_structure(reason, 0, hashlib.sha256(original_pdf).hexdigest())
+                    return PreparedPaginatedPdf(
+                        pdf_bytes, False, "pdf", reason, source_page_count=0, output_page_count=len(source_indices)
+                    )
+                if original_excluded is not None:
+                    _log_unreadable_pdf_structure(
+                        original_excluded.reason, original_excluded.source_page_count, original_excluded.source_pdf_sha256
+                    )
+                    return PreparedPaginatedPdf(
+                        pdf_bytes, False, "pdf", original_excluded.reason,
+                        source_page_count=original_excluded.source_page_count or 0,
+                        output_page_count=len(source_indices),
+                    )
+        result = pdf_pagination.prepare_long_page_pdf(pdf_bytes, pagination=options)
     if result.status == "not_applicable":
+        _log_unreadable_pdf_structure(result.reason, result.source_page_count, result.source_pdf_sha256)
         return PreparedPaginatedPdf(
             pdf_bytes,
             False,
@@ -199,8 +266,6 @@ def prepare_pdf_for_mineru(
     if source_indices is not None:
         from docvortex.document.pdf import PDFDocument
 
-        if original_pdf is None:
-            raise ValueError("Selected PDF pages require the original document")
         with PDFDocument(original_pdf) as original:
             source_count = original.page_count
         source_hash = hashlib.sha256(original_pdf).hexdigest()
@@ -258,6 +323,7 @@ __all__ = [
     "SINGLE_PAGE_IMAGE_PLAN",
     "PaginationPlan",
     "PreparedPaginatedPdf",
+    "disable_pdf_pagination",
     "get_pagination_options",
     "prepare_image_for_mineru",
     "prepare_pdf_for_mineru",
