@@ -6,10 +6,15 @@ import hashlib
 import json
 import os
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from io import BytesIO
 from dataclasses import asdict, dataclass
 from types import EllipsisType
 from typing import TYPE_CHECKING, Literal
+
+from loguru import logger
 
 if TYPE_CHECKING:
     from docvortex.document.image_pagination import ImagePaginationOptions
@@ -18,6 +23,17 @@ from ..integrations.docvortex import translate_document_errors
 
 
 SINGLE_PAGE_IMAGE_PLAN = "mineru_single_page_image_plan"
+_PDF_PAGINATION_DISABLED = ContextVar[bool]("_PDF_PAGINATION_DISABLED", default=False)
+
+
+@contextmanager
+def disable_pdf_pagination() -> Iterator[None]:
+    """在当前解析上下文内沿用整本 PDF 不分页的决定。"""
+    token = _PDF_PAGINATION_DISABLED.set(True)
+    try:
+        yield
+    finally:
+        _PDF_PAGINATION_DISABLED.reset(token)
 
 
 @dataclass(frozen=True)
@@ -176,7 +192,7 @@ def prepare_pdf_for_mineru(
 ) -> PreparedPaginatedPdf:
     """切分保留的 PDF 页面，将源身份和逐页坐标映射编码为稳定 JSON。"""
     if options is ...:
-        options = get_pagination_options()
+        options = None if _PDF_PAGINATION_DISABLED.get() else get_pagination_options()
     if options is None:
         return PreparedPaginatedPdf(pdf_bytes, False, "pdf", source_page_count=0, output_page_count=0)
     from docvortex.document.pdf_pagination import prepare_long_page_pdf
@@ -184,6 +200,14 @@ def prepare_pdf_for_mineru(
     with translate_document_errors():
         result = prepare_long_page_pdf(pdf_bytes, pagination=options)
     if result.status == "not_applicable":
+        if result.reason == "unreadable_pdf_structure":
+            logger.warning(
+                "PDF pagination skipped: reason={reason} source_page_count={source_page_count} "
+                "source_sha256_prefix={source_sha256_prefix}",
+                reason=result.reason,
+                source_page_count=result.source_page_count or 0,
+                source_sha256_prefix=result.source_pdf_sha256[:12],
+            )
         return PreparedPaginatedPdf(
             pdf_bytes,
             False,
@@ -258,6 +282,7 @@ __all__ = [
     "SINGLE_PAGE_IMAGE_PLAN",
     "PaginationPlan",
     "PreparedPaginatedPdf",
+    "disable_pdf_pagination",
     "get_pagination_options",
     "prepare_image_for_mineru",
     "prepare_pdf_for_mineru",
