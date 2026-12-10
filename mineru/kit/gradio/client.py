@@ -237,7 +237,7 @@ class V1ArtifactClient:
         *,
         tier: str,
         page_range: str,
-        ocr_mode: Literal["auto", "txt", "ocr"] = "auto",
+        ocr_mode: Literal["auto", "txt", "ocr", "page_auto"] = "auto",
         status_callback: Callable[[str | ParseStatusUpdate], None] | None = None,
     ) -> ParseResult:
         """通过 V1 API 解析单个文件，并返回带图片素材的 `ParseResult`。"""
@@ -338,7 +338,7 @@ class GradioArtifactClient:
         *,
         tier: str,
         page_range: str,
-        ocr_mode: Literal["auto", "txt", "ocr"] = "auto",
+        ocr_mode: Literal["auto", "txt", "ocr", "page_auto"] = "auto",
         status_callback: Callable[[str | ParseStatusUpdate], None] | None = None,
     ) -> ParseResult:
         """文件类型与档位校验由唯一 V1 客户端完成，复用取消和产物流程。"""

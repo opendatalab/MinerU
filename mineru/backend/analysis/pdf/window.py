@@ -534,6 +534,7 @@ def _finish_pdf_window(
     effort: AnalyzeEffort,
     parse_mode: Literal["txt", "ocr"],
     hybrid_model: HybridLocalModelContext,
+    attach_visuals: bool = True,
 ) -> list[list[dict[str, Any]]]:
     """在本地模型锁内完成失败片段回退、正文回填与视觉素材。"""
     from .formulas import optimize_hybrid_formula_number_blocks
@@ -593,12 +594,13 @@ def _finish_pdf_window(
             vl_style_layout_blocks,
         )
 
-    with stage_timer("pdf.image_assets"):
-        _attach_visual_block_images(
-            window_model_list,
-            images_list,
-            page_start_index=window.start,
-        )
+    if attach_visuals:
+        with stage_timer("pdf.image_assets"):
+            _attach_visual_block_images(
+                window_model_list,
+                images_list,
+                page_start_index=window.start,
+            )
     return window_model_list
 
 
@@ -717,15 +719,315 @@ async def _run_window_prepare(prepare: Callable[[], None], render_session: PDFRe
         raise
 
 
+@dataclass
+class _MixedStandardWindowInputs:
+    """混合 Standard 窗口共享整窗渲染与版面检测，按模式拆分为最多 2 组（TXT/OCR）。"""
+
+    window: _ProcessingWindow
+    images_list: list[dict[str, Any]]
+    txt_positions: list[int]
+    ocr_positions: list[int]
+    txt_state: _WindowInputs
+    ocr_state: _WindowInputs
+
+    def close(self) -> None:
+        """统一释放整窗图像与各分组状态，避免重复关闭同一 PIL 图像。"""
+        try:
+            for sub in (self.txt_state, self.ocr_state):
+                if sub.inline_recognition is not None:
+                    sub.inline_recognition.close()
+                sub.inline_recognition = None
+                sub.inline_outputs = None
+                sub.images_list.clear()
+                sub.images_pil_list.clear()
+                sub.np_images.clear()
+                sub.window_pages.clear()
+                if sub.page_text_geometries is not None:
+                    sub.page_text_geometries.clear()
+                if sub.page_vector_geometries is not None:
+                    sub.page_vector_geometries.clear()
+                clear_page_snapshot_cache(sub.page_snapshots)
+        finally:
+            _close_images(self.images_list)
+            self.images_list.clear()
+
+
+def _build_standard_group_inputs(
+    window: _ProcessingWindow,
+    *,
+    parse_mode: Literal["txt", "ocr"],
+    images_list: list[dict[str, Any]],
+    window_pages: list[PDFPage],
+    images_pil_list: list[Image],
+    np_images: list[np.ndarray],
+    images_layout_res: list[list[dict[str, Any]]],
+    hybrid_model: HybridLocalModelContext,
+) -> _WindowInputs:
+    """基于整窗共享渲染与版面结果，构造单个模式分组的 Standard 窗口输入。"""
+    from .tables import _apply_native_txt_table_priority, _apply_table_orientations, _split_native_high_table_blocks
+
+    page_text_geometries: list[PDFPageTextGeometry | None] | None = (
+        [None] * len(window_pages) if parse_mode == "txt" else None
+    )
+    page_vector_geometries: list[PDFPageVectorGeometry | None] | None = (
+        [None] * len(window_pages) if page_text_geometries is not None else None
+    )
+    page_snapshots = create_page_snapshot_cache(window_pages, enabled=page_text_geometries is not None)
+
+    table_items = _collect_table_items(images_layout_res, np_images)
+    try:
+        if table_items:
+            with stage_timer("pdf.table_orientation"):
+                _apply_table_orientations(
+                    table_items,
+                    parse_mode,
+                    window_pages,
+                    images_list,
+                    hybrid_model,
+                    page_text_geometries,
+                    **({"page_snapshots": page_snapshots} if page_snapshots is not None else {}),
+                )
+        vl_style_layout_blocks = _build_vl_style_layout_blocks(images_layout_res, images_pil_list)
+        if parse_mode == "txt":
+            with stage_timer("pdf.native_tables"):
+                _apply_native_txt_table_priority(
+                    vl_style_layout_blocks,
+                    images_layout_res,
+                    window_pages,
+                    images_list,
+                    effort="high",
+                    page_text_geometries=page_text_geometries,
+                    page_vector_geometries=page_vector_geometries,
+                    **({"page_snapshots": page_snapshots} if page_snapshots is not None else {}),
+                )
+            high_vlm_blocks, accepted_native_tables = _split_native_high_table_blocks(vl_style_layout_blocks)
+        else:
+            high_vlm_blocks = vl_style_layout_blocks
+            accepted_native_tables = []
+    finally:
+        table_items.clear()
+
+    return _WindowInputs(
+        window=window,
+        images_list=images_list,
+        window_pages=window_pages,
+        images_pil_list=images_pil_list,
+        np_images=np_images,
+        images_layout_res=images_layout_res,
+        vl_style_layout_blocks=vl_style_layout_blocks,
+        high_vlm_blocks=high_vlm_blocks,
+        accepted_native_tables=accepted_native_tables,
+        page_text_geometries=page_text_geometries,
+        page_vector_geometries=page_vector_geometries,
+        page_snapshots=page_snapshots,
+    )
+
+
+def _prepare_mixed_standard_window(
+    file_bytes: bytes,
+    document: PDFDocument,
+    window: _ProcessingWindow,
+    win_modes: list[Literal["txt", "ocr"]],
+    *,
+    page_count: int,
+    hybrid_model: HybridLocalModelContext,
+) -> _MixedStandardWindowInputs:
+    """整窗统一渲染与 PP-DocLayoutV2 版面检测，再拆分为 TXT/OCR 两组。"""
+    images_list: list[dict[str, Any]] = []
+    try:
+        window_pages = _get_window_pdf_pages(document, window)
+        with stage_timer("pdf.render"):
+            images_list = load_images_from_pdf_bytes_range(
+                pdf_bytes=file_bytes,
+                document=document,
+                start_page_id=window.start,
+                end_page_id=window.end,
+                image_type="pil_img",
+            )
+        if len(window_pages) != len(images_list):
+            raise ValueError("Hybrid processing window PDF page count does not match image count")
+        images_pil_list = [image_dict["img_pil"] for image_dict in images_list]
+        _log_processing_window(window, page_count, len(images_pil_list))
+        np_images = [np.asarray(pil_image).copy() for pil_image in images_pil_list]
+        with stage_timer("pdf.layout"):
+            images_layout_res = hybrid_model.layout_model.batch_predict(
+                images_pil_list, batch_size=min(8, BATCH_RATIO * LAYOUT_BASE_BATCH_SIZE)
+            )
+
+        txt_positions = [idx for idx, mode in enumerate(win_modes) if mode == "txt"]
+        ocr_positions = [idx for idx, mode in enumerate(win_modes) if mode == "ocr"]
+
+        def _slice_group(positions: list[int], mode: Literal["txt", "ocr"]) -> _WindowInputs:
+            return _build_standard_group_inputs(
+                window,
+                parse_mode=mode,
+                images_list=[images_list[idx] for idx in positions],
+                window_pages=[window_pages[idx] for idx in positions],
+                images_pil_list=[images_pil_list[idx] for idx in positions],
+                np_images=[np_images[idx] for idx in positions],
+                images_layout_res=[images_layout_res[idx] for idx in positions],
+                hybrid_model=hybrid_model,
+            )
+
+        txt_state = _slice_group(txt_positions, "txt")
+        ocr_state = _slice_group(ocr_positions, "ocr")
+        return _MixedStandardWindowInputs(
+            window=window,
+            images_list=images_list,
+            txt_positions=txt_positions,
+            ocr_positions=ocr_positions,
+            txt_state=txt_state,
+            ocr_state=ocr_state,
+        )
+    except BaseException:
+        _close_images(images_list)
+        images_list.clear()
+        raise
+
+
+def _finish_mixed_standard_window(
+    mixed: _MixedStandardWindowInputs,
+    txt_result: list[Any],
+    ocr_result: list[Any],
+    *,
+    hybrid_model: HybridLocalModelContext,
+) -> list[list[dict[str, Any]]]:
+    """在本地模型锁内分别完成 TXT/OCR 回填，按原页序重组后再统一绑定视觉裁图。"""
+    txt_pages = _finish_pdf_window(
+        mixed.txt_state,
+        txt_result,
+        effort="high",
+        parse_mode="txt",
+        hybrid_model=hybrid_model,
+        attach_visuals=False,
+    )
+    ocr_pages = _finish_pdf_window(
+        mixed.ocr_state,
+        ocr_result,
+        effort="high",
+        parse_mode="ocr",
+        hybrid_model=hybrid_model,
+        attach_visuals=False,
+    )
+    merged: list[list[dict[str, Any]]] = [[] for _ in range(len(mixed.images_list))]
+    for pos, page_blocks in zip(mixed.txt_positions, txt_pages):
+        merged[pos] = page_blocks
+    for pos, page_blocks in zip(mixed.ocr_positions, ocr_pages):
+        merged[pos] = page_blocks
+    with stage_timer("pdf.image_assets"):
+        _attach_visual_block_images(
+            merged,
+            mixed.images_list,
+            page_start_index=mixed.window.start,
+        )
+    return merged
+
+
+def _process_mixed_standard_window(
+    file_bytes: bytes,
+    document: PDFDocument,
+    window: _ProcessingWindow,
+    win_modes: list[Literal["txt", "ocr"]],
+    *,
+    page_count: int,
+    image_analysis: bool,
+    hybrid_model: HybridLocalModelContext,
+    vlm_predictor: VlmPredictor,
+) -> list[list[dict[str, Any]]]:
+    """同步执行混合 Standard 窗口：整窗渲染+版面，分组 VLM，重组后绑定视觉资产。"""
+    with local_model_stage(hybrid_model.device):
+        mixed = _prepare_mixed_standard_window(
+            file_bytes,
+            document,
+            window,
+            win_modes,
+            page_count=page_count,
+            hybrid_model=hybrid_model,
+        )
+    try:
+        txt_options = _inference_options(mixed.txt_state, "high", "txt", image_analysis)
+        txt_result = vlm_predictor.batch_extract_with_layout(**txt_options)
+        txt_result = _prepare_window_result(mixed.txt_state, txt_result, effort="high", parse_mode="txt")
+        if mixed.txt_state.inline_recognition is not None and mixed.txt_state.inline_recognition.crops:
+            with stage_timer("pdf.inline_vlm"):
+                mixed.txt_state.inline_outputs = vlm_predictor.batch_recognize_text(
+                    mixed.txt_state.inline_recognition.images
+                )
+
+        ocr_options = _inference_options(mixed.ocr_state, "high", "ocr", image_analysis)
+        ocr_result = vlm_predictor.batch_extract_with_layout(**ocr_options)
+        ocr_result = _prepare_window_result(mixed.ocr_state, ocr_result, effort="high", parse_mode="ocr")
+
+        with local_model_stage(hybrid_model.device):
+            return _finish_mixed_standard_window(mixed, txt_result, ocr_result, hybrid_model=hybrid_model)
+    finally:
+        mixed.close()
+
+
+def _prepare_locked_mixed_standard_window(
+    file_bytes: bytes,
+    document: PDFDocument,
+    window: _ProcessingWindow,
+    win_modes: list[Literal["txt", "ocr"]],
+    *,
+    page_count: int,
+    hybrid_model: HybridLocalModelContext,
+) -> _MixedStandardWindowInputs:
+    """异步入口的混合 Standard 窗口准备阶段，在线程内持有本地模型锁。"""
+    with local_model_stage(hybrid_model.device):
+        return _prepare_mixed_standard_window(
+            file_bytes,
+            document,
+            window,
+            win_modes,
+            page_count=page_count,
+            hybrid_model=hybrid_model,
+        )
+
+
+def _finish_locked_mixed_standard_window(
+    mixed: _MixedStandardWindowInputs,
+    txt_result: list[Any],
+    ocr_result: list[Any],
+    *,
+    hybrid_model: HybridLocalModelContext,
+) -> list[list[dict[str, Any]]]:
+    """异步入口的混合 Standard 窗口回填阶段，在线程内持有本地模型锁。"""
+    with local_model_stage(hybrid_model.device):
+        return _finish_mixed_standard_window(mixed, txt_result, ocr_result, hybrid_model=hybrid_model)
+
+
+def _consecutive_mode_segments(
+    page_modes: list[Literal["txt", "ocr"]],
+    start: int,
+    end: int,
+    target_mode: Literal["txt", "ocr"],
+) -> list[tuple[int, int]]:
+    """在闭区间 [start, end] 内找出所有连续命中 target_mode 的闭区间页段。"""
+    segments: list[tuple[int, int]] = []
+    seg_start: int | None = None
+    for idx in range(start, end + 1):
+        if page_modes[idx] == target_mode:
+            if seg_start is None:
+                seg_start = idx
+        elif seg_start is not None:
+            segments.append((seg_start, idx - 1))
+            seg_start = None
+    if seg_start is not None:
+        segments.append((seg_start, end))
+    return segments
+
+
 async def aio_process_pdf_windows(
     file_bytes: bytes,
     document: PDFDocument,
     *,
     effort: AnalyzeEffort,
-    parse_mode: Literal["txt", "ocr"],
+    parse_mode: Literal["txt", "ocr", "mixed"],
     image_analysis: bool,
     hybrid_model: HybridLocalModelContext,
     vlm_predictor: VlmPredictor,
+    page_modes: list[Literal["txt", "ocr"]] | None = None,
 ) -> list[list[dict[str, Any]]]:
     """逐窗口原生异步推理；仅不同文档可交错推进，保留单文档内存上界。"""
     page_count = document.page_count
@@ -735,6 +1037,67 @@ async def aio_process_pdf_windows(
     model_list = []
     render_session = get_document_render_session(document) if windows else None
     for window in windows:
+        win_modes = page_modes[window.start : window.end + 1] if page_modes is not None else None
+        is_mixed_win = win_modes is not None and len(set(win_modes)) > 1
+        if is_mixed_win:
+            assert win_modes is not None
+            mixed: _MixedStandardWindowInputs | None = None
+            try:
+                mixed_holder: list[_MixedStandardWindowInputs] = []
+
+                def prepare_mixed() -> None:
+                    mixed_holder.append(
+                        _prepare_locked_mixed_standard_window(
+                            file_bytes,
+                            document,
+                            window,
+                            win_modes,
+                            page_count=page_count,
+                            hybrid_model=hybrid_model,
+                        )
+                    )
+
+                try:
+                    await _run_window_prepare(prepare_mixed, render_session)
+                finally:
+                    mixed = mixed_holder[0] if mixed_holder else None
+                assert mixed is not None
+                txt_options = _inference_options(mixed.txt_state, "high", "txt", image_analysis)
+                txt_result = await vlm_predictor.aio_batch_extract_with_layout(**txt_options)
+                txt_result = await run_sync(
+                    _prepare_window_result, mixed.txt_state, txt_result, effort="high", parse_mode="txt"
+                )
+                if mixed.txt_state.inline_recognition is not None and mixed.txt_state.inline_recognition.crops:
+                    with stage_timer("pdf.inline_vlm"):
+                        mixed.txt_state.inline_outputs = await vlm_predictor.aio_batch_recognize_text(
+                            mixed.txt_state.inline_recognition.images
+                        )
+                ocr_options = _inference_options(mixed.ocr_state, "high", "ocr", image_analysis)
+                ocr_result = await vlm_predictor.aio_batch_extract_with_layout(**ocr_options)
+                ocr_result = await run_sync(
+                    _prepare_window_result, mixed.ocr_state, ocr_result, effort="high", parse_mode="ocr"
+                )
+                model_list.extend(
+                    await run_sync(
+                        _finish_locked_mixed_standard_window,
+                        mixed,
+                        txt_result,
+                        ocr_result,
+                        hybrid_model=hybrid_model,
+                    )
+                )
+            except asyncio.CancelledError:
+                if render_session is not None:
+                    cleanup = asyncio.create_task(asyncio.to_thread(render_session.cancel))
+                    await drain_future(cleanup)
+                raise
+            finally:
+                if mixed is not None:
+                    await run_sync(mixed.close)
+                await run_sync(trim_process_heap)
+            continue
+
+        effective_mode: Literal["txt", "ocr"] = win_modes[0] if win_modes is not None else parse_mode  # type: ignore[assignment]
         state = None
         try:
             # 让资源在外层拥有：准备线程取消后仍需要关闭其成功返回的图片。
@@ -749,7 +1112,7 @@ async def aio_process_pdf_windows(
                         window,
                         page_count=page_count,
                         effort=effort,
-                        parse_mode=parse_mode,
+                        parse_mode=effective_mode,
                         hybrid_model=hybrid_model,
                     )
                 )
@@ -758,12 +1121,12 @@ async def aio_process_pdf_windows(
                 await _run_window_prepare(prepare, render_session)
             finally:
                 state = holder[0] if holder else None
-            options = _inference_options(state, effort, parse_mode, image_analysis)
+            options = _inference_options(state, effort, effective_mode, image_analysis)
             if effort == "high":
                 result = await vlm_predictor.aio_batch_extract_with_layout(**options)
             else:
                 result = await vlm_predictor.aio_batch_two_step_extract(**options)
-            result = await run_sync(_prepare_window_result, state, result, effort=effort, parse_mode=parse_mode)
+            result = await run_sync(_prepare_window_result, state, result, effort=effort, parse_mode=effective_mode)
             if state.inline_recognition is not None and state.inline_recognition.crops:
                 with stage_timer("pdf.inline_vlm"):
                     state.inline_outputs = await vlm_predictor.aio_batch_recognize_text(state.inline_recognition.images)
@@ -773,7 +1136,7 @@ async def aio_process_pdf_windows(
                     state,
                     result,
                     effort=effort,
-                    parse_mode=parse_mode,
+                    parse_mode=effective_mode,
                     hybrid_model=hybrid_model,
                 )
             )
@@ -789,134 +1152,200 @@ async def aio_process_pdf_windows(
     return model_list
 
 
+def _run_flash_txt_pages(
+    document: PDFDocument,
+    window_size: int,
+    *,
+    txt_indices: set[int] | None = None,
+) -> list[list[dict[str, Any]]]:
+    """执行一次 Flash 原生解析，仅对保留的 TXT 页执行版面回退与视觉裁图。"""
+    from docvortex.analyzers.native import PdfModel
+    from docvortex.document.pdf.constants import MODEL_JSON_VISUAL_BLOCK_TYPES
+
+    model = PdfModel()
+    indices = []
+    flagged_domains: dict[str, int] = {}
+    if hasattr(model, "layout_page_confidences"):
+        model_list = model.predict(document, collect_layout_diagnostics=True)
+        threshold = get_config().flash.layout_confidence_threshold
+        assessments = getattr(model, "layout_page_assessments", ())
+        has_assessments = len(assessments) == len(model.layout_page_confidences)
+        for index, confidence in enumerate(model.layout_page_confidences):
+            if txt_indices is not None and index not in txt_indices:
+                continue
+            if confidence < 1.0 and confidence < threshold:
+                indices.append(index)
+                if has_assessments:
+                    assessment = assessments[index]
+                    domain = getattr(assessment, "primary_domain", None) or "unknown"
+                    flagged_domains[domain] = flagged_domains.get(domain, 0) + 1
+                    reasons = "; ".join(getattr(assessment, "reasons", ()))
+                    logger.debug(
+                        "Flash layout page {}: confidence {} < {} (domain={}, reasons={})",
+                        index + 1,
+                        confidence,
+                        threshold,
+                        domain,
+                        reasons,
+                    )
+                else:
+                    logger.debug("Flash layout page {}: confidence {} < {}", index + 1, confidence, threshold)
+    else:
+        # 已发布的 DocVortex 0.6.26 仅提供原生版面。
+        model_list = model.predict(document)
+    extensions = getattr(model, "extensions", None)
+    structure_ext = extensions.get("docvortex_pdf_structure") if isinstance(extensions, dict) else None
+    order_repairs = structure_ext.get("order_repairs") if isinstance(structure_ext, dict) else None
+    if order_repairs:
+        repair_counts: dict[str, int] = {}
+        repaired_pages: set[int] = set()
+        for entry in order_repairs:
+            if not isinstance(entry, dict):
+                continue
+            action = str(entry.get("action") or "unknown")
+            repair_counts[action] = repair_counts.get(action, 0) + 1
+            page_idx = entry.get("page_idx")
+            if isinstance(page_idx, int) and not isinstance(page_idx, bool):
+                repaired_pages.add(page_idx)
+        if repair_counts:
+            summary = ", ".join(f"{name}={count}" for name, count in sorted(repair_counts.items()))
+            logger.info(
+                "Flash TXT applied tagged reading-order repairs on {} pages ({})",
+                len(repaired_pages) or len(order_repairs),
+                summary,
+            )
+    completed: set[int] = set()
+    if indices:
+        from .flash_layout import replace_flash_layout_pages
+
+        completed = replace_flash_layout_pages(
+            document,
+            model_list,
+            indices,
+            min(window_size, 8, BATCH_RATIO * LAYOUT_BASE_BATCH_SIZE),
+            native_confidences={index: model.layout_page_confidences[index] for index in indices},
+        )
+        if flagged_domains:
+            domain_summary = ", ".join(f"{name}={count}" for name, count in sorted(flagged_domains.items()))
+            logger.info(
+                "Flash TXT used PP layout on {}/{} flagged pages ({})",
+                len(completed),
+                len(indices),
+                domain_summary,
+            )
+        else:
+            logger.info("Flash TXT used PP layout on {}/{} flagged pages", len(completed), len(indices))
+    # 仅对保留且未完成回填裁图的 TXT 页执行视觉裁图，跳过 OCR 页。
+    crop_pages = [
+        ([] if (i in completed or (txt_indices is not None and i not in txt_indices)) else page)
+        for i, page in enumerate(model_list)
+    ]
+    needs_images = any(
+        block.get("type") in MODEL_JSON_VISUAL_BLOCK_TYPES or block.get("type") == "image_block"
+        for page in crop_pages
+        for block in page
+    )
+    render_session = get_document_render_session(document) if needs_images else None
+    attach_visual_block_images_from_pdf(
+        document,
+        crop_pages,
+        window_size=window_size,
+        timeout=get_load_images_timeout(),
+        threads=get_load_images_threads(),
+        **({"session": render_session} if render_session is not None else {}),
+    )
+    return model_list
+
+
 def process_pdf_windows(
     file_bytes: bytes,
     document: PDFDocument,
     *,
     effort: AnalyzeEffort,
-    parse_mode: Literal["txt", "ocr"],
+    parse_mode: Literal["txt", "ocr", "mixed"],
     image_analysis: bool,
     flash_txt_mode: bool,
     hybrid_model: HybridLocalModelContext | None,
     vlm_predictor: VlmPredictor | None,
+    page_modes: list[Literal["txt", "ocr"]] | None = None,
 ) -> list[list[dict[str, Any]]]:
     """按固定阶段处理全部 PDF 窗口并返回完整 model-list。"""
     page_count = document.page_count
     model_list: list[list[dict[str, Any]]] = []
     if flash_txt_mode:
-        from docvortex.analyzers.native import PdfModel
-        from docvortex.document.pdf.constants import MODEL_JSON_VISUAL_BLOCK_TYPES
-
         window_size = _configured_window_size(default=64)
-        model = PdfModel()
-        indices = []
-        flagged_domains: dict[str, int] = {}
-        if hasattr(model, "layout_page_confidences"):
-            model_list = model.predict(document, collect_layout_diagnostics=True)
-            threshold = get_config().flash.layout_confidence_threshold
-            assessments = getattr(model, "layout_page_assessments", ())
-            has_assessments = len(assessments) == len(model.layout_page_confidences)
-            for index, confidence in enumerate(model.layout_page_confidences):
-                if confidence < 1.0 and confidence < threshold:
-                    indices.append(index)
-                    if has_assessments:
-                        assessment = assessments[index]
-                        domain = getattr(assessment, "primary_domain", None) or "unknown"
-                        flagged_domains[domain] = flagged_domains.get(domain, 0) + 1
-                        reasons = "; ".join(getattr(assessment, "reasons", ()))
-                        logger.debug(
-                            "Flash layout page {}: confidence {} < {} (domain={}, reasons={})",
-                            index + 1,
-                            confidence,
-                            threshold,
-                            domain,
-                            reasons,
-                        )
-                    else:
-                        logger.debug("Flash layout page {}: confidence {} < {}", index + 1, confidence, threshold)
-        else:
-            # 已发布的 DocVortex 0.6.26 仅提供原生版面。
-            model_list = model.predict(document)
-        extensions = getattr(model, "extensions", None)
-        structure_ext = extensions.get("docvortex_pdf_structure") if isinstance(extensions, dict) else None
-        order_repairs = structure_ext.get("order_repairs") if isinstance(structure_ext, dict) else None
-        if order_repairs:
-            repair_counts: dict[str, int] = {}
-            repaired_pages: set[int] = set()
-            for entry in order_repairs:
-                if not isinstance(entry, dict):
-                    continue
-                action = str(entry.get("action") or "unknown")
-                repair_counts[action] = repair_counts.get(action, 0) + 1
-                page_idx = entry.get("page_idx")
-                if isinstance(page_idx, int) and not isinstance(page_idx, bool):
-                    repaired_pages.add(page_idx)
-            if repair_counts:
-                summary = ", ".join(f"{name}={count}" for name, count in sorted(repair_counts.items()))
-                logger.info(
-                    "Flash TXT applied tagged reading-order repairs on {} pages ({})",
-                    len(repaired_pages) or len(order_repairs),
-                    summary,
-                )
-        crop_pages = model_list
-        if indices:
-            from .flash_layout import replace_flash_layout_pages
-
-            completed = replace_flash_layout_pages(
-                document,
-                model_list,
-                indices,
-                min(window_size, 8, BATCH_RATIO * LAYOUT_BASE_BATCH_SIZE),
-                native_confidences={index: model.layout_page_confidences[index] for index in indices},
-            )
-            if flagged_domains:
-                domain_summary = ", ".join(f"{name}={count}" for name, count in sorted(flagged_domains.items()))
-                logger.info(
-                    "Flash TXT used PP layout on {}/{} flagged pages ({})",
-                    len(completed),
-                    len(indices),
-                    domain_summary,
-                )
-            else:
-                logger.info("Flash TXT used PP layout on {}/{} flagged pages", len(completed), len(indices))
-            # 已成功回填的页直接利用推理页图完成了裁图，保留稀疏物理页的位置。
-            crop_pages = [([] if i in completed else page) for i, page in enumerate(model_list)]
-        # 纯文本不创建会话输入文件；视觉容器会在引擎补图前折叠为 image。
-        needs_images = any(
-            block.get("type") in MODEL_JSON_VISUAL_BLOCK_TYPES or block.get("type") == "image_block"
-            for page in crop_pages
-            for block in page
-        )
-        render_session = get_document_render_session(document) if needs_images else None
-        attach_visual_block_images_from_pdf(
-            document,
-            crop_pages,
-            window_size=window_size,
-            timeout=get_load_images_timeout(),
-            threads=get_load_images_threads(),
-            **({"session": render_session} if render_session is not None else {}),
-        )
-        return model_list
+        return _run_flash_txt_pages(document, window_size)
 
     configured_window_size = _configured_window_size(default=64)
     windows = _build_processing_windows(page_count, configured_window_size)
     _log_processing_window_plan(page_count, configured_window_size, len(windows))
 
+    if effort == "flash" and page_modes is not None:
+        txt_indices = {idx for idx, mode in enumerate(page_modes) if mode == "txt"}
+        model_list = _run_flash_txt_pages(document, configured_window_size, txt_indices=txt_indices)
+        for window in windows:
+            ocr_segments = _consecutive_mode_segments(page_modes, window.start, window.end, "ocr")
+            if not ocr_segments:
+                continue
+            try:
+                for seg_start, seg_end in ocr_segments:
+                    seg_window = _ProcessingWindow(
+                        index=window.index,
+                        total=window.total,
+                        start=seg_start,
+                        end=seg_end,
+                    )
+                    seg_pages = _process_pdf_window(
+                        file_bytes,
+                        document,
+                        seg_window,
+                        page_count=page_count,
+                        effort="flash",
+                        parse_mode="ocr",
+                        image_analysis=image_analysis,
+                        hybrid_model=hybrid_model,
+                        vlm_predictor=None,
+                    )
+                    model_list[seg_start : seg_end + 1] = seg_pages
+            finally:
+                trim_process_heap()
+        return model_list
+
     for window in windows:
         try:
-            model_list.extend(
-                _process_pdf_window(
-                    file_bytes,
-                    document,
-                    window,
-                    page_count=page_count,
-                    effort=effort,
-                    parse_mode=parse_mode,
-                    image_analysis=image_analysis,
-                    hybrid_model=hybrid_model,
-                    vlm_predictor=vlm_predictor,
+            win_modes = page_modes[window.start : window.end + 1] if page_modes is not None else None
+            if win_modes is not None and len(set(win_modes)) > 1:
+                if hybrid_model is None or vlm_predictor is None:
+                    raise ValueError("Mixed Standard window requires both hybrid_model and vlm_predictor")
+                model_list.extend(
+                    _process_mixed_standard_window(
+                        file_bytes,
+                        document,
+                        window,
+                        win_modes,
+                        page_count=page_count,
+                        image_analysis=image_analysis,
+                        hybrid_model=hybrid_model,
+                        vlm_predictor=vlm_predictor,
+                    )
                 )
-            )
+            else:
+                effective_mode: Literal["txt", "ocr"] = (
+                    win_modes[0] if win_modes is not None else parse_mode  # type: ignore[assignment]
+                )
+                model_list.extend(
+                    _process_pdf_window(
+                        file_bytes,
+                        document,
+                        window,
+                        page_count=page_count,
+                        effort=effort,
+                        parse_mode=effective_mode,
+                        image_analysis=image_analysis,
+                        hybrid_model=hybrid_model,
+                        vlm_predictor=vlm_predictor,
+                    )
+                )
         finally:
             # 单窗口作用域退出后再回收，避免上一窗口临时数组与下一窗口渲染重叠。
             trim_process_heap()

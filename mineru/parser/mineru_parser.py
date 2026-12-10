@@ -28,7 +28,7 @@ from .tier import effort_for_tier
 logger = logging.getLogger(__name__)
 
 _Effort = Literal["flash", "medium", "high", "xhigh"]
-_ParseMode = Literal["auto", "txt", "ocr"]
+_ParseMode = Literal["auto", "txt", "ocr", "page_auto"]
 
 
 @dataclass
@@ -75,6 +75,12 @@ class MinerUParser(DocumentParser):
         vlm_config: VlmConfig | None = None,
     ) -> None:
         """保存当前解析器的 VLM 配置副本，避免其他应用或调用修改连接设置。"""
+        if parse_mode == "page_auto" and tier not in {"flash", "standard"}:
+            raise InvalidRequestError(
+                "invalid_request",
+                f"ocr_mode 'page_auto' is only supported for 'flash' and 'standard' tiers, got '{tier}'",
+                "ocr_mode",
+            )
         self.tier: Tier = tier
         self.effort: _Effort = effort_for_tier(tier)  # type: ignore[assignment]
         self.parse_mode: _ParseMode = parse_mode
@@ -212,6 +218,12 @@ class MinerUParser(DocumentParser):
                 "page_range_invalid",
                 f"Page range is only supported for PDF files; '{source_suffix}' uses full-document parsing.",
                 "page_range",
+            )
+        if self.parse_mode == "page_auto" and source_suffix != "pdf":
+            raise InvalidRequestError(
+                "invalid_request",
+                f"ocr_mode 'page_auto' is only supported for PDF files, got '{source_suffix}'.",
+                "ocr_mode",
             )
         resolved_source_context = source_context
         if suffix == "html" and resolved_source_context is None:

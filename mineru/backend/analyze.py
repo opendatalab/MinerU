@@ -42,7 +42,7 @@ def doc_analyze(
 ) -> tuple[MiddleJson, ModelJson]:
     """生产严格 ModelJson，并在统一边界构造严格 MiddleJson。"""
     configure_global_log_level()
-    _validate_analyze(effort, file_suffix, page_index_map)
+    _validate_analyze(effort, file_suffix, page_index_map, parse_mode)
 
     if source_properties is None:
         source_properties = read_source_properties(file_bytes, file_suffix, source_context)
@@ -105,7 +105,7 @@ async def aio_doc_analyze(
 ) -> tuple[MiddleJson, ModelJson]:
     """vLLM/HTTP 的 PDF 分析使用原生异步编排，其余路径保持受控线程回退。"""
     configure_global_log_level()
-    _validate_analyze(effort, file_suffix, page_index_map)
+    _validate_analyze(effort, file_suffix, page_index_map, parse_mode)
     native_async = False
     if file_suffix == "pdf" and effort in {"high", "xhigh"}:
         from ..model.vlm.client import uses_native_async_vlm
@@ -141,7 +141,12 @@ async def aio_doc_analyze(
     return middle_json, model_json
 
 
-def _validate_analyze(effort: AnalyzeEffort, file_suffix: FileSuffix, page_index_map: list[int] | None) -> None:
+def _validate_analyze(
+    effort: AnalyzeEffort,
+    file_suffix: FileSuffix,
+    page_index_map: list[int] | None,
+    parse_mode: ParseMode = "auto",
+) -> None:
     """在加载重依赖之前统一验证同步、异步入口参数。"""
     if file_suffix not in FILE_SUFFIXES:
         raise ValueError(f"Unsupported file suffix: {file_suffix!r}")
@@ -149,6 +154,27 @@ def _validate_analyze(effort: AnalyzeEffort, file_suffix: FileSuffix, page_index
         raise ValueError(f"page_index_map is only supported for PDF files, got {file_suffix!r}")
     if effort not in _SUPPORTED_ANALYZE_EFFORTS:
         raise ValueError(f"Unsupported analyze effort: {effort}")
+    if parse_mode == "page_auto":
+        if file_suffix != "pdf":
+            raise ValueError(f"parse_mode 'page_auto' is only supported for PDF files, got {file_suffix!r}")
+        if effort not in {"flash", "high"}:
+            raise ValueError(f"parse_mode 'page_auto' is only supported for flash and high efforts, got {effort}")
+
+
+def _remap_page_parse_modes(
+    page_parse_modes: list[dict[str, object]] | None,
+    page_index_map: list[int] | None,
+) -> list[dict[str, object]] | None:
+    """将输入页序上的逐页模式记录映射为原 PDF 的 1-based 物理页号。"""
+    if page_parse_modes is None:
+        return None
+    if not page_index_map:
+        return page_parse_modes
+    remapped: list[dict[str, object]] = []
+    for index, record in enumerate(page_parse_modes):
+        physical_idx = page_index_map[index] if index < len(page_index_map) else index
+        remapped.append({**record, "page_no": physical_idx + 1})
+    return remapped
 
 
 def _build_model_json(
@@ -159,7 +185,12 @@ def _build_model_json(
 ) -> ModelJson:
     """共享模型协议构造，保持生产者、页映射和 MinerU 扩展完全一致。"""
     _log_infer_performance(file_suffix, len(result.model_list), result.elapsed)
-    extensions = build_metadata(effort=result.effort, parse_mode=result.parse_mode)
+    extensions = build_metadata(
+        effort=result.effort,
+        parse_mode=result.parse_mode,
+        routing_rule_version=result.routing_rule_version,
+        page_parse_modes=_remap_page_parse_modes(result.page_parse_modes, page_index_map),
+    )
     if file_suffix == "pdf" and result.layout_geometry is not None:
         from docvortex.document.pdf.layout import LAYOUT_EXTENSION, remap_layout_geometry
 

@@ -7,9 +7,9 @@ from dataclasses import dataclass
 from typing import Any, Literal, TypeAlias
 
 AnalyzeEffort: TypeAlias = Literal["flash", "medium", "high", "xhigh"]
-# 请求阶段允许自动分类，分析结果中的模式必须已经收敛为 txt 或 ocr。
-ParseMode: TypeAlias = Literal["auto", "txt", "ocr"]
-ResolvedParseMode: TypeAlias = Literal["txt", "ocr"]
+# 请求阶段允许自动分类或逐页自动路由，分析结果中的模式收敛为 txt、ocr 或 mixed。
+ParseMode: TypeAlias = Literal["auto", "txt", "ocr", "page_auto"]
+ResolvedParseMode: TypeAlias = Literal["txt", "ocr", "mixed"]
 OfficeSuffix: TypeAlias = Literal["doc", "docx", "ppt", "pptx", "xls", "xlsx", "rtf", "odt", "ods", "odp"]
 
 
@@ -22,3 +22,5 @@ class AnalysisResult:
     parse_mode: ResolvedParseMode
     elapsed: float
     layout_geometry: dict[str, Any] | None = None
+    routing_rule_version: str | None = None
+    page_parse_modes: list[dict[str, Any]] | None = None

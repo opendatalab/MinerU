@@ -26,23 +26,43 @@ TERMINAL_TASK_STATUSES = frozenset({"completed", "partial", "failed", "canceled"
 logger = logging.getLogger(__name__)
 
 
+def _validate_task_ocr_mode(options: UploadTaskOptions, inputs: list[TaskFileInput], resolved_tier: Tier) -> None:
+    """校验逐页自动路由仅用于 flash/standard 档位的 PDF 文件。"""
+    if options.ocr_mode != "page_auto":
+        return
+    if resolved_tier not in {"flash", "standard"}:
+        invalid_task_request(
+            f"ocr_mode 'page_auto' is only supported for 'flash' and 'standard' tiers, got '{resolved_tier}'",
+            param="ocr_mode",
+        )
+    for index, item in enumerate(inputs):
+        if Path(item.file_name).suffix.lower() != ".pdf":
+            invalid_task_request(
+                f"ocr_mode 'page_auto' is only supported for PDF files, got '{item.file_name}'",
+                param=f"files.{index}.file_name",
+            )
+
+
 def resolve_task_tier(options: UploadTaskOptions, inputs: list[TaskFileInput], tiers: set[Tier]) -> Tier:
     """接单时固定 PDF/图片档位；纯原生文档归一为 flash，显式档位不升降级。"""
     lightweight = [is_flash_only_parse_extension(item.file_name) for item in inputs]
     if all(lightweight):
-        return "flash"
-    if options.tier is not None:
+        resolved: Tier = "flash"
+    elif options.tier is not None:
         if options.tier not in tiers:
             invalid_task_request(f"Tier '{options.tier}' is not available", param="tier")
-        return options.tier
-    default_tier = select_default_task_tier(tiers)
-    if default_tier is not None:
-        return default_tier
-    invalid_task_request(
-        "No parsing tier is available for PDF/image tasks",
-        code="quality_tier_unavailable",
-        status_code=503,
-    )
+        resolved = options.tier
+    else:
+        default_tier = select_default_task_tier(tiers)
+        if default_tier is None:
+            invalid_task_request(
+                "No parsing tier is available for PDF/image tasks",
+                code="quality_tier_unavailable",
+                status_code=503,
+            )
+        resolved = default_tier
+    _validate_task_ocr_mode(options, inputs, resolved)
+    return resolved
 
 
 async def file_chunks(path: Path) -> AsyncIterator[bytes]:

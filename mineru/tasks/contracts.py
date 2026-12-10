@@ -105,7 +105,7 @@ class UploadTaskOptions(BaseModel):
             "and ignoring any valid tier value."
         ),
     )
-    ocr_mode: Literal["auto", "txt", "ocr"] = "auto"
+    ocr_mode: Literal["auto", "txt", "ocr", "page_auto"] = "auto"
     page_range: str = ""
     output_formats: list[TaskOutputFormat] = Field(default_factory=lambda: ["default"], min_length=1)
 

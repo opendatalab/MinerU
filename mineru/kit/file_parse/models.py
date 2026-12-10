@@ -133,6 +133,10 @@ class Record:
 def fingerprint(filename: str, size: int, sha256sum: str, options: ParseOptions) -> str:
     """用文件内容、逻辑名称与归一化参数区分同 ID 的冲突提交。"""
     normalized = options.model_dump()
+    if options.ocr_mode == "page_auto":
+        from ...backend.analysis.pdf.page_routing import PAGE_AUTO_RULE_VERSION
+
+        normalized["routing_rule_version"] = PAGE_AUTO_RULE_VERSION
     value = {"filename": filename, "size": size, "sha256sum": sha256sum, "options": normalized}
     return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 

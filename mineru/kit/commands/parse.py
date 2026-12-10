@@ -49,7 +49,7 @@ def parse_cmd(
     remote: bool = typer.Option(False, "--remote", help=t("Use mineru.net official remote parse service")),
     remote_url: str | None = typer.Option(None, "--remote-url", help=t("Use a custom remote parse service URL")),
     api_key: str | None = typer.Option(None, "--api-key", help=t("API key for remote parse service")),
-    ocr_mode: str = typer.Option("auto", "--ocr-mode", help=t("OCR mode: auto, txt, ocr")),
+    ocr_mode: str = typer.Option("auto", "--ocr-mode", help=t("OCR mode: auto, txt, ocr, page_auto")),
     disable_image_analysis: bool = typer.Option(False, "--disable-image-analysis", help=t("Disable image analysis")),
 ) -> None:
     """Parse files or directories into markdown, middle JSON, or zip outputs."""
@@ -57,7 +57,7 @@ def parse_cmd(
         pages = normalize_page_range_input(pages)
         if tier is not None:
             validate_tier(tier)
-        if ocr_mode not in {"auto", "txt", "ocr"}:
+        if ocr_mode not in {"auto", "txt", "ocr", "page_auto"}:
             raise ValueError(t("Unsupported OCR mode: {mode}", mode=ocr_mode))
         if format not in OUTPUT_FILE_SUFFIXES:
             raise ValueError(t("Unsupported format: {format}", format=format))
@@ -66,7 +66,7 @@ def parse_cmd(
         exit_with_message("invalid_request", str(exc))
     output_format = cast(Literal["markdown", "middle_json", "zip"], format)
     parse_tier = cast(Tier | None, tier)
-    parse_ocr_mode = cast(Literal["auto", "txt", "ocr"], ocr_mode)
+    parse_ocr_mode = cast(Literal["auto", "txt", "ocr", "page_auto"], ocr_mode)
     if not inputs:
         exit_with_message("invalid_request", t("At least one input path is required."), "inputs")
     raw_paths = [Path(raw).expanduser() for raw in inputs]

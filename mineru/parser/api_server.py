@@ -302,7 +302,7 @@ class _ExecutionRequest(BaseModel):
     sha256sum: str | None = None
     page_range: str | None = Field(default=None, description=PAGE_RANGE_DESCRIPTION, examples=["1-5,8,r3-r1", "all"])
     tier: Tier | None = None
-    ocr_mode: Literal["auto", "txt", "ocr"] = "auto"
+    ocr_mode: Literal["auto", "txt", "ocr", "page_auto"] = "auto"
     output_formats: list[TaskOutputFormat] = Field(default_factory=lambda: ["default"])
 
 

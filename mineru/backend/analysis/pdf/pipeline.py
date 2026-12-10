@@ -21,6 +21,7 @@ from ....model.runtime.memory import clean_memory, trim_process_heap
 from ....model.vlm.client import get_vlm_predictor
 from ..contracts import AnalysisResult, AnalyzeEffort, ParseMode, ResolvedParseMode
 from .normalization import _normalize_pdf_model_list
+from .page_routing import PageParseMode, PageRoutingPlan, plan_pdf_page_routing
 from .window import aio_process_pdf_windows, process_pdf_windows
 
 if TYPE_CHECKING:
@@ -28,6 +29,7 @@ if TYPE_CHECKING:
 
 
 _SUPPORTED_PDF_EFFORTS = {"flash", "medium", "high", "xhigh"}
+_PAGE_AUTO_EFFORTS = {"flash", "high"}
 
 
 @dataclass
@@ -39,6 +41,8 @@ class _PDFAnalysis:
     predictor: VlmPredictor | None = None
     parse_mode: ResolvedParseMode = "txt"
     flash_txt_mode: bool = False
+    page_modes: list[PageParseMode] | None = None
+    routing_plan: PageRoutingPlan | None = None
 
 
 def _prepare_analysis(
@@ -54,12 +58,21 @@ def _prepare_analysis(
     os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
     if effort not in _SUPPORTED_PDF_EFFORTS:
         raise ValueError(f"Unsupported analyze effort: {effort}")
+    if parse_mode == "page_auto" and effort not in _PAGE_AUTO_EFFORTS:
+        raise ValueError(f"parse_mode 'page_auto' is only supported for flash and high efforts, got {effort}")
     state.document = PDFDocument(file_bytes)
-    if parse_mode == "auto":
-        parse_mode = state.document.classify()
-    if parse_mode not in ["txt", "ocr"]:
-        raise ValueError(f"parse_mode {parse_mode} is not supported")
-    state.parse_mode = cast(ResolvedParseMode, parse_mode)
+    if parse_mode == "page_auto":
+        plan = plan_pdf_page_routing(state.document)
+        state.routing_plan = plan
+        state.parse_mode = plan.resolved_mode
+        state.page_modes = plan.page_modes if plan.resolved_mode == "mixed" else None
+    else:
+        if parse_mode == "auto":
+            parse_mode = state.document.classify()
+        if parse_mode not in ["txt", "ocr"]:
+            raise ValueError(f"parse_mode {parse_mode} is not supported")
+        state.parse_mode = cast(ResolvedParseMode, parse_mode)
+        state.page_modes = None
     state.flash_txt_mode = effort == "flash" and state.parse_mode == "txt"
     if not state.flash_txt_mode:
         from ....model.runtime.hybrid import HybridLocalModelContextSingleton
@@ -106,6 +119,7 @@ def analyze_pdf(
                 flash_txt_mode=state.flash_txt_mode,
                 hybrid_model=state.hybrid_model,
                 vlm_predictor=state.predictor,
+                page_modes=state.page_modes,
             )
             result = _build_pdf_analysis_result(state, model_list, effort, infer_started_at)
         finally:
@@ -137,6 +151,7 @@ async def aio_analyze_pdf(
                 image_analysis=image_analysis,
                 hybrid_model=state.hybrid_model,
                 vlm_predictor=state.predictor,
+                page_modes=state.page_modes,
             )
             result = await run_sync(_build_pdf_analysis_result, state, model_list, effort, infer_started_at)
         finally:
@@ -161,7 +176,17 @@ def _build_pdf_analysis_result(
     attach_layout_image_rotations(geometry, rotation_pages, None)
     for diagnostic in diagnostics:
         logger.warning("{}: {}", diagnostic.code, diagnostic.message)
-    return AnalysisResult(model_list, effort, state.parse_mode, elapsed, geometry)
+    routing_rule_version = state.routing_plan.rule_version if state.routing_plan is not None else None
+    page_parse_modes = state.routing_plan.to_metadata_records() if state.routing_plan is not None else None
+    return AnalysisResult(
+        model_list,
+        effort,
+        state.parse_mode,
+        elapsed,
+        geometry,
+        routing_rule_version=routing_rule_version,
+        page_parse_modes=page_parse_modes,
+    )
 
 
 __all__ = ["analyze_pdf", "aio_analyze_pdf"]

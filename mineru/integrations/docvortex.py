@@ -54,21 +54,43 @@ def translate_resource_limit() -> Iterator[None]:
         raise
 
 
+class PageParseModeRecord(BaseModel):
+    """记录逐页自动路由模式下单个物理页的实际执行模式与命中原因。"""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    page_no: int
+    parse_mode: Literal["txt", "ocr"]
+    reason: Literal["low_text_with_graphics", "content_image", "native_text", "doc_ocr_shortcut"]
+
+
 class MinerUMetadata(BaseModel):
-    """仅记录实际执行的产品档位和最终文字提取模式。"""
+    """仅记录实际执行的产品档位、最终文字提取模式及可选的逐页路由记录。"""
 
     model_config = ConfigDict(extra="forbid", strict=True)
     tier: Literal["flash", "basic", "standard", "advanced"]
-    parse_mode: Literal["txt", "ocr"]
+    parse_mode: Literal["txt", "ocr", "mixed"]
+    routing_rule_version: str | None = None
+    page_parse_modes: list[PageParseModeRecord] | None = None
 
 
-def build_metadata(*, effort: str, parse_mode: str) -> dict[str, JsonValue]:
+def build_metadata(
+    *,
+    effort: str,
+    parse_mode: str,
+    routing_rule_version: str | None = None,
+    page_parse_modes: list[dict[str, object]] | None = None,
+) -> dict[str, JsonValue]:
     """将分析结果的实际 effort 映射为产品档位，不记录请求值。"""
     tiers = {"flash": "flash", "medium": "basic", "high": "standard", "xhigh": "advanced"}
     if effort not in tiers:
         raise ValueError(f"Unsupported actual analyze effort: {effort}")
-    metadata = MinerUMetadata.model_validate({"tier": tiers[effort], "parse_mode": parse_mode})
-    return {"mineru": metadata.model_dump(mode="json")}
+    payload: dict[str, object] = {"tier": tiers[effort], "parse_mode": parse_mode}
+    if routing_rule_version is not None:
+        payload["routing_rule_version"] = routing_rule_version
+    if page_parse_modes is not None:
+        payload["page_parse_modes"] = page_parse_modes
+    metadata = MinerUMetadata.model_validate(payload)
+    return {"mineru": metadata.model_dump(mode="json", exclude_none=True)}
 
 
 def read_source_properties(
@@ -93,7 +115,7 @@ def read_source_properties(
 
 def with_mineru_metadata(document: ModelJson | MiddleJson, metadata: MinerUMetadata) -> None:
     """附加产品扩展并保留其他应用信息，不修改文档生产者。"""
-    document.extensions = {**document.extensions, "mineru": metadata.model_dump(mode="json")}
+    document.extensions = {**document.extensions, "mineru": metadata.model_dump(mode="json", exclude_none=True)}
 
 
 def validate_mineru_metadata(document: ModelJson | MiddleJson) -> None:
@@ -106,6 +128,7 @@ __all__ = [
     "read_source_properties",
     "translate_resource_limit",
     "translate_document_errors",
+    "PageParseModeRecord",
     "MinerUMetadata",
     "build_metadata",
     "with_mineru_metadata",

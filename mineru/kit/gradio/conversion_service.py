@@ -59,7 +59,7 @@ class ParseClient(Protocol):
         *,
         tier: str,
         page_range: str,
-        ocr_mode: Literal["auto", "txt", "ocr"] = "auto",
+        ocr_mode: Literal["auto", "txt", "ocr", "page_auto"] = "auto",
         status_callback: Callable[[str | ParseStatusUpdate], None] | None = None,
     ) -> ParseResult:
         """解析输入文件，进度通过回调传递，取消遵守客户端已有执行边界。"""
