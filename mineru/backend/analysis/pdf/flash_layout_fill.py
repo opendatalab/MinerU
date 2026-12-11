@@ -4,12 +4,15 @@
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from dataclasses import dataclass, replace
 from itertools import pairwise
 from typing import Any
 
 from docvortex.analyzers.pdf import (
     PDFTextLine,
+    PDFTextLinkLine,
+    PDFTextStyleLine,
     apply_text_evidence,
     join_tight_text,
     prepare_table_page,
@@ -19,13 +22,24 @@ from docvortex.analyzers.pdf import (
 )
 from docvortex.content.text import merge_text_line_contents
 from docvortex.document.pdf import Char, PDFPage
-from docvortex.geometry import bbox_center, convert_bbox, normalize_bbox, normalize_quarter_turn_angle, rotate_bbox
+from docvortex.geometry import (
+    bbox_center,
+    calculate_overlap_area_2_minbox_area_ratio,
+    convert_bbox,
+    normalize_bbox,
+    normalize_quarter_turn_angle,
+    rotate_bbox,
+)
 from loguru import logger
 
 from ....types import RAW_FORMULA_NUMBER, BBox, BlockType
 from .constants import CODE_CONTENT_BLOCK_TYPES, LINE_METADATA_BLOCK_TYPES, VLM_LAYOUT_LABEL_MAP
+from .flash_unicode_repair import FlashUnicodeLineCandidate
 from .formulas import optimize_hybrid_formula_number_blocks
 from .text.native import _replace_private_use_chars
+
+_ImageLineRepair = Callable[[Sequence[FlashUnicodeLineCandidate]], dict[int, str]]
+
 
 _IMAGE_TYPES = {BlockType.IMAGE, BlockType.CHART}
 _NON_TEXT_TYPES = {*_IMAGE_TYPES, BlockType.TABLE, BlockType.EQUATION}
@@ -107,12 +121,12 @@ def _line_fragment(line: PDFTextLine, chars: list[Char], *, code: bool) -> PDFTe
     return PDFTextLine(bbox, line.angle, text, tuple(chars), line.row_index)
 
 
-def _assign_native_lines(
+def _native_line_fragments(
     lines: tuple[PDFTextLine, ...],
     regions: list[_LayoutRegion],
     page_size: tuple[float, float],
     unassigned_char_centers: list[tuple[float, float]] | None,
-) -> None:
+) -> Iterator[tuple[_LayoutRegion, PDFTextLine]]:
     """按墨迹中心分配字符，需要校验内容损失时同时记录没有 PP 区域接住的可见字符。"""
     ordered = sorted(regions, key=lambda region: (region.bbox[2] - region.bbox[0]) * (region.bbox[3] - region.bbox[1]))
     for line in lines:
@@ -154,7 +168,93 @@ def _assign_native_lines(
                 continue
             fragment = _line_fragment(line, chars, code=block_type in CODE_CONTENT_BLOCK_TYPES)
             if fragment is not None:
-                region.lines.append(fragment)
+                yield region, fragment
+
+
+def _contains_foreign_text(
+    region: _LayoutRegion, bbox: BBox, owned: list[tuple[_LayoutRegion, PDFTextLine]], regions: list[_LayoutRegion]
+) -> bool:
+    """片段包络可能跨过内层 PP 框，拒绝会混入其他区域可见字形的裁图。"""
+    if any(
+        other is not region
+        and other.block["type"] in _IMAGE_TYPES
+        and calculate_overlap_area_2_minbox_area_ratio(bbox, other.bbox) > 0
+        for other in regions
+    ):
+        return True
+    for other, line in owned:
+        if other is region or not calculate_overlap_area_2_minbox_area_ratio(bbox, other.bbox):
+            continue
+        for char in line.chars:
+            if char["char"].strip() and (box := _char_bbox(char)) is not None:
+                x, y = bbox_center(box)
+                if bbox[0] <= x <= bbox[2] and bbox[1] <= y <= bbox[3]:
+                    return True
+    return False
+
+
+def _repair_region_lines(
+    fragments: Iterable[tuple[_LayoutRegion, PDFTextLine]],
+    errors: frozenset[int],
+    page_index: int,
+    repair_page: _ImageLineRepair,
+    regions: list[_LayoutRegion],
+    link_lines: list[PDFTextLinkLine],
+    style_lines: list[PDFTextStyleLine],
+) -> list[tuple[_LayoutRegion, PDFTextLine]]:
+    """仅修复含错字的可见行片段；跨 PP 边界的行按各自字框裁图，避免把整行写入两个区域。"""
+    owned = list(fragments)
+
+    candidates = []
+    candidate_links = {}
+    candidate_styles = {}
+    for index, (region, line) in enumerate(owned):
+        if region.block["type"] in _NON_TEXT_TYPES or not any(
+            char["char_idx"] in errors and char["char"].strip() for char in line.chars
+        ):
+            continue
+        if _contains_foreign_text(region, line.bbox, owned, regions):
+            continue
+        native_compact = "".join(line.text.split())
+        matches = [i for i, link in enumerate(link_lines) if calculate_overlap_area_2_minbox_area_ratio(line.bbox, link.bbox)]
+        if matches:
+            # 链接证据按去空白的文字计数；只有唯一且覆盖整行的区间可以随 OCR 重建。
+            link = link_lines[matches[0]]
+            if len(matches) != 1 or len(link.link_ranges) != 1 or link.text != native_compact:
+                continue
+            target = link.link_ranges[0]
+            if (target.start, target.end) != (0, len(link.text)):
+                continue
+            candidate_links[index] = matches[0]
+        matches = [
+            i for i, style in enumerate(style_lines) if calculate_overlap_area_2_minbox_area_ratio(line.bbox, style.bbox)
+        ]
+        if matches:
+            style = style_lines[matches[0]]
+            if len(matches) != 1 or len(style.style_ranges) != 1 or style.text != native_compact:
+                continue
+            target_style = style.style_ranges[0]
+            if (target_style.start, target_style.end) != (0, len(style.text)):
+                continue
+            candidate_styles[index] = matches[0]
+        candidates.append(FlashUnicodeLineCandidate(index, page_index, line.bbox, line.angle, line.text))
+    if candidates:
+        for index, text in repair_page(candidates).items():
+            region, line = owned[index]
+            # 代码片段的原生前导空格承担缩进，识别器只返回可见字形。
+            if region.block["type"] in CODE_CONTENT_BLOCK_TYPES:
+                text = line.text[: len(line.text) - len(line.text.lstrip())] + text
+            owned[index] = region, replace(line, text=text)
+            compact = "".join(text.split())
+            if index in candidate_links:
+                i = candidate_links[index]
+                link = link_lines[i]
+                link_lines[i] = replace(link, text=compact, link_ranges=(replace(link.link_ranges[0], end=len(compact)),))
+            if index in candidate_styles:
+                i = candidate_styles[index]
+                style = style_lines[i]
+                style_lines[i] = replace(style, text=compact, style_ranges=(replace(style.style_ranges[0], end=len(compact)),))
+    return owned
 
 
 def _join_row_fragments(fragments: list[PDFTextLine], page_size: tuple[float, float], angle: int, *, code: bool) -> str:
@@ -226,6 +326,7 @@ def fill_flash_layout_page_with_coverage(
     image_size: tuple[int, int],
     *,
     measure_text_loss: bool,
+    repair_page: _ImageLineRepair | None = None,
 ) -> tuple[list[dict[str, Any]], list[tuple[float, float]] | None]:
     """返回回填块及未归属字符的归一化中心；无需计数或缺少原生字形时返回 None。"""
     page_size = page.size
@@ -244,7 +345,20 @@ def fill_flash_layout_page_with_coverage(
         include_lines=True,
     )
     unassigned_char_centers: list[tuple[float, float]] | None = [] if measure_text_loss and evidence.lines else None
-    _assign_native_lines(evidence.lines, regions, page_size, unassigned_char_centers)
+    fragments: Iterable[tuple[_LayoutRegion, PDFTextLine]] = _native_line_fragments(
+        evidence.lines, regions, page_size, unassigned_char_centers
+    )
+    if repair_page is not None:
+        errors = getattr(snapshot, "unicode_map_error_indices", None)
+        if errors:
+            link_lines = list(evidence.links)
+            style_lines = list(evidence.styles)
+            fragments = _repair_region_lines(
+                fragments, errors, snapshot.page_index, repair_page, regions, link_lines, style_lines
+            )
+            evidence = replace(evidence, links=tuple(link_lines), styles=tuple(style_lines))
+    for region, fragment in fragments:
+        region.lines.append(fragment)
     for region in regions:
         if region.lines and not region.explicit_angle:
             # 原生行角度已经包含页面 /Rotate，不再重复旋转视觉几何。

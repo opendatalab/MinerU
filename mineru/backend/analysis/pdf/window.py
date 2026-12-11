@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
@@ -795,30 +796,33 @@ async def aio_process_pdf_windows(
     return model_list
 
 
-def process_pdf_windows(
-    file_bytes: bytes,
-    document: PDFDocument,
-    *,
-    effort: AnalyzeEffort,
-    parse_mode: Literal["txt", "ocr"],
-    image_analysis: bool,
-    flash_txt_mode: bool,
-    hybrid_model: HybridLocalModelContext | None,
-    vlm_predictor: VlmPredictor | None,
-) -> list[list[dict[str, Any]]]:
-    """按固定阶段处理全部 PDF 窗口并返回完整 model-list。"""
-    page_count = document.page_count
-    model_list: list[list[dict[str, Any]]] = []
-    if flash_txt_mode:
-        from docvortex.analyzers.native import PdfModel
-        from docvortex.document.pdf.constants import MODEL_JSON_VISUAL_BLOCK_TYPES
+def _supports_unicode_error_line_repairer(predict: Callable[..., Any]) -> bool:
+    """兼容旧预测入口，只向明确接受此关键字的模型传入局部修复器。"""
+    try:
+        parameters = inspect.signature(predict).parameters
+    except (TypeError, ValueError):
+        return False
+    named = parameters.get("unicode_error_line_repairer")
+    return named is not None and named.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
 
+
+def _process_flash_txt(document: PDFDocument) -> list[list[dict[str, Any]]]:
+    """在同一 OCR 租约内完成原生预测及告警页回填，之后再补齐视觉素材。"""
+    from docvortex.analyzers.native import PdfModel
+    from docvortex.document.pdf.constants import MODEL_JSON_VISUAL_BLOCK_TYPES
+
+    from .flash_unicode_repair import FlashUnicodeLineRepairer
+
+    with FlashUnicodeLineRepairer(document) as unicode_repairer:
         window_size = _configured_window_size(default=64)
         model = PdfModel()
+        options = (
+            {"unicode_error_line_repairer": unicode_repairer} if _supports_unicode_error_line_repairer(model.predict) else {}
+        )
         indices = []
         flagged_domains: dict[str, int] = {}
         if hasattr(model, "layout_page_confidences"):
-            model_list = model.predict(document, collect_layout_diagnostics=True)
+            model_list = model.predict(document, collect_layout_diagnostics=True, **options)
             threshold = get_config().flash.layout_confidence_threshold
             assessments = getattr(model, "layout_page_assessments", ())
             has_assessments = len(assessments) == len(model.layout_page_confidences)
@@ -842,7 +846,7 @@ def process_pdf_windows(
                         logger.debug("Flash layout page {}: confidence {} < {}", index + 1, confidence, threshold)
         else:
             # 已发布的 DocVortex 0.6.26 仅提供原生版面。
-            model_list = model.predict(document)
+            model_list = model.predict(document, **options)
         extensions = getattr(model, "extensions", None)
         structure_ext = extensions.get("docvortex_pdf_structure") if isinstance(extensions, dict) else None
         order_repairs = structure_ext.get("order_repairs") if isinstance(structure_ext, dict) else None
@@ -873,6 +877,7 @@ def process_pdf_windows(
                 model_list,
                 indices,
                 min(window_size, 8, BATCH_RATIO * LAYOUT_BASE_BATCH_SIZE),
+                unicode_error_line_repairer=unicode_repairer,
                 native_confidences={index: model.layout_page_confidences[index] for index in indices},
             )
             if flagged_domains:
@@ -887,22 +892,40 @@ def process_pdf_windows(
                 logger.info("Flash TXT used PP layout on {}/{} flagged pages", len(completed), len(indices))
             # 已成功回填的页直接利用推理页图完成了裁图，保留稀疏物理页的位置。
             crop_pages = [([] if i in completed else page) for i, page in enumerate(model_list)]
-        # 纯文本不创建会话输入文件；视觉容器会在引擎补图前折叠为 image。
-        needs_images = any(
-            block.get("type") in MODEL_JSON_VISUAL_BLOCK_TYPES or block.get("type") == "image_block"
-            for page in crop_pages
-            for block in page
-        )
-        render_session = get_document_render_session(document) if needs_images else None
-        attach_visual_block_images_from_pdf(
-            document,
-            crop_pages,
-            window_size=window_size,
-            timeout=get_load_images_timeout(),
-            threads=get_load_images_threads(),
-            **({"session": render_session} if render_session is not None else {}),
-        )
-        return model_list
+    # 纯文本不创建会话输入文件；视觉容器会在引擎补图前折叠为 image。
+    needs_images = any(
+        block.get("type") in MODEL_JSON_VISUAL_BLOCK_TYPES or block.get("type") == "image_block"
+        for page in crop_pages
+        for block in page
+    )
+    render_session = get_document_render_session(document) if needs_images else None
+    attach_visual_block_images_from_pdf(
+        document,
+        crop_pages,
+        window_size=window_size,
+        timeout=get_load_images_timeout(),
+        threads=get_load_images_threads(),
+        **({"session": render_session} if render_session is not None else {}),
+    )
+    return model_list
+
+
+def process_pdf_windows(
+    file_bytes: bytes,
+    document: PDFDocument,
+    *,
+    effort: AnalyzeEffort,
+    parse_mode: Literal["txt", "ocr"],
+    image_analysis: bool,
+    flash_txt_mode: bool,
+    hybrid_model: HybridLocalModelContext | None,
+    vlm_predictor: VlmPredictor | None,
+) -> list[list[dict[str, Any]]]:
+    """按固定阶段处理全部 PDF 窗口并返回完整 model-list。"""
+    page_count = document.page_count
+    model_list: list[list[dict[str, Any]]] = []
+    if flash_txt_mode:
+        return _process_flash_txt(document)
 
     configured_window_size = _configured_window_size(default=64)
     windows = _build_processing_windows(page_count, configured_window_size)

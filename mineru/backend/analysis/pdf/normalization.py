@@ -96,10 +96,12 @@ def _is_valid_pdf_text_block(block: dict[str, Any]) -> bool:
     return _has_valid_pdf_text_lines(block.get("lines")) or _is_valid_pdf_text_bbox(block.get("bbox"))
 
 
-def _natural_language_spans(content: str) -> list[dict[str, Any]]:
+def _natural_language_spans(content: str, *, preserve_indent: bool = False) -> list[dict[str, Any]]:
     """把 PDF 自然语言字符串及圆括号公式定界符直接转换为 Span。"""
     # 偶数个前导反斜杠属于内容，后面的奇数位反斜杠才可作为模型公式定界符。
     pattern = re.compile(r"(?<!\\)(?:\\\\)*(?P<delimiter>\\[()])")
+    if preserve_indent:
+        content = re.sub(r"\A(?:[^\S\n]*\n)+", "", content).rstrip()
     spans: list[dict[str, Any]] = []
     cursor = 0
     opening: tuple[int, int] | None = None
@@ -115,7 +117,7 @@ def _natural_language_spans(content: str) -> list[dict[str, Any]]:
         cursor = match.end()
         opening = None
     append_text_span(spans, content[cursor:])
-    return strip_span_dicts(spans)
+    return spans if preserve_indent else strip_span_dicts(spans)
 
 
 def _normalize_pdf_model_list(model_list: list[list[dict[str, Any]]]) -> None:
@@ -146,7 +148,7 @@ def _normalize_pdf_model_list(model_list: list[list[dict[str, Any]]]) -> None:
             if block.get("type") in NATURAL_LANGUAGE_CONTENT_BLOCK_TYPES:
                 block["content"] = _natural_language_spans(content)
             elif block.get("type") == BlockType.CODE:
-                spans = _natural_language_spans(content)
+                spans = _natural_language_spans(content, preserve_indent=True)
                 if any(span.get("type") == "equation_inline" for span in spans):
                     block["type"] = RAW_ALGORITHM
                     block["content"] = spans
