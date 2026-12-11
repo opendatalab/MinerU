@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import ExitStack
+from functools import partial
 import html
 import re
 from typing import TYPE_CHECKING, Any
@@ -24,6 +25,8 @@ if TYPE_CHECKING:
     from PIL import Image
     from ....model.layout.pp_doclayout_v2_onnx import PPDocLayoutV2LayoutModelONNX
     from ....model.layout.pp_doclayoutv2 import PPDocLayoutV2LayoutModel
+
+    from .flash_unicode_repair import FlashUnicodeLineRepairer
 
     LayoutModel = PPDocLayoutV2LayoutModel | PPDocLayoutV2LayoutModelONNX
 
@@ -198,6 +201,7 @@ def replace_flash_layout_pages(
     batch_size: int,
     *,
     native_confidences: dict[int, float] | None = None,
+    unicode_error_line_repairer: FlashUnicodeLineRepairer | None = None,
 ) -> set[int]:
     """只渲染命中的物理页；回填、防退化校验及素材裁切全部通过后才替换该页的原生块。"""
     from .flash_layout_fill import fill_flash_layout_page_with_coverage
@@ -230,10 +234,21 @@ def replace_flash_layout_pages(
                         native_chars = sum(
                             _visible_nonws_chars(block) for block in native_blocks if block.get("type") in _CONTENT_BLOCK_TYPES
                         )
+                        page = document[index]
                         blocks, unassigned_char_centers = fill_flash_layout_page_with_coverage(
-                            document[index],
+                            page,
                             items,
                             image["img_pil"].size,
+                            repair_page=(
+                                partial(
+                                    unicode_error_line_repairer.repair_page_candidates,
+                                    page_image=image["img_pil"],
+                                    scale=float(image["scale"]),
+                                    page_size=page.size,
+                                )
+                                if unicode_error_line_repairer is not None and "scale" in image
+                                else None
+                            ),
                             measure_text_loss=native_chars >= _UNCOVERED_MIN_CHARS,
                         )
                     except Exception as exc:

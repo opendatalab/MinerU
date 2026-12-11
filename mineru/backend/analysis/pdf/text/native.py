@@ -31,6 +31,7 @@ PRIVATE_USE_TEXT_RUN_THRESHOLD = 2
 POST_OCR_FALLBACK_CONTENT_KEY = "_post_ocr_fallback_content"
 POST_OCR_FALLBACK_SCORE_KEY = "_post_ocr_fallback_score"
 POST_OCR_REASON_KEY = "_post_ocr_reason"
+POST_OCR_ANGLE_KEY = "_post_ocr_angle"
 POST_OCR_REASON_PRIVATE_USE_TEXT = "private_use_text"
 POST_OCR_REASON_UNICODE_MAP_ERROR = "unicode_map_error"
 SPACING_DIACRITIC_MIN_OVERLAP_RATIO = 0.5
@@ -168,6 +169,7 @@ def txt_spans_extract(
                     break
 
     """垂直的span框直接用line进行填充"""
+    vertical_ocr_spans = []
     if len(vertical_spans) > 0:
         pdf_lines = [line for line in get_page_lines() if _is_supported_rotation(line["rotation"])]
         for pdf_line in pdf_lines:
@@ -179,11 +181,17 @@ def txt_spans_extract(
                     else:
                         for pdf_span in pdf_line["spans"]:
                             span.content += pdf_span["text"]
+                    if unicode_map_errors:
+                        span.metadata.setdefault("chars", []).extend(line_chars)
                     break
 
         for span in vertical_spans:
+            assigned_chars = span.metadata.pop("chars", [])
             if len(span.content) == 0:
                 spans.remove(span)
+            elif unicode_map_errors and _should_post_ocr_map_errors(assigned_chars, unicode_map_errors):
+                _save_post_ocr_fallback(span, POST_OCR_REASON_UNICODE_MAP_ERROR, _dominant_standard_angle(assigned_chars))
+                vertical_ocr_spans.append(span)
 
     """水平的span框先用char填充，再用ocr填充空的span框"""
     new_spans = []
@@ -204,6 +212,11 @@ def txt_spans_extract(
         **({"_native_text": _native_text} if _native_text is not None else {}),
     )
 
+    need_ocr_spans.extend(vertical_ocr_spans)
+    for span in need_ocr_spans:
+        if POST_OCR_ANGLE_KEY in span.metadata:
+            # 字符角度相对于未旋转页面，裁图属于应用 /Rotate 后的视觉页。
+            span.metadata[POST_OCR_ANGLE_KEY] = (span.metadata[POST_OCR_ANGLE_KEY] + pdf_page.rotation) % 360
     return _prepare_post_ocr_spans(need_ocr_spans, spans, pil_img, scale)
 
 
@@ -211,6 +224,18 @@ def _is_supported_rotation(rotation: float) -> bool:
     """判断 原生字符旋转角是否属于当前可回填的四个标准方向。"""
     rotation_degrees = math.degrees(rotation)
     return any(abs(rotation_degrees - angle) < 0.1 for angle in [0, 90, 180, 270, 360])
+
+
+def _dominant_standard_angle(chars: list[Char]) -> int | None:
+    """统计有明确标准方向的可见字形，票数并列时保留原裁图方向判断。"""
+    angles = collections.Counter(
+        round(math.degrees(angle) / 90) * 90 % 360
+        for char in chars
+        if char["char"].strip() and (angle := char.get("rotation")) is not None and _is_supported_rotation(angle)
+    ).most_common(2)
+    if not angles or (len(angles) == 2 and angles[0][1] == angles[1][1]):
+        return None
+    return angles[0][0]
 
 
 def _rotation_distance_degrees(first: float, second: float) -> float:
@@ -705,7 +730,7 @@ def fill_char_in_spans(
     tight_bboxes = tight_bboxes or {}
     origins = origins or {}
 
-    has_actionable_map_errors = len(unicode_map_errors) >= PRIVATE_USE_TEXT_COUNT_THRESHOLD
+    has_actionable_map_errors = bool(unicode_map_errors)
     native_contents = (
         None if has_actionable_map_errors else _owned_span_texts(_native_text, spans, median_span_height, detect_scripts)
     )
@@ -813,13 +838,14 @@ def fill_char_in_spans(
     need_ocr_spans = []
     for span_index, span in enumerate(spans):
         should_post_ocr_map_error = False
+        angle = None
         if native_contents is None:
             private_use_signal = _get_private_use_text_signal(span.metadata["chars"])
             should_post_ocr_private_use = _should_fallback_to_post_ocr_for_private_use_text(private_use_signal)
             if has_actionable_map_errors:
-                should_post_ocr_map_error = _should_post_ocr_map_errors(
-                    span.metadata["chars"], unicode_map_errors, int(private_use_signal["text_char_count"])
-                )
+                should_post_ocr_map_error = _should_post_ocr_map_errors(span.metadata["chars"], unicode_map_errors)
+                if should_post_ocr_map_error:
+                    angle = _dominant_standard_angle(span.metadata["chars"])
             chars_to_content(span, tight_bboxes=tight_bboxes, origins=origins, detect_scripts=detect_scripts)
         else:
             text, pua_count, text_count, pua_run = native_contents[span_index]
@@ -836,11 +862,8 @@ def fill_char_in_spans(
             del span.metadata["chars"]
         # 有的span中虽然没有字但有一两个空的占位符，用宽高和content长度过滤
         if (should_post_ocr_private_use or should_post_ocr_map_error) and span.content:
-            span.metadata[POST_OCR_FALLBACK_CONTENT_KEY] = span.content
-            span.metadata[POST_OCR_FALLBACK_SCORE_KEY] = span.score
-            span.metadata[POST_OCR_REASON_KEY] = (
-                POST_OCR_REASON_PRIVATE_USE_TEXT if should_post_ocr_private_use else POST_OCR_REASON_UNICODE_MAP_ERROR
-            )
+            reason = POST_OCR_REASON_PRIVATE_USE_TEXT if should_post_ocr_private_use else POST_OCR_REASON_UNICODE_MAP_ERROR
+            _save_post_ocr_fallback(span, reason, angle)
             need_ocr_spans.append(span)
         elif len(span.content) * span.metadata["height"] < span.metadata["width"] * 0.5:
             # logger.info(f"maybe empty span: {len(span['content'])}, {span['height']}, {span['width']}")
@@ -959,19 +982,18 @@ def _should_fallback_to_post_ocr_for_private_use_text(signal: dict[str, float | 
     return signal["max_pua_run"] >= PRIVATE_USE_TEXT_RUN_THRESHOLD or signal["pua_ratio"] >= PRIVATE_USE_TEXT_RATIO_THRESHOLD
 
 
-def _should_post_ocr_map_errors(chars: list[Char], errors: frozenset[int], non_ws_count: int) -> bool:
-    """按已分配字符的 PDFium 原始索引统计错误，空白和正常字符均中断连续段。"""
-    count = run = max_run = 0
-    for char in chars:
-        if char["char_idx"] in errors and not char["char"].isspace():
-            count += 1
-            run += 1
-            max_run = max(max_run, run)
-        else:
-            run = 0
-    return count >= PRIVATE_USE_TEXT_COUNT_THRESHOLD and (
-        max_run >= PRIVATE_USE_TEXT_RUN_THRESHOLD or count / non_ws_count >= PRIVATE_USE_TEXT_RATIO_THRESHOLD
-    )
+def _should_post_ocr_map_errors(chars: list[Char], errors: frozenset[int]) -> bool:
+    """已分配的任一非空白字形有 PDFium 映射错误时，局部重新识别。"""
+    return any(char["char_idx"] in errors and char["char"].strip() for char in chars)
+
+
+def _save_post_ocr_fallback(span: _AnalyzeSpan, reason: str, angle: int | None) -> None:
+    """保留识别前的原文、分数及有证据的字形方向。"""
+    span.metadata[POST_OCR_FALLBACK_CONTENT_KEY] = span.content
+    span.metadata[POST_OCR_FALLBACK_SCORE_KEY] = span.score
+    span.metadata[POST_OCR_REASON_KEY] = reason
+    if angle is not None:
+        span.metadata[POST_OCR_ANGLE_KEY] = angle
 
 
 def _clear_post_ocr_fallback(span: _AnalyzeSpan) -> None:
@@ -979,6 +1001,7 @@ def _clear_post_ocr_fallback(span: _AnalyzeSpan) -> None:
     span.metadata.pop(POST_OCR_FALLBACK_CONTENT_KEY, None)
     span.metadata.pop(POST_OCR_FALLBACK_SCORE_KEY, None)
     span.metadata.pop(POST_OCR_REASON_KEY, None)
+    span.metadata.pop(POST_OCR_ANGLE_KEY, None)
 
 
 def _restore_post_ocr_fallback(span: _AnalyzeSpan) -> bool:

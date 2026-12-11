@@ -28,3 +28,4 @@ class _AnalyzeLine:
 
     bbox: BBox
     spans: list[_AnalyzeSpan] = field(default_factory=list)
+    is_vertical: bool = False
