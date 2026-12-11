@@ -5,10 +5,12 @@ from __future__ import annotations
 
 
 import math
+from statistics import median
 from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 from docvortex.analyzers.pdf import PDF_NATIVE_SCRIPT_MARKUP_KEY, PDFTextEvidence, apply_text_evidence, prepare_text_evidence
+from docvortex.assets import rotate_image_to_upright
 from docvortex.content.text import merge_text_line_contents
 from docvortex.document.pdf import PDFPage, PDFPageTextGeometry, PDFPageVectorGeometry, get_lines_from_chars
 from PIL import Image
@@ -28,6 +30,7 @@ from .lines import group_spans_to_lines
 from .models import _AnalyzeLine, _AnalyzeSpan
 from .native import (
     MAX_NATIVE_TEXT_CHARS_PER_PAGE,
+    POST_OCR_ANGLE_KEY,
     POST_OCR_FALLBACK_CONTENT_KEY,
     SpanBlockMatcher,
     __replace_ligatures,
@@ -373,7 +376,12 @@ def _apply_window_post_ocr(
                     if span.image is None:
                         continue
                     need_ocr_spans.append(span)
-                    img_crop_list.append(rotate_vertical_crop_if_needed(span.image))
+                    angle = span.metadata.pop(POST_OCR_ANGLE_KEY, None)
+                    if angle is None:
+                        crop = rotate_vertical_crop_if_needed(span.image)
+                    else:
+                        crop = rotate_image_to_upright(span.image, angle) if angle else span.image
+                    img_crop_list.append(crop)
                     span.image = None
 
     if not img_crop_list:
@@ -404,9 +412,9 @@ def _apply_window_post_ocr(
             span.score = 0.0
 
 
-def _line_content_parts(line: _AnalyzeLine) -> list[tuple[str, str]]:
+def _line_content_parts(line: _AnalyzeLine) -> list[tuple[str, str, BBox]]:
     """提取一行内可输出的文本与行内公式，公式统一包装为反斜杠圆括号格式。"""
-    parts: list[tuple[str, str]] = []
+    parts: list[tuple[str, str, BBox]] = []
     for span in line.spans:
         if span.type == ContentType.TEXT:
             content = str(span.content or "").strip()
@@ -416,7 +424,7 @@ def _line_content_parts(line: _AnalyzeLine) -> list[tuple[str, str]]:
         else:
             continue
         if content:
-            parts.append((span.type, content))
+            parts.append((span.type, content, span.bbox))
     return parts
 
 
@@ -429,14 +437,53 @@ def _replace_residual_private_use_text(block_lines: dict[int, list[_AnalyzeLine]
                     span.content = _replace_private_use_chars(span.content)
 
 
+def _project_code_lines(lines: list[_AnalyzeLine]) -> str:
+    """保留已有组行，按字宽还原行号、缩进和空行；缺少可靠横排几何时沿用原顺序。"""
+    rows = [parts for line in lines if (parts := _line_content_parts(line))]
+    items = [item for row in rows for item in row]
+    if not items:
+        return ""
+    valid_geometry = all(
+        box is not None and len(box) == 4 and all(map(math.isfinite, box)) and box[2] > box[0] and box[3] > box[1]
+        for _, _, box in items
+    )
+    if not valid_geometry or any(line.is_vertical for line in lines):
+        return "\n".join(" ".join(text for _, text, _ in row) for row in rows)
+
+    width_items = [item for item in items if item[0] == ContentType.TEXT] or items
+    width = max(0.1, median((box[2] - box[0]) / len(text) for _, text, box in width_items))
+    height = max(0.1, median(box[3] - box[1] for _, _, box in items))
+    left = min(box[0] for _, _, box in items)
+    projected = []
+    previous_bottom = None
+    for row in rows:
+        top = min(box[1] for _, _, box in row)
+        if previous_bottom is not None and top - previous_bottom > 1.25 * height:
+            projected.extend([""] * max(1, round((top - previous_bottom) / height) - 1))
+        line_text = ""
+        for _, text, box in sorted(row, key=lambda item: item[2][0]):
+            minimum_column = len(line_text)
+            if line_text and not line_text.endswith(" "):
+                minimum_column += 1
+            column = max(round((box[0] - left) / width), minimum_column)
+            line_text = line_text.ljust(column) + text
+        projected.append(line_text.rstrip())
+        previous_bottom = max(box[3] for _, _, box in row)
+    # rows 只含可渲染的非空文本，首尾无空行；仅去掉所有行共有的缩进。
+    indent = min(len(line) - len(line.lstrip(" ")) for line in projected if line)
+    return "\n".join(line[indent:] for line in projected)
+
+
 def _lines_to_block_content(lines: list[_AnalyzeLine], block_type: str) -> str:
     """将真实行折叠为统一 block content，保留目录/代码换行并处理自然语言跨行连接。"""
+    if block_type in CODE_CONTENT_BLOCK_TYPES:
+        return _project_code_lines(lines)
     content_lines = [parts for line in lines if (parts := _line_content_parts(line))]
     if not content_lines:
         return ""
 
-    rendered_lines = [" ".join(content for _, content in parts) for parts in content_lines]
-    if block_type == BlockType.INDEX or block_type in CODE_CONTENT_BLOCK_TYPES:
+    rendered_lines = [" ".join(content for _, content, _ in parts) for parts in content_lines]
+    if block_type == BlockType.INDEX:
         return "\n".join(rendered_lines).strip()
 
     return merge_text_line_contents(rendered_lines)

@@ -108,11 +108,11 @@ def vertical_line_sort_spans_from_top_to_bottom(
     line_objects: list[_AnalyzeLine] = []
     for line in vertical_lines:
         line.sort(key=lambda span: span.bbox[1])
-        line_objects.append(_line_from_spans(line))
+        line_objects.append(_line_from_spans(line, is_vertical=True))
     return line_objects
 
 
-def _line_from_spans(spans: list[_AnalyzeSpan]) -> _AnalyzeLine:
+def _line_from_spans(spans: list[_AnalyzeSpan], *, is_vertical: bool = False) -> _AnalyzeLine:
     """聚合一组 span 的外接矩形并构造私有行对象。"""
     return _AnalyzeLine(
         bbox=(
@@ -122,4 +122,5 @@ def _line_from_spans(spans: list[_AnalyzeSpan]) -> _AnalyzeLine:
             max(span.bbox[3] for span in spans),
         ),
         spans=spans,
+        is_vertical=is_vertical,
     )

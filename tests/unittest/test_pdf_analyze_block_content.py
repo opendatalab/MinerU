@@ -701,3 +701,52 @@ def test_native_script_ownership_propagates_only_when_content_is_filled() -> Non
     assert filled_block["content"][1]["styles"] == ["superscript"]
     assert inline_text(existing_block["content"]) == "literal <sup>text</sup>"
     assert PDF_NATIVE_SCRIPT_MARKUP_KEY not in filled_block
+
+
+def test_code_projects_indentation_blank_rows_and_inline_equations() -> None:
+    """行号按右边界对齐；行内公式不参与估算字宽，空白行由垂直距离决定。"""
+    lines = [
+        _AnalyzeLine(
+            (5, 0, 100, 10),
+            [
+                _AnalyzeSpan(ContentType.TEXT, (25, 0, 85, 10), "int DeadCode"),
+                _AnalyzeSpan(ContentType.TEXT, (5, 0, 10, 10), "1"),
+            ],
+        ),
+        _AnalyzeLine(
+            (0, 30, 100, 40),
+            [
+                _AnalyzeSpan(ContentType.TEXT, (0, 30, 10, 40), "10"),
+                _AnalyzeSpan(ContentType.INLINE_EQUATION, (35, 30, 36, 40), "y=y+2"),
+            ],
+        ),
+    ]
+    assert text_content._lines_to_block_content(lines, BlockType.CODE) == " 1   int DeadCode\n\n10     \\(y=y+2\\)"
+    code = text_content._lines_to_block_content(lines, BlockType.CODE)
+    block = {"type": BlockType.CODE, "bbox": [0, 0, 1, 1], "content": "  \n" + code + "  \n "}
+    normalization._normalize_pdf_model_list([[block]])
+    assert block["type"] == RAW_ALGORITHM
+    assert inline_text(block["content"]) == " 1   int DeadCode\n\n10     y=y+2"
+    lines[1].spans[1].content_format = "text_with_inline_math"
+    assert text_content._lines_to_block_content(lines, BlockType.CODE).endswith("10     y=y+2")
+
+
+@pytest.mark.parametrize("second_box", [(2, 0, 2, 4), (0, 0, float("nan"), 10)])
+def test_code_projection_falls_back_for_invalid_geometry(second_box: tuple[float, ...]) -> None:
+    """无效框沿用输入组行，不引入虚假的缩进。"""
+    lines = _build_text_lines("first", "second")
+    lines[0].spans[0].bbox = (0, 0, 5, 20)
+    lines[1].spans[0].bbox = second_box
+    assert text_content._lines_to_block_content(lines, BlockType.CODE) == "first\nsecond"
+
+
+def test_code_projection_preserves_offset_vertical_columns() -> None:
+    """右侧竖列起点明显偏低时，仍沿用列内从上到下的阅读顺序。"""
+    spans = [
+        _AnalyzeSpan(ContentType.TEXT, (49, 80, 54, 100), "second"),
+        _AnalyzeSpan(ContentType.TEXT, (50, 50, 55, 70), "first"),
+        _AnalyzeSpan(ContentType.TEXT, (30, 0, 35, 20), "third"),
+    ]
+    lines = text_content.group_spans_to_lines(spans)
+    assert [[span.content for span in line.spans] for line in lines] == [["first", "second"], ["third"]]
+    assert text_content._lines_to_block_content(lines, BlockType.CODE) == "first second\nthird"

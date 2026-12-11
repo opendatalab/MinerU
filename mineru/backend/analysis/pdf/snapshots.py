@@ -5,13 +5,10 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import Any
 from weakref import ReferenceType, ref
 
-from docvortex.document.pdf import PDFPage, PDFPageTextGeometry, PDFPageVectorGeometry
-
-if TYPE_CHECKING:
-    from docvortex.document.pdf import PDFPageSnapshot
+from docvortex.document.pdf import PDFPage, PDFPageSnapshot, PDFPageTextGeometry, PDFPageVectorGeometry
 
 
 @dataclass
@@ -53,18 +50,24 @@ def get_page_unicode_map_errors(
     """为本页内部提取的几何读取稀疏原始索引，兼容旧 DocVortex，并随窗口复用空结果。"""
     if supplied_geometry and (entry is None or geometry is not entry.table_geometry):
         return frozenset()
+    if type(page) is not PDFPage:
+        return frozenset()
     if entry is not None:
         entry.validate_page(page)
         if entry.unicode_map_errors is not None:
             return entry.unicode_map_errors
-        owner_errors = getattr(entry.text_owner, "unicode_map_error_indices", None)
-        if owner_errors is not None:
-            entry.unicode_map_errors = frozenset(owner_errors)
-            return entry.unicode_map_errors
-    reader: Callable[[Any], frozenset[int]] | None = (
-        getattr(page, "_get_unicode_map_error_indices", None) if type(page) is PDFPage else None
-    )
-    errors: frozenset[int] = reader(geometry.chars) if callable(reader) else frozenset()
+    owner = entry.text_owner if entry is not None else page.get_text_snapshot()
+    indices = getattr(owner, "unicode_map_error_indices", None)
+    if indices is None and entry is not None and entry.full_snapshot is not None:
+        indices = getattr(entry.full_snapshot, "unicode_map_error_indices", None)
+    elif indices is None and hasattr(PDFPageSnapshot, "unicode_map_error_indices"):
+        snapshot = entry.get_full_snapshot(page) if entry is not None else page.get_snapshot()
+        indices = snapshot.unicode_map_error_indices
+    if indices is None:
+        # DocVortex 0.8.6 尚无公开的整页快照错误索引。
+        reader: Callable[[Any], frozenset[int]] | None = getattr(page, "_get_unicode_map_error_indices", None)
+        indices = reader(geometry.chars) if callable(reader) else ()
+    errors = frozenset(indices)
     if entry is not None:
         entry.unicode_map_errors = errors
     return errors
