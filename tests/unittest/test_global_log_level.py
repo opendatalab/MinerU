@@ -201,3 +201,27 @@ def test_configured_level_propagates_to_spawned_children(level: str, expected_de
     assert output["env"] == level.upper()
     assert ("CHILD_DEBUG" in output["child_stderr"]) is expected_debug
     assert "CHILD_INFO" in output["child_stderr"]
+
+
+def test_quiet_noisy_third_party_loggers_respects_host_levels() -> None:
+    """未配置的 pypdf/fontTools logger 收窄到 ERROR；宿主显式级别和其他 logger 保持不变。"""
+    import logging
+
+    from mineru.utils.logger import _quiet_noisy_third_party_loggers
+
+    pypdf_reader = logging.getLogger("pypdf._reader")
+    font_tools = logging.getLogger("fontTools")
+    other = logging.getLogger("pypdf._page")
+    previous = [item.level for item in (pypdf_reader, font_tools, other)]
+    try:
+        pypdf_reader.setLevel(logging.NOTSET)
+        font_tools.setLevel(logging.CRITICAL)
+        other.setLevel(logging.NOTSET)
+        _quiet_noisy_third_party_loggers()
+        _quiet_noisy_third_party_loggers()
+        assert pypdf_reader.level == logging.ERROR
+        assert font_tools.level == logging.CRITICAL
+        assert other.level == logging.NOTSET
+    finally:
+        for item, level in zip((pypdf_reader, font_tools, other), previous):
+            item.setLevel(level)

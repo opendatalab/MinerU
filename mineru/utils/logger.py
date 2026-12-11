@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import sys
 import threading
@@ -13,6 +14,18 @@ _managed_sink_ids: set[int] = set()
 _configured_level: LogLevel | None = None
 _explicit_level: LogLevel | None = None
 _lock = threading.Lock()
+
+# 第三方库对损坏但可恢复文件的标准库 logging 噪声（如 Quartz 导出 PDF 的 xref 空槽位、
+# 字体 post 表冗余字节）；MinerU 作为应用统一收窄到 ERROR，真正的错误仍会输出。
+_NOISY_THIRD_PARTY_LOGGERS = ("pypdf._reader", "fontTools")
+
+
+def _quiet_noisy_third_party_loggers() -> None:
+    """把已知的第三方恢复性告警收窄到 ERROR；宿主已把生效级别设到 ERROR 及以上时不覆盖，重复调用幂等。"""
+    for name in _NOISY_THIRD_PARTY_LOGGERS:
+        third_party_logger = logging.getLogger(name)
+        if third_party_logger.getEffectiveLevel() < logging.ERROR:
+            third_party_logger.setLevel(logging.ERROR)
 
 
 def _active_managed_sink_ids() -> set[int]:
@@ -38,6 +51,8 @@ def configure_global_log_level(level: LogLevel | str | None = None) -> LogLevel:
     from ..config import GlobalLogConfig, get_config
 
     global _configured_level, _explicit_level
+
+    _quiet_noisy_third_party_loggers()
 
     with _lock:
         if level is None:
