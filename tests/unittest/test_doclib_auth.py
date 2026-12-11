@@ -142,6 +142,35 @@ def test_first_start_creates_private_home_and_persistent_token(config_path: Path
     assert not list(home.glob(".config.*.tmp"))
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+def test_first_start_accepts_home_created_under_group_writable_umask(
+    config_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """其他命令先在 umask 0002 下创建 home（例如服务日志目录）时，首次启动仍能生成凭证。"""
+    home = config_path.parent / "umask-home"
+    (home / "logs").mkdir(parents=True)
+    home.chmod(0o775)
+    monkeypatch.setenv("MINERU_HOME", str(home))
+    loaded = load_doclib_server_config()
+    assert loaded.config.doclib.auth.token is not None
+    assert stat.S_IMODE(home.stat().st_mode) == 0o755
+    assert stat.S_IMODE((home / "config.yaml").stat().st_mode) == 0o600
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+def test_group_writable_custom_config_directory_is_not_changed(config_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """MINERU_CONFIG 指定的组可写目录不被修改，仍然拒绝写入凭证。"""
+    shared = config_path.parent / "shared"
+    shared.mkdir()
+    shared.chmod(0o775)
+    custom = shared / "config.yaml"
+    custom.write_text("{}\n", encoding="utf-8")
+    monkeypatch.setenv("MINERU_CONFIG", str(custom))
+    with pytest.raises(PermissionError, match="writable by other users"):
+        load_doclib_server_config()
+    assert stat.S_IMODE(shared.stat().st_mode) == 0o775
+
+
 def test_configuration_reads_do_not_generate_credentials(config_path: Path) -> None:
     """普通 SDK 和配置读取没有生成凭证或配置文件的副作用。"""
     assert load_config().config.doclib.auth.token is None
