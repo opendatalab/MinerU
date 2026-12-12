@@ -25,7 +25,9 @@ uv pip install -U "mineru[full]>=4.0,<5"
 
 ## Optional engine constraints
 
-The current dependency declarations are `torch>=2.7.0,<3`, `transformers>=5.10.1,<6`, Linux `vllm>=0.29.0,<0.31.0`, and Windows `lmdeploy>=0.17.0,<0.19`. Intersect the package's Python range with the wheels actually available for these dependencies. Check the [legacy platform policy](../usage/compatibility.md) before upgrading a vendor environment.
+Apple Silicon (macOS arm64) requires `torch>=2.14.0,<3` to enable the MPS optimizations for PP-OCRv6 text detection. On other platforms, the Torch extra still requires `torch>=2.7.0,<3`.
+
+The Torch extra also requires `transformers>=5.10.1,<6`. The `full` extra requires `vllm>=0.29.0,<0.31.0` on Linux and `lmdeploy>=0.17.0,<0.19` on Windows. Intersect the package's Python range with the wheels actually available for these dependencies. Check the [legacy platform policy](../usage/compatibility.md) before upgrading a vendor environment.
 
 Apple Silicon defaults to llama.cpp for the VLM.
 

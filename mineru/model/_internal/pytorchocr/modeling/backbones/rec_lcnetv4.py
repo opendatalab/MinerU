@@ -168,14 +168,15 @@ class PPLCNetV4LargeStem(nn.Module):
         self.stem2b = PPLCNetV4ConvLayer(stem_channels[1] // 2, stem_channels[1], kernel_size=2, stride=1)
         self.stem3 = PPLCNetV4ConvLayer(stem_channels[1] * 2, stem_channels[1], kernel_size=3, stride=2)
         self.stem4 = PPLCNetV4ConvLayer(stem_channels[1], stem_channels[2], kernel_size=1, stride=1)
+        self.pad = nn.ZeroPad2d((0, 1, 0, 1))
         self.pool = nn.MaxPool2d(kernel_size=2, stride=1, ceil_mode=True)
 
     def forward(self, pixel_values):
         """执行分支 stem 的 pad、pool 和 concat 流程。"""
         embedding = self.stem1(pixel_values)
-        embedding = F.pad(embedding, (0, 1, 0, 1))
+        embedding = self.pad(embedding)
         emb_stem_2a = self.stem2a(embedding)
-        emb_stem_2a = F.pad(emb_stem_2a, (0, 1, 0, 1))
+        emb_stem_2a = self.pad(emb_stem_2a)
         emb_stem_2a = self.stem2b(emb_stem_2a)
         pooled_emb = self.pool(embedding)
         embedding = torch.cat([pooled_emb, emb_stem_2a], dim=1)
