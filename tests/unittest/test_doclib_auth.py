@@ -37,6 +37,14 @@ def config_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return tmp_path / "config.yaml"
 
 
+@pytest.fixture
+def default_mineru_home(config_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """在临时用户目录中走默认 ~/.mineru 路径，区别于用户显式指定的 MINERU_HOME。"""
+    monkeypatch.setenv("HOME", str(config_path.parent))
+    monkeypatch.delenv("MINERU_HOME")
+    return config_path.parent / ".mineru"
+
+
 @pytest.mark.parametrize("authorization", [None, "Bearer incorrect-token"])
 @pytest.mark.parametrize(
     ("method", "path"),
@@ -140,6 +148,94 @@ def test_first_start_creates_private_home_and_persistent_token(config_path: Path
     assert yaml.safe_load(path.read_text(encoding="utf-8"))["doclib"]["auth"]["token"] == token
     assert load_doclib_server_config().config.doclib.auth.token.get_secret_value() == token
     assert not list(home.glob(".config.*.tmp"))
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+def test_first_start_accepts_home_created_under_group_writable_umask(default_mineru_home: Path) -> None:
+    """日志先创建组可写的默认目录时，首次启动能生成凭证，重启也能保护并复用已有凭证。"""
+    home = default_mineru_home
+    (home / "logs").mkdir(parents=True)
+    home.chmod(0o775)
+    loaded = load_doclib_server_config()
+    assert loaded.config.doclib.auth.token is not None
+    assert stat.S_IMODE(home.stat().st_mode) == 0o755
+    assert stat.S_IMODE((home / "config.yaml").stat().st_mode) == 0o600
+    home.chmod(0o770)
+    assert load_doclib_server_config().config.doclib.auth.token == loaded.config.doclib.auth.token
+    assert stat.S_IMODE(home.stat().st_mode) == 0o750
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+@pytest.mark.parametrize("in_home", [True, False])
+def test_group_writable_custom_config_directory_is_not_changed(
+    default_mineru_home: Path, monkeypatch: pytest.MonkeyPatch, in_home: bool
+) -> None:
+    """显式指定配置文件时，即使文件位于默认 home 也不修改目录权限。"""
+    shared = default_mineru_home if in_home else default_mineru_home.parent / "shared"
+    shared.mkdir()
+    shared.chmod(0o775)
+    custom = shared / "custom.yaml"
+    custom.write_text("{}\n", encoding="utf-8")
+    monkeypatch.setenv("MINERU_CONFIG", str(custom))
+    with pytest.raises(PermissionError, match="writable by other users"):
+        load_doclib_server_config()
+    assert stat.S_IMODE(shared.stat().st_mode) == 0o775
+    assert custom.read_text(encoding="utf-8") == "{}\n"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+def test_explicit_home_keeps_group_write(config_path: Path) -> None:
+    """用户指定的已有目录可能用于共享，拒绝写凭证时保留原有权限。"""
+    config_path.parent.chmod(0o775)
+    with pytest.raises(PermissionError, match="writable by other users"):
+        load_doclib_server_config()
+    assert stat.S_IMODE(config_path.parent.stat().st_mode) == 0o775
+    assert not config_path.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+def test_default_home_symlink_keeps_target_permissions(default_mineru_home: Path) -> None:
+    """默认 home 指向已有共享目录时，不能跟随符号链接修改目标权限。"""
+    target = default_mineru_home.parent / "shared"
+    target.mkdir()
+    target.chmod(0o775)
+    default_mineru_home.symlink_to(target, target_is_directory=True)
+    with pytest.raises(PermissionError, match="writable by other users"):
+        load_doclib_server_config()
+    assert stat.S_IMODE(target.stat().st_mode) == 0o775
+    assert not (target / "config.yaml").exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+def test_home_with_symlink_and_parent_keeps_unrelated_directory(config_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """符号链接后的 .. 按实际路径解析，不得修改字符串归一化后指向的另一目录。"""
+    root = config_path.parent
+    (root / "data" / "release").mkdir(parents=True)
+    (root / "current").symlink_to(root / "data" / "release", target_is_directory=True)
+    actual = root / "data" / "project"
+    actual.mkdir(mode=0o700)
+    (actual / "config.yaml").write_text(yaml.safe_dump({"doclib": {"auth": {"token": TEST_DOCLIB_TOKEN}}}), encoding="utf-8")
+    unrelated = root / "project"
+    unrelated.mkdir()
+    unrelated.chmod(0o775)
+    monkeypatch.setenv("MINERU_HOME", str(root / "current" / ".." / "project"))
+    loaded = load_doclib_server_config()
+    assert Path(loaded.config_file).parent.samefile(actual)
+    assert stat.S_IMODE(unrelated.stat().st_mode) == 0o775
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+def test_environment_only_token_keeps_default_home_permissions(
+    default_mineru_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """没有配置文件且凭证由环境提供时，无需更改默认目录权限。"""
+    default_mineru_home.mkdir()
+    default_mineru_home.chmod(0o775)
+    monkeypatch.setenv("MINERU_DOCLIB_AUTH_TOKEN", TEST_DOCLIB_TOKEN)
+    loaded = load_doclib_server_config()
+    assert loaded.sources[("doclib", "auth", "token")] == "env"
+    assert not (default_mineru_home / "config.yaml").exists()
+    assert stat.S_IMODE(default_mineru_home.stat().st_mode) == 0o775
 
 
 def test_configuration_reads_do_not_generate_credentials(config_path: Path) -> None:

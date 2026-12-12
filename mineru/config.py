@@ -9,6 +9,7 @@ import os
 import re
 import secrets
 import socket
+import stat
 import tempfile
 import threading
 from collections.abc import Sequence
@@ -339,11 +340,39 @@ def _write_config_file(config_file: str, config: dict[str, Any]) -> None:
             os.unlink(tmp_path)
 
 
+def _restrict_default_mineru_home(directory: str) -> None:
+    """仅为当前用户的默认 ~/.mineru 移除组和其他用户的写权限。
+
+    日志或锁可能在 umask 0002 下先创建目录。显式路径和符号链接保留原权限，交由凭证保护逻辑校验。
+    """
+    if os.name == "nt" or os.getenv(MINERU_HOME_ENV) or os.getenv(MINERU_CONFIG_ENV):
+        return
+    if not os.path.isabs(directory) or os.path.normpath(directory) != directory:
+        return
+    mode = os.lstat(directory).st_mode
+    if not stat.S_ISDIR(mode) or not mode & 0o022:
+        return
+
+    # 用同一个目录描述符检查所有者并修改权限，避免路径被替换后改到其他对象。
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(fd)
+        if info.st_uid == os.getuid() and info.st_mode & 0o022:
+            mode = stat.S_IMODE(info.st_mode) & ~0o022
+            os.fchmod(fd, mode)
+            _logger.warning("Removed group/other write permission from MinerU home %s (now %o)", directory, mode)
+    finally:
+        os.close(fd)
+
+
 def load_doclib_server_config() -> LoadedConfig:
     """启动时在配置锁内生成或复用本机凭证；普通配置读取不生成文件或凭证。"""
     loaded = load_config()
     config_file = loaded.config_file
-    os.makedirs(os.path.dirname(os.path.abspath(config_file)), mode=0o700, exist_ok=True)
+    config_dir = os.path.dirname(config_file) or "."
+    os.makedirs(config_dir, mode=0o700, exist_ok=True)
+    if loaded.config_file_exists or loaded.config.doclib.auth.token is None:
+        _restrict_default_mineru_home(config_dir)
     with FileLock(f"{config_file}.lock"):
         loaded = load_config()
         if os.path.isfile(config_file):
