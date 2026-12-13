@@ -38,7 +38,7 @@ classifiers = [
     "Programming Language :: Python :: 3.14",
 ]
 dependencies = [
-    "docvortex>=0.8.7,<0.9",
+    "docvortex>=0.8.8,<0.9",
     "gradio>=6.21,<7",
     "mineru[torch] ; sys_platform == 'darwin' and platform_machine == 'arm64'",
     "mineru-vl-utils>=2.0.9,<3",
@@ -96,7 +96,8 @@ test = [
     "fuzzywuzzy",
 ]
 torch = [
-    "torch>=2.7.0,<3",
+    "torch>=2.14.0,<3 ; sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "torch>=2.7.0,<3 ; sys_platform != 'darwin' or platform_machine != 'arm64'",
     "torchvision",
     "transformers>=5.10.1,<6",
     "accelerate>=1.5.1",

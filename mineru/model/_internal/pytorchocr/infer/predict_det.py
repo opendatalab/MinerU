@@ -5,6 +5,7 @@ from collections import defaultdict
 import numpy as np
 import time
 import torch
+from packaging.version import Version
 from tqdm import tqdm
 from ..base_ocr_v20 import BaseOCRV20
 from . import pytorchocr_utility as utility
@@ -16,12 +17,7 @@ class TextDetector(BaseOCRV20):
     def __init__(self, args, **kwargs):
         self.args = args
         self.det_algorithm = args.det_algorithm
-        # MPS 下普通文字 det 使用 CPU 降低冷启动开销，印章 det 保留原设备；不修改 rec/cls 的共享参数。
-        use_cpu_det = (
-            str(args.device).lower().split(":", 1)[0] == "mps"
-            and getattr(args, "lang", "ch") not in {"seal", "seal_lite"}
-        )
-        self.device = "cpu" if use_cpu_det else args.device
+        self.device = args.device
         pre_process_list = [{
             'DetResizeForTest': {
                 'limit_side_len': args.det_limit_side_len,
@@ -126,6 +122,15 @@ class TextDetector(BaseOCRV20):
         super(TextDetector, self).__init__(network_config, **kwargs)
         self.load_pytorch_weights(self.weights_path)
         self.net.eval()
+        if str(self.device).partition(":")[0] == "mps" and network_config.get("Head", {}).get("mode") == "ppocrv6":
+            # Torch 2.14 前最近邻上采样等算子仍按形状建图，混合尺寸首轮保留 CPU 路径。
+            if Version(torch.__version__) < Version("2.14"):
+                self.device = "cpu"
+            else:
+                from ..modeling.det_mps import prepare_mps_detector
+
+                # 严格加载原始权重后，在 CPU 上一次性融合并重排，再随网络迁移到 MPS。
+                prepare_mps_detector(self.net)
         # Tiny/seal det 的 BatchNorm 统计值超出 fp16 范围，所有设备均固定 fp32；rec/cls 仍使用各自精度策略。
         self._apply_inference_precision(
             self.device,

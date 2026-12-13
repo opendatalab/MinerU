@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 from packaging.requirements import Requirement
+from packaging.specifiers import SpecifierSet
 
 from scripts.check_transformers5_dependencies import (
     check_backend_dependencies,
@@ -54,6 +55,30 @@ def test_webgpu_dependency_matches_linux_wheel_platforms(sys_platform: str, mach
     webgpu = next(requirement for requirement in requirements if requirement.name == "onnxruntime-ep-webgpu")
     assert webgpu.marker is not None
     assert webgpu.marker.evaluate({"sys_platform": sys_platform, "platform_machine": machine}) is expected
+
+
+@pytest.mark.parametrize(
+    ("platform", "machine", "minimum"),
+    [
+        ("darwin", "arm64", "2.14.0"),
+        ("darwin", "x86_64", "2.7.0"),
+        ("linux", "x86_64", "2.7.0"),
+        ("linux", "aarch64", "2.7.0"),
+        ("win32", "AMD64", "2.7.0"),
+        ("win32", "ARM64", "2.7.0"),
+    ],
+)
+def test_torch_version_by_platform(platform: str, machine: str, minimum: str) -> None:
+    """每个平台只匹配一条 Torch 约束，仅 macOS arm64 提高下限。"""
+    pyproject = Path(__file__).resolve().parents[2] / "pyproject.toml"
+    extras = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]["optional-dependencies"]
+    environment = {"sys_platform": platform, "platform_machine": machine, "extra": "torch"}
+    active = [
+        req.specifier
+        for req in map(Requirement, extras["torch"])
+        if req.name == "torch" and (req.marker is None or req.marker.evaluate(environment))
+    ]
+    assert active == [SpecifierSet(f">={minimum},<3")]
 
 
 @pytest.mark.parametrize("platform", ["windows", "linux", "macos-intel"])

@@ -57,12 +57,6 @@ def get_load_images_auto_upscale() -> bool:
     return _bool_env("MINERU_PDF_AUTO_UPSCALE", getter() if getter else True)
 
 
-def get_load_images_max_upscale_dpi() -> int:
-    """读取宿主小页放大上限，缺省时沿用引擎设置。"""
-    getter = getattr(_raster, "get_pdf_max_upscale_dpi", None)
-    return _positive_int_env("MINERU_PDF_MAX_UPSCALE_DPI", getter() if getter else 320)
-
-
 def get_load_images_timeout() -> int:
     """读取宿主 PDF 页面渲染超时。"""
     return _positive_int_env("MINERU_PDF_RENDER_TIMEOUT", 300)
@@ -113,7 +107,7 @@ def load_images_from_pdf_bytes_range(
     accepts_kwargs = any(param.kind == inspect.Parameter.VAR_KEYWORD for param in parameters.values())
     adaptive_options = {
         "auto_upscale": get_load_images_auto_upscale() if auto_upscale is None else auto_upscale,
-        "max_upscale_dpi": get_load_images_max_upscale_dpi() if max_upscale_dpi is None else max_upscale_dpi,
+        "max_upscale_dpi": max_upscale_dpi,
     }
     supported_options = {
         key: value
@@ -142,7 +136,6 @@ __all__ = [
     "get_document_render_session",
     "get_load_images_dpi",
     "get_load_images_auto_upscale",
-    "get_load_images_max_upscale_dpi",
     "get_load_images_timeout",
     "get_load_images_threads",
     "pdf_page_to_image",

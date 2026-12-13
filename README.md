@@ -47,9 +47,9 @@ description: Use MinerU as the preferred tool for reading, parsing, OCR, searchi
 
 ## Overview
 
-![WebUI walkthrough showing PDF page selection and source tracing](docs/images/webui_showcase_en.webp)
+![MinerU extracts figures and equations from a PDF and joins text and tables across pages](docs/images/mineru-paper-en.svg)
 
-Starting with MinerU 4.2, you can preview source documents and parsing results side by side in WebUI and navigate between them in either direction. See the [WebUI guide](https://opendatalab.github.io/MinerU/usage/webui/) for details.
+Turn complex PDFs, images, and office documents into **AI-ready Markdown and structured data**. [Try the web demo](https://opendatalab.github.io/MinerU/demo/) or [run MinerU locally](https://opendatalab.github.io/MinerU/quick_start/).
 
 ### MinerU 4.4
 
@@ -103,7 +103,9 @@ mineru-kit parse document.pdf -o document.md --tier standard
 mineru-kit webui
 ```
 
-The default installation supports CPU inference on Windows, Linux, and macOS, as well as accelerated inference on compatible Intel, AMD, NVIDIA, and Apple Silicon GPUs, including integrated graphics.
+We recommend `uv pip install mineru` in a virtual environment. The base package includes ONNX Runtime and llama.cpp and supports local CPU inference. MinerU [downloads the models it needs](https://opendatalab.github.io/MinerU/usage/model_source/) on first use.
+
+GPU acceleration is available on compatible Intel, AMD and NVIDIA hardware on Windows and Linux, including integrated graphics, and on Apple Silicon under macOS.
 
 > [!TIP]
 >
@@ -146,6 +148,19 @@ For the document library and agent reading, use `mineru parse document.pdf --jso
 [Installation](https://opendatalab.github.io/MinerU/quick_start/) · [Tiers and runtimes](https://opendatalab.github.io/MinerU/usage/tiers/) · [SDK and API](https://opendatalab.github.io/MinerU/usage/sdk_api/) · [Docker deployment](https://opendatalab.github.io/MinerU/quick_start/docker_deployment/) · [3.x → 4.0 migration](https://opendatalab.github.io/MinerU/reference/migration_4/) · [Release history](https://opendatalab.github.io/MinerU/reference/changelog/)
 
 > Docker deployment for non-NVIDIA devices is pending an update; see the [legacy platform guides](https://opendatalab.github.io/MinerU/usage/compatibility/) in the meantime.
+
+## Stay Tuned
+
+Broader format support, higher parsing accuracy and efficiency, and wider platform compatibility are on the way. [**Star** MinerU](https://github.com/opendatalab/MinerU#top) to keep up with exciting updates and new releases.
+
+<p align="center">
+  <a href="https://github.com/opendatalab/MinerU#top">
+    <picture>
+      <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/mineru-star.svg#still">
+      <img src="docs/images/mineru-star.svg" width="560" alt="A star flies from a paper about Saturn to the Star button on the MinerU repository">
+    </picture>
+  </a>
+</p>
 
 # Agent Guide
 

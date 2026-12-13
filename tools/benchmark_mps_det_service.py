@@ -194,10 +194,13 @@ def install_det_observer(observer: Observer) -> None:
             self.ordinary = getattr(args, "lang", "ch") not in {"seal", "seal_lite"}
             self.prepared: dict[int, str] = {}
             self.forward_started = 0.0
+            if self.ordinary:
+                # 在构造前选定卷积实现，且不改动 rec/cls 共用的参数。
+                args = argparse.Namespace(**(vars(args) | {"device": "cpu" if observer.policy == "A" else "mps"}))
             super().__init__(args, **kwargs)
             if self.ordinary:
-                self.device = "cpu" if observer.policy == "A" else "mps"
-                self._apply_inference_precision(self.device, precision_override="fp32")
+                if self.device != args.device:
+                    raise RuntimeError(f"检测器实际设备 {self.device} 与实验指定设备 {args.device} 不一致")
                 assert next(self.net.parameters()).dtype == torch.float32
                 observer.detectors.append(weakref.ref(self))
                 observer.initialized.append({"id": id(self), "device": self.device, "box_thresh": args.det_db_box_thresh})
