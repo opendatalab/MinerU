@@ -1,0 +1,149 @@
+<svg id="still" xmlns="http://www.w3.org/2000/svg" width="560" height="156" viewBox="0 0 560 156"
+     role="img" aria-labelledby="title desc" stroke-linecap="round" stroke-linejoin="round">
+  <title id="title">Star MinerU</title>
+  <desc id="desc">MinerU finds a star in a paper about Saturn. The star arcs over the logo and lights up the Star button.</desc>
+  <style>
+    svg { color-scheme: light dark; color: #16181c; --surface: #f6f8fa; --line: #c6ccd3; --loop: 6s ease-in-out infinite }
+    @media (prefers-color-scheme: dark) {
+      svg { color: #f0f3f6; --surface: #21262d; --line: #535b65 }
+    }
+    text { font: 500 22px system-ui, sans-serif }
+
+    /* 嵌入图片时由 README 的 picture 选择 #still，独立打开时直接读取系统偏好。 */
+    svg:target * { animation: none }
+    @media (prefers-reduced-motion: no-preference) {
+      @supports (offset-path: path("M0 0L1 1")) {
+        .scan { animation: scan var(--loop) }
+        .focus { animation: focus var(--loop) }
+        .source { animation: source var(--loop) }
+        .flight {
+          offset-path: path("M97 63Q271 -29 445 83");
+          offset-rotate: 0deg;
+          animation: flight var(--loop);
+        }
+        .cursor { animation: cursor var(--loop) }
+        .button { transform-origin: 471px 83px; animation: press var(--loop) }
+        .label { animation: shift var(--loop) }
+        .lit { animation: light var(--loop) }
+        .suffix { animation: suffix var(--loop) }
+        .rays { animation: rays var(--loop) }
+      }
+    }
+    @keyframes scan {
+      0%, 6% { opacity: 0; transform: translateY(0) }
+      10%, 21% { opacity: 1 }
+      25%, 100% { opacity: 0; transform: translateY(92px) }
+    }
+    @keyframes focus {
+      0%, 13%, 29%, 100% { opacity: 0 }
+      16%, 24% { opacity: 1 }
+    }
+    @keyframes source {
+      0%, 22%, 94%, 100% { opacity: 1 }
+      23%, 85% { opacity: 0 }
+    }
+    @keyframes flight {
+      0%, 22% { opacity: 0; offset-distance: 0%; transform: scale(.5) }
+      23% { opacity: 1; offset-distance: 0%; transform: scale(.5) }
+      28% { offset-distance: 0%; transform: scale(1.1) rotate(-12deg) }
+      50% { opacity: 1; offset-distance: 100%; transform: scale(1) rotate(72deg) }
+      51%, 100% { opacity: 0; offset-distance: 100% }
+    }
+    @keyframes cursor {
+      0%, 35%, 70%, 100% { opacity: 0; transform: translate(39px, 24px) }
+      43%, 61% { opacity: 1 }
+      49%, 56% { transform: translate(0, 0) }
+      51% { transform: translate(-2px, -3px) }
+    }
+    @keyframes press {
+      0%, 49%, 55%, 100% { transform: scale(1) }
+      51% { transform: scale(.95) }
+    }
+    @keyframes shift {
+      0%, 51%, 93%, 100% { transform: translateX(0) }
+      56%, 87% { transform: translateX(-16px) }
+    }
+    @keyframes light {
+      0%, 49%, 92%, 100% { opacity: 0 }
+      51%, 87% { opacity: 1 }
+    }
+    @keyframes suffix {
+      0%, 54%, 89%, 100% { opacity: 0 }
+      56%, 87% { opacity: 1 }
+    }
+    @keyframes rays {
+      0%, 51% { opacity: 0; transform: scale(.84) }
+      55%, 58% { opacity: 1 }
+      66%, 100% { opacity: 0; transform: scale(1.2) }
+    }
+  </style>
+  <defs>
+    <path id="star" d="M0-14 4.2-5.8 13.3-4.3 6.8 2.2 8.2 11.3 0 7.1-8.2 11.3-6.8 2.2-13.3-4.3-4.2-5.8Z" stroke-width="2.1"/>
+    <linearGradient id="saturn">
+      <stop stop-color="#fff0cf"/>
+      <stop offset=".58" stop-color="#e7ad72"/>
+      <stop offset=".6" stop-color="#596698"/>
+      <stop offset="1" stop-color="#303c68"/>
+    </linearGradient>
+  </defs>
+
+  <!-- 概览中的土星论文 -->
+  <rect x="37" y="24" width="90" height="116" rx="5" transform="rotate(6 82 82)" fill="#ebedf0" stroke="#b8bec7"/>
+  <g transform="rotate(-6 77 80)">
+    <rect x="32" y="22" width="90" height="116" rx="5" fill="white" stroke="#a9b1bc" stroke-width="1.4"/>
+    <path d="M52 35H102" stroke="#272b32" stroke-width="4"/>
+    <path d="M64 43H90" stroke="#919aa6" stroke-width="2"/>
+    <rect x="42" y="52" width="70" height="45" rx="2" fill="#151d39"/>
+    <g transform="translate(67 75) rotate(-18)">
+      <ellipse rx="23" ry="5" fill="none" stroke="#e6ac78" stroke-width="2.5"/>
+      <circle r="14" fill="url(#saturn)"/>
+      <path d="M-12-6H6M-13-3H5M-10 9H1" stroke="#fff4d6" stroke-width="1.6" opacity=".6"/>
+      <path d="M-23 0A23 5 0 0 0 23 0" stroke="#ffe1aa" stroke-width="2.5" fill="none"/>
+    </g>
+    <path d="M50 61h.2M98 87h.5M61 92h.1M85 57h.3" stroke="#c7d3f4" stroke-width="2"/>
+    <path d="M43 105H111M43 112H72M82 112H111M43 119H72M82 119H111M43 126H63M82 126H98"
+          stroke="#a3aab4" stroke-width="2.6"/>
+    <path class="scan" d="M29 31H125" stroke="#f4b430" stroke-width="2.4" opacity="0"/>
+    <g transform="translate(99 65) rotate(6)">
+      <use class="source" href="#star" transform="scale(.5)" fill="#ffce54" stroke="#ffce54"/>
+      <path class="focus" d="M-10-5V-10H-5M5-10H10V-5M10 5V10H5M-5 10H-10V5"
+            fill="none" stroke="white" stroke-width="1.4" opacity="0"/>
+    </g>
+  </g>
+
+  <!-- MinerU 标志与星星的抛物线 -->
+  <path d="M132 46.6Q264.5-8 397 56" stroke="currentColor" stroke-width="2" opacity=".34"
+        stroke-dasharray="2 7" fill="none"/>
+  <g transform="translate(176 60) scale(.18)" fill="currentColor">
+    <circle cx="157" cy="35" r="17.5"/>
+    <circle cx="217" cy="17.5" r="17.5"/>
+    <path fill-rule="evenodd" d="M74 118Q74 164 112 193Q135 174 135 143V94Q135 81 147 78L237 54
+      C247 51 257 59 257 70V130A128.5 128.5 0 0 1 0 130V89Q0 76 12 73L54 62Q74 58 74 78Z
+      M19 130Q19 171 49 208Q79 212 96 204Q56 172 56 118V80L19 90Z"/>
+    <circle cx="530" cy="83" r="15"/>
+    <path stroke="currentColor" stroke-width="22" fill="none" d="M354 207V84Q354 75 361 84L411 164Q416 172 421 164L470 84
+      Q477 75 477 84V207M530 125V207M581 207V161A38 38 0 0 1 657 161V207
+      M708 177L785 149A43 43 0 1 0 783 188M830 125V207M830 166Q831 135 862 126
+      M906 79V163A45 45 0 0 0 996 163V79"/>
+  </g>
+
+  <!-- Star 按钮 -->
+  <g class="button">
+    <rect x="405" y="55" width="132" height="56" rx="11" fill="var(--surface)" stroke="var(--line)" stroke-width="1.5"/>
+    <g class="label">
+      <g transform="translate(445 83)">
+        <use href="#star" stroke="currentColor" fill="none"/>
+        <use class="lit" href="#star" stroke="#e2a01c" fill="#ffce54"/>
+      </g>
+      <text x="467" y="91" fill="currentColor">Star<tspan class="suffix" opacity="0">red</tspan></text>
+    </g>
+  </g>
+  <use class="flight" href="#star" fill="#ffce54" stroke="#e2a01c" opacity="0"/>
+  <g transform="translate(429 83)">
+    <path class="rays" d="M-30-27l-7-7M-9-36l-2-10M10-36l3-8M-30 27l-7 7M-10 36l-3 9M9 36l2 7"
+          stroke="#efb12e" stroke-width="2.8" opacity="0"/>
+  </g>
+  <g transform="translate(491 97)">
+    <path class="cursor" d="M0 0L5 27 11 20 17 31 23 28 17 17 27 16Z" fill="#16181c" stroke="white" stroke-width="2"/>
+  </g>
+</svg>

@@ -1388,6 +1388,17 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#_2" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        未发布
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#440" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1477,7 +1488,7 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#_2" class="md-nav__link">
+  <a href="#_3" class="md-nav__link">
     <span class="md-ellipsis">
       
         原生文档解析
@@ -1488,7 +1499,7 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#_3" class="md-nav__link">
+  <a href="#_4" class="md-nav__link">
     <span class="md-ellipsis">
       
         设备选择、档位推荐与硬件诊断
@@ -1510,7 +1521,7 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#_4" class="md-nav__link">
+  <a href="#_5" class="md-nav__link">
     <span class="md-ellipsis">
       
         模型下载与缓存校验
@@ -1521,7 +1532,7 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#_5" class="md-nav__link">
+  <a href="#_6" class="md-nav__link">
     <span class="md-ellipsis">
       
         本机认证与输入安全
@@ -1532,7 +1543,7 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#_6" class="md-nav__link">
+  <a href="#_7" class="md-nav__link">
     <span class="md-ellipsis">
       
         升级提示
@@ -2429,6 +2440,17 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#_2" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        未发布
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#440" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2518,7 +2540,7 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#_2" class="md-nav__link">
+  <a href="#_3" class="md-nav__link">
     <span class="md-ellipsis">
       
         原生文档解析
@@ -2529,7 +2551,7 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#_3" class="md-nav__link">
+  <a href="#_4" class="md-nav__link">
     <span class="md-ellipsis">
       
         设备选择、档位推荐与硬件诊断
@@ -2551,7 +2573,7 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#_4" class="md-nav__link">
+  <a href="#_5" class="md-nav__link">
     <span class="md-ellipsis">
       
         模型下载与缓存校验
@@ -2562,7 +2584,7 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#_5" class="md-nav__link">
+  <a href="#_6" class="md-nav__link">
     <span class="md-ellipsis">
       
         本机认证与输入安全
@@ -2573,7 +2595,7 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#_6" class="md-nav__link">
+  <a href="#_7" class="md-nav__link">
     <span class="md-ellipsis">
       
         升级提示
@@ -3443,6 +3465,11 @@
 
 <div><h1 id="_1">更新日志<a class="headerlink" href="#_1" title="Permanent link">¶</a></h1>
 <p>本文档记录 MinerU 项目的版本更新历史、主要能力演进和重要兼容性变动。</p>
+<h2 id="_2">未发布<a class="headerlink" href="#_2" title="Permanent link">¶</a></h2>
+<ul>
+<li>默认 200 DPI 下，常规放大后长边仍不足 1600 像素的 PDF 小页，可根据矢量内容或整页扫描图的实际精度等比放大至长边 1600 像素。已达标页保持原分辨率，Flash 的分类与识别路径不变。</li>
+<li>移除 <code>MINERU_PDF_MAX_UPSCALE_DPI</code> 和 <code>DOCVORTEX_PDF_MAX_UPSCALE_DPI</code>。常规放大上限为 320 DPI，符合条件的极小页可超过该值。保留基础 DPI 和自动放大开关，底层 Python 调用可显式传入 <code>max_upscale_dpi=320</code> 沿用原上限。最低依赖提升至 DocVortex 0.8.8。</li>
+</ul>
 <h2 id="440">4.4.0<a class="headerlink" href="#440" title="Permanent link">¶</a></h2>
 <ul>
 <li><strong>新增长图与长页面 PDF 自适应分页</strong>：自动将网页长截图等纵向长图和超长 PDF 页面切分为接近常规页面比例的多页后再解析。原生 PDF 优先矢量切分，保留文字层与图形；超高表格在完整行边界处分割。命令行、WebUI、API 与 Doclib 统一使用分页结果，WebUI 的预览与双向溯源自动切换到实际解析的 PDF。</li>
@@ -3522,7 +3549,7 @@
 <li><strong>保持表格内图片与公式完整</strong>：避免表格恢复过程中将图片、公式拆散，或错误分配到多个单元格。</li>
 <li><strong>改善跨页表格输出</strong>：保留单元格拼接处的文本边界，完善空白续接、稀疏空白行和共享跨行单元格的处理。</li>
 </ul>
-<h3 id="_2">原生文档解析<a class="headerlink" href="#_2" title="Permanent link">¶</a></h3>
+<h3 id="_3">原生文档解析<a class="headerlink" href="#_3" title="Permanent link">¶</a></h3>
 <ul>
 <li><strong>利用 Tagged PDF 结构语义</strong>：Flash 原生 PDF 文本解析可利用 Tagged PDF/PDF/UA 文档中的结构信息与阅读顺序；未覆盖或不可信的内容继续由几何规则处理。</li>
 <li><strong>改进段落续接</strong>：结合缩进、句末位置等页面证据，改善大写字母开头的续接判断，以及跨页、跨栏段落合并。</li>
@@ -3530,7 +3557,7 @@
 <li><strong>改善字体粗细判断</strong>：增强嵌入字体的字重解析，减少正常正文被误判为粗体的情况。</li>
 <li><strong>改善 Office 图片异常处理</strong>：对部分超出图片处理资源限制的内容使用占位表示，避免单张图片导致整份文档解析失败。</li>
 </ul>
-<h3 id="_3">设备选择、档位推荐与硬件诊断<a class="headerlink" href="#_3" title="Permanent link">¶</a></h3>
+<h3 id="_4">设备选择、档位推荐与硬件诊断<a class="headerlink" href="#_4" title="Permanent link">¶</a></h3>
 <ul>
 <li><strong>统一进程内的设备选择</strong>：模型加载、自动档位推荐和 llama.cpp 自动模式共享已确定的运行设备，减少重复探测与不同入口之间的行为差异。</li>
 <li><strong>改善多显卡识别</strong>：通过物理 PCI 地址关联 Windows GPU 与显存信息，提高多显卡及同型号设备的匹配准确性。</li>
@@ -3549,14 +3576,14 @@
 <li><strong>提供独立管理认证</strong>：动态节点管理使用独立的管理凭证，与解析请求认证分离。</li>
 <li><strong>修复路径识别并统一文件名校验</strong>：修复 CLI 相对路径和隐藏文件路径的格式识别；统一 Tasks、Router 与同步上传入口的文件名校验，拒绝路径型名称和控制字符。</li>
 </ul>
-<h3 id="_4">模型下载与缓存校验<a class="headerlink" href="#_4" title="Permanent link">¶</a></h3>
+<h3 id="_5">模型下载与缓存校验<a class="headerlink" href="#_5" title="Permanent link">¶</a></h3>
 <ul>
 <li><strong>引入模型文件清单</strong>：为整仓、目录和单文件资源记录预期文件及大小，在缓存复用时检查文件缺失、截断、失效链接和清单异常。</li>
 <li><strong>支持离线校验</strong>：正常缓存可在不联网的情况下完成校验与复用，无需读取大体积权重文件计算哈希。</li>
 <li><strong>改善增量修复</strong>：识别缺失或大小不符的文件，在重新下载时修复，并继续复用有效文件。</li>
 <li><strong>兼容旧完成标记</strong>：旧缓存通过必要文件与分片检查后，可继续离线使用；具备网络条件时，后台核对对应版本的远端元数据并升级文件清单，不更新模型权重。</li>
 </ul>
-<h3 id="_5">本机认证与输入安全<a class="headerlink" href="#_5" title="Permanent link">¶</a></h3>
+<h3 id="_6">本机认证与输入安全<a class="headerlink" href="#_6" title="Permanent link">¶</a></h3>
 <ul>
 <li><strong>Doclib 增加持久化 Bearer Token 认证</strong>：SDK 默认发现本机服务时自动读取凭证；直接调用 HTTP 接口时，需要携带有效 Token。</li>
 <li><strong>加强本机凭证保护</strong>：按平台设置并校验 POSIX 私有权限及 macOS、Windows ACL，限制其他账户访问或替换凭证文件。</li>
@@ -3564,7 +3591,7 @@
 <li><strong>收紧 URL 输入下载行为</strong>：采用直连方式，不跟随重定向，不使用环境中的 HTTP/HTTPS/ALL 代理设置。</li>
 <li><strong>执行文档资源限制</strong>：当文档解压或结构展开超出预算时终止处理，覆盖 OOXML 解压、XLSX 合并区域展开等场景；通过 <code>resource_limit</code> 返回明确错误，并保留 Tasks 的逐文件失败信息。</li>
 </ul>
-<h3 id="_6">升级提示<a class="headerlink" href="#_6" title="Permanent link">¶</a></h3>
+<h3 id="_7">升级提示<a class="headerlink" href="#_7" title="Permanent link">¶</a></h3>
 <ul>
 <li><strong>直接调用 Doclib HTTP 接口的客户端需要适配 Bearer Token 认证。</strong> SDK 默认发现本机服务时自动读取凭证；显式指定服务地址或 Socket 路径时，需要同时提供 Token。</li>
 <li><strong>依赖内网 URL、重定向或环境代理下载输入文件的部署需要调整输入方式。</strong> 内网文档可改为通过客户端上传。</li>
@@ -4303,7 +4330,7 @@
       
     
   
-  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 84924, "forks": 6999, "version": "mineru-4.4.0-released", "updated_at": "2026-12-09T09:18:41Z"}</script>
+  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85135, "forks": 7009, "version": "mineru-4.4.5-released", "updated_at": "2026-12-13T08:31:04Z"}</script>
   <script src="../../../javascripts/repo-stats.js" defer></script>
 
   </body>

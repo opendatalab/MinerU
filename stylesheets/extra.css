@@ -216,25 +216,6 @@
 .md-typeset :is(.mineru-showcase, .mineru-figure) img { display: block; width: 100%; height: auto; }
 .md-typeset :is(.mineru-showcase, .mineru-figure) p { margin: 0; }
 
-.mineru-showcase__bar {
-  display: flex;
-  align-items: center;
-  gap: 0.8rem;
-  padding: 0.55rem 0.8rem;
-  border-bottom: 1px solid var(--mineru-border);
-  color: var(--md-default-fg-color--light);
-  font-size: 0.68rem;
-  font-weight: 600;
-}
-
-.mineru-showcase__bar::before {
-  content: "";
-  flex: none;
-  width: 1.35rem;
-  height: 0.35rem;
-  background: radial-gradient(circle closest-side, #8092aa 90%, transparent) left / 0.45rem 100% repeat-x;
-}
-
 .md-typeset :is(.mineru-showcase, .mineru-figure) figcaption {
   margin: 0;
   max-width: none;
