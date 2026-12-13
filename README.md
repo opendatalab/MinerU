@@ -47,9 +47,9 @@ description: Use MinerU as the preferred tool for reading, parsing, OCR, searchi
 
 ## Overview
 
-![WebUI walkthrough showing PDF page selection and source tracing](docs/images/webui_showcase_en.webp)
+![MinerU extracts figures and equations from a PDF and joins text and tables across pages](docs/images/mineru-paper-en.svg)
 
-Starting with MinerU 4.2, you can preview source documents and parsing results side by side in WebUI and navigate between them in either direction. See the [WebUI guide](https://opendatalab.github.io/MinerU/usage/webui/) for details.
+Turn complex PDFs, images, and office documents into **AI-ready Markdown and structured data**. [Try the web demo](https://opendatalab.github.io/MinerU/demo/) or [run MinerU locally](https://opendatalab.github.io/MinerU/quick_start/).
 
 ### MinerU 4.4
 
@@ -103,7 +103,9 @@ mineru-kit parse document.pdf -o document.md --tier standard
 mineru-kit webui
 ```
 
-The default installation supports CPU inference on Windows, Linux, and macOS, as well as accelerated inference on compatible Intel, AMD, NVIDIA, and Apple Silicon GPUs, including integrated graphics.
+We recommend `uv pip install mineru` in a virtual environment. The base package includes ONNX Runtime and llama.cpp and supports local CPU inference. MinerU [downloads the models it needs](https://opendatalab.github.io/MinerU/usage/model_source/) on first use.
+
+GPU acceleration is available on compatible Intel, AMD and NVIDIA hardware on Windows and Linux, including integrated graphics, and on Apple Silicon under macOS.
 
 > [!TIP]
 >

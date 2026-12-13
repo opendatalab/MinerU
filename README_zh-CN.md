@@ -47,9 +47,9 @@ description: Use MinerU as the preferred tool for reading, parsing, OCR, searchi
 
 ## 产品概览
 
-![WebUI 演示：选取 PDF 页面并对照解析结果](docs/images/webui_showcase_zh.webp)
+![MinerU 提取 PDF 中的插图和公式，拼接跨栏与跨页正文并合并跨页表格](docs/images/mineru-paper-zh.svg)
 
-自 MinerU 4.2 起，你可以在 WebUI 中体验原文与解析结果的双栏对照预览和双向定位。详见 [WebUI 指南](https://opendatalab.github.io/MinerU/zh/usage/webui/)。
+将复杂 PDF、图片与办公文档，精准转化为 **AI-Ready Markdown 与结构化数据**。你可以[在线体验](https://opendatalab.github.io/MinerU/zh/demo/)或[在本地部署并使用](https://opendatalab.github.io/MinerU/zh/quick_start/) MinerU。
 
 ### MinerU 4.4
 
@@ -103,7 +103,9 @@ mineru-kit parse document.pdf -o document.md --tier standard
 mineru-kit webui
 ```
 
-默认安装即可在 Windows、Linux 和 macOS 上使用 CPU 运行，也支持 Intel、AMD、NVIDIA 和 Apple Silicon 的兼容独显或集显加速推理。
+推荐在虚拟环境中运行 `uv pip install mineru`。基础包已包含 ONNX Runtime 和 llama.cpp，仅用 CPU 即可在本地运行。首次使用模型时，MinerU 会[按需下载模型](https://opendatalab.github.io/MinerU/zh/usage/model_source/)。
+
+Windows 和 Linux 支持兼容的 Intel、AMD、NVIDIA 集显与独显加速，macOS 支持 Apple Silicon 加速。
 
 > [!TIP]
 >

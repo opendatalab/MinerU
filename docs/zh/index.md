@@ -48,11 +48,10 @@ hide:
 </section>
 
 <figure class="mineru-showcase" markdown>
-<div class="mineru-showcase__bar">MinerU 4.x WebUI · 原文与解析结果双向定位</div>
 
-![WebUI 演示：选取 PDF 页面并对照解析结果](../images/webui_showcase_zh.webp){ width=1440 height=864 }
+![MinerU 提取 PDF 中的插图和公式，拼接跨栏与跨页正文并合并跨页表格](../images/mineru-paper-zh.svg){ width=1360 height=660 loading=lazy }
 
-<figcaption class="mineru-showcase__caption" markdown>跟随 [WebUI 指南](usage/webui.md)，从上传 PDF 到点击段落定位原文。</figcaption>
+<figcaption class="mineru-showcase__caption" markdown>你可以[在线体验](demo/index.md)或[在本地部署并使用](quick_start/index.md) MinerU。</figcaption>
 </figure>
 
 ## 开始使用 {#_2}
