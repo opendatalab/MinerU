@@ -2,10 +2,11 @@
 
 本文档记录 MinerU 项目的版本更新历史、主要能力演进和重要兼容性变动。
 
-## 未发布
+## 4.4.6
 
 - 默认 200 DPI 下，常规放大后长边仍不足 1600 像素的 PDF 小页，可根据矢量内容或整页扫描图的实际精度等比放大至长边 1600 像素。已达标页保持原分辨率，Flash 的分类与识别路径不变。
 - 移除 `MINERU_PDF_MAX_UPSCALE_DPI` 和 `DOCVORTEX_PDF_MAX_UPSCALE_DPI`。常规放大上限为 320 DPI，符合条件的极小页可超过该值。保留基础 DPI 和自动放大开关，底层 Python 调用可显式传入 `max_upscale_dpi=320` 沿用原上限。最低依赖提升至 DocVortex 0.8.8。
+- 在 Apple 芯片 Mac 上使用 MPS 运行 PP-OCRv6 文本检测，减少不同尺寸图像首次推理时的重复编译。macOS arm64 的 PyTorch 最低版本提升至 2.14.0。
 
 ## 4.4.0
 

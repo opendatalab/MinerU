@@ -2,10 +2,11 @@
 
 This document records the release history of MinerU, including major capability changes, compatibility updates, and notable fixes.
 
-## Unreleased
+## 4.4.6
 
 - At the default 200 DPI, small PDF pages that still fall short of 1600 pixels on the long edge after regular upscaling can now reach that target when vector content or the resolution of a full-page scan supports it. Larger page images retain their resolution. Flash routing is unchanged.
 - Removed `MINERU_PDF_MAX_UPSCALE_DPI` and `DOCVORTEX_PDF_MAX_UPSCALE_DPI`. The regular limit remains 320 DPI, but eligible small pages can exceed it. The base DPI and automatic upscaling controls remain available. Low-level Python callers can pass `max_upscale_dpi=320` to retain the previous limit. MinerU now requires DocVortex 0.8.8 or later.
+- PP-OCRv6 text detection now runs on MPS on Apple silicon Macs, reducing repeated compilation when processing images of different sizes. The minimum PyTorch version on macOS arm64 is now 2.14.0.
 
 ## 4.4.0
 
