@@ -48,11 +48,10 @@ hide:
 </section>
 
 <figure class="mineru-showcase" markdown>
-<div class="mineru-showcase__bar">MinerU 4.x WebUI · Visual Parsing &amp; Source Tracing</div>
 
-![WebUI walkthrough showing PDF page selection and source tracing](../images/webui_showcase_en.webp){ width=1440 height=864 }
+![MinerU extracts figures and equations from a PDF and joins text and tables across pages](../images/mineru-paper-en.svg){ width=1360 height=660 loading=lazy }
 
-<figcaption class="mineru-showcase__caption" markdown>Follow the [WebUI guide](usage/webui.md) to upload a PDF and trace a parsed passage back to its source.</figcaption>
+<figcaption class="mineru-showcase__caption" markdown>[Try the web demo](demo/index.md) or [run MinerU locally](quick_start/index.md).</figcaption>
 </figure>
 
 ## Get started

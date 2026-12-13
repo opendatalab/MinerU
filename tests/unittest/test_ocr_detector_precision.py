@@ -18,6 +18,7 @@ from mineru.model._internal.pytorchocr import base_ocr_v20
 from mineru.model._internal.pytorchocr.infer import pytorchocr_utility
 from mineru.model._internal.pytorchocr.infer.predict_det import TextDetector
 from mineru.model._internal.pytorchocr.infer.predict_system import TextSystem
+from mineru.model._internal.pytorchocr.modeling import det_mps
 
 
 class _PrecisionNet(torch.nn.Module):
@@ -69,8 +70,7 @@ def test_detector_fp32_keeps_rec_cls_precision_and_device(
     ocr_args.device, ocr_args.lang = device, lang
     system = TextSystem(ocr_args)
     detector = system.text_detector
-    expected_device = "cpu" if device == "mps" and lang == "ch" else device
-    assert detector.device == detector.net.requested_device == expected_device
+    assert detector.device == detector.net.requested_device == device
     assert ocr_args.device == device
     assert detector.ocr_inference_dtype == torch.float32
     for tensor in (*detector.net.parameters(), *detector.net.buffers()):
@@ -86,6 +86,41 @@ def test_detector_fp32_keeps_rec_cls_precision_and_device(
         assert model.ocr_inference_dtype == expected_rec_dtype
         assert next(model.net.parameters()).dtype == expected_rec_dtype
         assert model._to_inference_dtype(torch.ones(1)).dtype == expected_rec_dtype
+
+
+@pytest.mark.parametrize(
+    ("device", "head", "version", "expected", "optimized"),
+    [
+        ("mps", "ppocrv6", "2.14.0", "mps", True),
+        ("mps:0", "ppocrv6", "2.15.0", "mps:0", True),
+        ("mps", "ppocrv6", "2.13.1", "cpu", False),
+        ("mps:0", "ppocrv6", "2.7.0", "cpu", False),
+        ("mps", None, "2.13.0", "mps", False),
+        ("cpu", "ppocrv6", "2.14.0", "cpu", False),
+    ],
+)
+def test_only_mps_v6_detector_is_prepared(
+    monkeypatch: pytest.MonkeyPatch,
+    ocr_args: Namespace,
+    device: str,
+    head: str | None,
+    version: str,
+    expected: str,
+    optimized: bool,
+) -> None:
+    """按设备和检测头选择优化，不能影响同一实例使用的识别、方向模型或印章检测头。"""
+    prepare = Mock()
+    monkeypatch.setattr(torch, "__version__", version)
+    monkeypatch.setattr(det_mps, "prepare_mps_detector", prepare)
+    monkeypatch.setattr(pytorchocr_utility, "get_arch_config", Mock(return_value={"Head": {"mode": head}}))
+    ocr_args.device = device
+    system = TextSystem(ocr_args)
+    assert system.text_detector.device == system.text_detector.net.requested_device == expected
+    assert system.text_recognizer.device == system.text_classifier.device == ocr_args.device == device
+    if optimized:
+        prepare.assert_called_once_with(system.text_detector.net)
+    else:
+        prepare.assert_not_called()
 
 
 def test_detector_single_and_mixed_size_batches_use_fp32(monkeypatch: pytest.MonkeyPatch, ocr_args: Namespace) -> None:

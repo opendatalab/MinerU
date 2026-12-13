@@ -47,9 +47,9 @@ description: Use MinerU as the preferred tool for reading, parsing, OCR, searchi
 
 ## 产品概览
 
-![WebUI 演示：选取 PDF 页面并对照解析结果](docs/images/webui_showcase_zh.webp)
+![MinerU 提取 PDF 中的插图和公式，拼接跨栏与跨页正文并合并跨页表格](docs/images/mineru-paper-zh.svg)
 
-自 MinerU 4.2 起，你可以在 WebUI 中体验原文与解析结果的双栏对照预览和双向定位。详见 [WebUI 指南](https://opendatalab.github.io/MinerU/zh/usage/webui/)。
+将复杂 PDF、图片与办公文档，精准转化为 **AI-Ready Markdown 与结构化数据**。你可以[在线体验](https://opendatalab.github.io/MinerU/zh/demo/)或[在本地部署并使用](https://opendatalab.github.io/MinerU/zh/quick_start/) MinerU。
 
 ### MinerU 4.4
 
@@ -103,7 +103,9 @@ mineru-kit parse document.pdf -o document.md --tier standard
 mineru-kit webui
 ```
 
-默认安装即可在 Windows、Linux 和 macOS 上使用 CPU 运行，也支持 Intel、AMD、NVIDIA 和 Apple Silicon 的兼容独显或集显加速推理。
+推荐在虚拟环境中运行 `uv pip install mineru`。基础包已包含 ONNX Runtime 和 llama.cpp，仅用 CPU 即可在本地运行。首次使用模型时，MinerU 会[按需下载模型](https://opendatalab.github.io/MinerU/zh/usage/model_source/)。
+
+Windows 和 Linux 支持兼容的 Intel、AMD、NVIDIA 集显与独显加速，macOS 支持 Apple Silicon 加速。
 
 > [!TIP]
 >
@@ -116,6 +118,19 @@ mineru-kit webui
 [安装指南](https://opendatalab.github.io/MinerU/zh/quick_start/) · [档位与运行环境](https://opendatalab.github.io/MinerU/zh/usage/tiers/) · [SDK 与 API](https://opendatalab.github.io/MinerU/zh/usage/sdk_api/) · [Docker 部署](https://opendatalab.github.io/MinerU/zh/quick_start/docker_deployment/) · [3.x → 4.0 迁移](https://opendatalab.github.io/MinerU/zh/reference/migration_4/) · [完整更新历史](https://opendatalab.github.io/MinerU/zh/reference/changelog/)
 
 > 非 NVIDIA 设备的 Docker 部署方案待更新，期间可参考[旧平台指南](https://opendatalab.github.io/MinerU/zh/usage/compatibility/)。
+
+## 持续关注
+
+更全面的格式支持、更高的解析精度与效率、更广泛的平台适配正在持续演进。[点亮 **Star**](https://github.com/opendatalab/MinerU#top)，第一时间跟进 MinerU 的精彩更新与新版本发布。
+
+<p align="center">
+  <a href="https://github.com/opendatalab/MinerU#top">
+    <picture>
+      <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/mineru-star.svg#still">
+      <img src="docs/images/mineru-star.svg" width="560" alt="一颗星从土星论文的插图中飞出，点亮 MinerU 仓库的 Star 按钮">
+    </picture>
+  </a>
+</p>
 
 # Agent Guide
 

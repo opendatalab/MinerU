@@ -2,6 +2,11 @@
 
 This document records the release history of MinerU, including major capability changes, compatibility updates, and notable fixes.
 
+## Unreleased
+
+- At the default 200 DPI, small PDF pages that still fall short of 1600 pixels on the long edge after regular upscaling can now reach that target when vector content or the resolution of a full-page scan supports it. Larger page images retain their resolution. Flash routing is unchanged.
+- Removed `MINERU_PDF_MAX_UPSCALE_DPI` and `DOCVORTEX_PDF_MAX_UPSCALE_DPI`. The regular limit remains 320 DPI, but eligible small pages can exceed it. The base DPI and automatic upscaling controls remain available. Low-level Python callers can pass `max_upscale_dpi=320` to retain the previous limit. MinerU now requires DocVortex 0.8.8 or later.
+
 ## 4.4.0
 
 - **Adaptive pagination for long images and long PDF pages**: Automatically split tall images such as long web screenshots and overly long PDF pages into multiple pages with near-standard proportions before parsing. Native PDFs are split as vectors first, preserving the text layer and graphics, and very tall tables are split at complete row boundaries. The CLI, WebUI, API, and Doclib all use the paginated result, and WebUI preview and bidirectional source tracing automatically switch to the PDF that was actually parsed.

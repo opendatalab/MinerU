@@ -46,7 +46,7 @@ def det_source_fingerprint() -> str:
     """对本实验直接使用的普通 det 源码树取摘要，区分无关提交号变化与实际推理代码变化。"""
     paths = [ROOT / "mineru/model/registry.py"]
     for directory in (ROOT / "mineru/model/_internal/pytorchocr", ROOT / "mineru/model/runtime"):
-        paths.extend(path for path in directory.rglob("*") if path.suffix in {".py", ".yaml", ".yml"})
+        paths.extend(path for path in directory.rglob("*") if path.suffix in {".py", ".yaml", ".yml", ".metal"})
     digest = hashlib.sha256()
     for path in sorted(paths):
         digest.update(str(path.relative_to(ROOT)).encode())
@@ -275,7 +275,7 @@ def worker(args: argparse.Namespace) -> None:
     initialize_torch_threads()
     nnpack_enabled_before = torch._C._get_nnpack_enabled()
     # 实验对照显式保留旧 NNPACK 开启基线，避免生产默认变化使后续重测失去对照。
-    torch.backends.nnpack.set_flags(args.policy != "V")
+    torch.backends.nnpack.set_flags(args.policy not in {"V", "W"})
     nnpack_enabled = torch._C._get_nnpack_enabled()
     source_before = det_source_fingerprint()
     device = "cpu" if args.policy in CPU_POLICIES else "mps"
@@ -306,6 +306,8 @@ def worker(args: argparse.Namespace) -> None:
             """保留生产权重、reparam 和 FP32，只迁移本实验实例的设备。"""
             loading_started = time.perf_counter()
             super().__init__(parameters)
+            if args.policy == "W" and self.device != "mps":
+                raise RuntimeError("当前 Torch 版本未启用 PP-OCRv6 MPS 检测，无法测量 W 策略")
             loading_seconds = time.perf_counter() - loading_started
             self.fusion = fuse_det_eval(self.net, FUSION_REPLAY_POLICIES.get(args.policy, args.policy))
             transfer_started = time.perf_counter()
@@ -402,7 +404,8 @@ def worker(args: argparse.Namespace) -> None:
                 parameters = init_args().parse_args([])
                 for key, value in manifest["parameters"].items():
                     setattr(parameters, key, value)
-                parameters.device = "cpu"
+                # W 直接构造生产 MPS 检测器；B 等旧实验仍从 CPU 原始网络迁移，保留未优化的对照。
+                parameters.device = "mps" if args.policy == "W" else "cpu"
                 parameters.det_model_path = str(model_path)
                 parameters.det_db_box_thresh, parameters.det_db_unclip_ratio = profile
                 started = time.perf_counter()
@@ -619,9 +622,9 @@ def run(args: argparse.Namespace) -> None:
     """串行启动独立策略进程，复测仅依赖冻结 PNG 和 manifest。"""
     policies = args.policies.split(",")
     if len(set(policies)) != len(policies) or any(
-        policy not in "ABCDEFGHIJKLMNOPQRSTUV" or len(policy) != 1 for policy in policies
+        policy not in "ABCDEFGHIJKLMNOPQRSTUVW" or len(policy) != 1 for policy in policies
     ):
-        raise ValueError("policies 必须是无重复的 A 至 V 逗号列表")
+        raise ValueError("policies 必须是无重复的 A 至 W 逗号列表")
     names = args.documents.split(",")
     available = {document["name"] for document in read_json(args.corpus / "manifest.json")["documents"]}
     if any(name not in available for name in names):
@@ -920,7 +923,7 @@ def main() -> None:
     parser.add_argument("--corpus", type=Path, default=DEFAULT_CORPUS)
     parser.add_argument("--capture", type=Path, default=CAPTURE)
     parser.add_argument("--output", type=Path, default=DEFAULT_RESULTS)
-    parser.add_argument("--policy", choices=tuple("ABCDEFGHIJKLMNOPQRSTUV"), default="A")
+    parser.add_argument("--policy", choices=tuple("ABCDEFGHIJKLMNOPQRSTUVW"), default="A")
     parser.add_argument("--policies", default="A,B,C")
     parser.add_argument("--documents", default="tender,python,114")
     parser.add_argument("--cycles", type=int, default=2)
