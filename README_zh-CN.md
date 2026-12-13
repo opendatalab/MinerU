@@ -119,6 +119,19 @@ Windows 和 Linux 支持兼容的 Intel、AMD、NVIDIA 集显与独显加速，m
 
 > 非 NVIDIA 设备的 Docker 部署方案待更新，期间可参考[旧平台指南](https://opendatalab.github.io/MinerU/zh/usage/compatibility/)。
 
+## 持续关注
+
+更全面的格式支持、更高的解析精度与效率、更广泛的平台适配正在持续演进。[点亮 **Star**](https://github.com/opendatalab/MinerU#top)，第一时间跟进 MinerU 的精彩更新与新版本发布。
+
+<p align="center">
+  <a href="https://github.com/opendatalab/MinerU#top">
+    <picture>
+      <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/mineru-star.svg#still">
+      <img src="docs/images/mineru-star.svg" width="560" alt="一颗星从土星论文的插图中飞出，点亮 MinerU 仓库的 Star 按钮">
+    </picture>
+  </a>
+</p>
+
 # Agent Guide
 
 <details>

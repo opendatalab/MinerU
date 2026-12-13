@@ -149,6 +149,19 @@ For the document library and agent reading, use `mineru parse document.pdf --jso
 
 > Docker deployment for non-NVIDIA devices is pending an update; see the [legacy platform guides](https://opendatalab.github.io/MinerU/usage/compatibility/) in the meantime.
 
+## Stay Tuned
+
+Broader format support, higher parsing accuracy and efficiency, and wider platform compatibility are on the way. [**Star** MinerU](https://github.com/opendatalab/MinerU#top) to keep up with exciting updates and new releases.
+
+<p align="center">
+  <a href="https://github.com/opendatalab/MinerU#top">
+    <picture>
+      <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/mineru-star.svg#still">
+      <img src="docs/images/mineru-star.svg" width="560" alt="A star flies from a paper about Saturn to the Star button on the MinerU repository">
+    </picture>
+  </a>
+</p>
+
 # Agent Guide
 
 <details>
