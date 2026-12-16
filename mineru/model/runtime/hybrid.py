@@ -32,7 +32,7 @@ if TYPE_CHECKING:
     from ..table.cls.paddle_table_cls import PaddleTableClsModel
     from ..table.rec.slanet_plus.main import PaddleTableModel
     from ..table.rec.unet_table.main import UnetTableModel
-    from ..layout.pp_doclayoutv2 import PPDocLayoutV2LayoutModel
+    from ..layout.pp_doclayout_v4 import PPDocLayoutV4LayoutModel
     from ..mfr.pp_formulanet.predict_formula import FormulaRecognizer
     from ..ocr.pytorch_paddle import PytorchPaddleOCR
 
@@ -169,16 +169,16 @@ def mfr_model_init(weight_dir: str, device: str = "cpu") -> "FormulaRecognizer":
     return FormulaRecognizer(weight_dir, device, model_name="PP-FormulaNet_plus-M")
 
 
-def pp_doclayout_v2_model_init(weight: str, device: str = "cpu") -> "PPDocLayoutV2LayoutModel":
-    """在指定设备上初始化 PP-DocLayoutV2 版面分析模型。"""
+def pp_doclayout_v4_model_init(weight: str, device: str = "cpu") -> "PPDocLayoutV4LayoutModel":
+    """在指定设备上初始化 PP-DocLayoutV4 版面分析模型。"""
 
-    from ..layout.pp_doclayoutv2 import PPDocLayoutV2LayoutModel
+    from ..layout.pp_doclayout_v4 import PPDocLayoutV4LayoutModel
 
     if str(device).startswith("npu"):
         import torch
 
         device = torch.device(device)
-    model = PPDocLayoutV2LayoutModel(weight, device)
+    model = PPDocLayoutV4LayoutModel(weight, device)
     return model
 
 
@@ -280,18 +280,18 @@ def _create_atom_model(model_name: str, **kwargs: Any) -> Any:
     atom_model = None
     if model_name == AtomicModelName.Layout:
         if small_backend == "onnx":
-            from ..layout.pp_doclayout_v2_onnx import PPDocLayoutV2LayoutModelONNX
+            from ..layout.pp_doclayout_v4_onnx import PPDocLayoutV4LayoutModelONNX
 
-            atom_model = PPDocLayoutV2LayoutModelONNX(
-                weight=str(MINERU_4_MODELS_ONNX.pp_doclayout_v2.ensure()),
-                config_path=str(MINERU_4_MODELS_ONNX.pp_doclayout_v2_config.ensure()),
+            atom_model = PPDocLayoutV4LayoutModelONNX(
+                weight=str(MINERU_4_MODELS_ONNX.pp_doclayout_v4.ensure()),
+                config_path=str(MINERU_4_MODELS_ONNX.pp_doclayout_v4_config.ensure()),
                 device=kwargs.get("device"),
             )
         else:
             from ..registry import MINERU_4_MODELS_TORCH
 
-            atom_model = pp_doclayout_v2_model_init(
-                str(MINERU_4_MODELS_TORCH.pp_doclayout_v2.ensure()),
+            atom_model = pp_doclayout_v4_model_init(
+                str(MINERU_4_MODELS_TORCH.pp_doclayout_v4.ensure()),
                 kwargs.get("device"),
             )
     elif model_name == AtomicModelName.MFR:
@@ -508,7 +508,7 @@ class HybridLocalModelContext:
             enable_merge_det_boxes=enable_merge_det_boxes,
         )
 
-    def get_layout_model(self) -> "PPDocLayoutV2LayoutModel":
+    def get_layout_model(self) -> "PPDocLayoutV4LayoutModel":
         """获取 Layout 原子模型，供 Hybrid 本地 layout、标题拆分和公式框检测复用。"""
         return self._get_atom_model(
             small_backend=self.small_backend,

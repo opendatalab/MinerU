@@ -190,8 +190,8 @@ def layout_comparison(args: argparse.Namespace) -> dict[str, Any]:
     """保存两种版面模型的标签、框、顺序和叠图，批次与单页必须一致。"""
     import torch
 
-    from mineru.model.layout.pp_doclayout_v2_onnx import PPDocLayoutV2LayoutModelONNX
-    from mineru.model.layout.pp_doclayoutv2 import PPDocLayoutV2LayoutModel
+    from mineru.model.layout.pp_doclayout_v4_onnx import PPDocLayoutV4LayoutModelONNX
+    from mineru.model.layout.pp_doclayout_v4 import PPDocLayoutV4LayoutModel
     from mineru.model.registry import MINERU_4_MODELS_TORCH, MINERU_4_MODELS_ONNX
 
     torch.set_num_threads(2)
@@ -201,11 +201,11 @@ def layout_comparison(args: argparse.Namespace) -> dict[str, Any]:
     for stack in ("torch", "onnx"):
         started = time.perf_counter()
         if stack == "torch":
-            model = PPDocLayoutV2LayoutModel(str(MINERU_4_MODELS_TORCH.pp_doclayout_v2.local_path()), "cpu")
+            model = PPDocLayoutV4LayoutModel(str(MINERU_4_MODELS_TORCH.pp_doclayout_v4.local_path()), "cpu")
         else:
-            model = PPDocLayoutV2LayoutModelONNX(
-                str(MINERU_4_MODELS_ONNX.pp_doclayout_v2.local_path()),
-                config_path=str(MINERU_4_MODELS_ONNX.pp_doclayout_v2_config.local_path()),
+            model = PPDocLayoutV4LayoutModelONNX(
+                str(MINERU_4_MODELS_ONNX.pp_doclayout_v4.local_path()),
+                config_path=str(MINERU_4_MODELS_ONNX.pp_doclayout_v4_config.local_path()),
                 intra_op_num_threads=2,
             )
         durations[f"{stack}_initialization"] = time.perf_counter() - started

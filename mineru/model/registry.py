@@ -20,7 +20,7 @@ MINERU_4_MODELS_TORCH = ModelRepo(
         "modelscope": "OpenDataLab/MinerU-4_models_torch",
     },
     paths={
-        "pp_doclayout_v2": "Layout/PP-DocLayoutV2",
+        "pp_doclayout_v4": "Layout/PP-DocLayoutV4",
         "pp_formulanet_plus_m_weights": "MFR/pp_formulanet_plus_m/PP-FormulaNet_plus-M.pth",
         "pp_formulanet_plus_m_config": "MFR/pp_formulanet_plus_m/PP-FormulaNet_plus-M_inference.yml",
         "pytorch_paddle": "OCR/paddleocr",
@@ -47,8 +47,8 @@ MINERU_4_MODELS_ONNX = ModelRepo(
         "modelscope": "OpenDataLab/MinerU-4_models_onnx",
     },
     paths={
-        "pp_doclayout_v2": "Layout/PP-DocLayoutV2/inference.onnx",
-        "pp_doclayout_v2_config": "Layout/PP-DocLayoutV2/inference.yml",
+        "pp_doclayout_v4": "Layout/PP-DocLayoutV4/inference.onnx",
+        "pp_doclayout_v4_config": "Layout/PP-DocLayoutV4/inference.yml",
         "ocr_det": "OCR/paddleocr/ch_PP-OCRv6_tiny_det_infer.onnx",
         "ocr_det_config": "OCR/paddleocr/ch_PP-OCRv6_tiny_det_inference.yml",
         "ocr_rec": "OCR/paddleocr/ch_PP-OCRv6_small_rec_infer.onnx",

@@ -1,12 +1,5 @@
 # Copyright (c) Opendatalab. All rights reserved.
-"""ONNX 后端的 PP-DocLayoutV2 推理封装。
-
-与 ``PPDocLayoutV2LayoutModel``（transformers/torch 后端）公开接口完全一致，
-内部用 onnxruntime 推理 PaddlePaddle 官方发布的 ``PP-DocLayoutV2_onnx`` 模型。
-
-后处理逻辑（去重、合并公式框、重标 header/footer、阅读顺序排序等）直接复用
-基类 ``PPDocLayoutV2PostProcessor``，保证两个后端的输出结构一致。
-"""
+"""Paddle 官方 PP-DocLayoutV4 ONNX 的检测及阅读顺序解码。"""
 
 from __future__ import annotations
 
@@ -21,28 +14,28 @@ from tqdm import tqdm
 
 from ..ocr.image import rgb_to_bgr
 from ..runtime.onnx import ort_session
-from .pp_doclayout_v2_base import (
+from .pp_doclayout_v4_base import (
     DEFAULT_CLASS_THRESHOLDS,
     DEFAULT_IMAGE_SIZE,
     DEFAULT_RESCALE_FACTOR,
-    PP_DOCLAYOUT_V2_LABELS,
-    PPDocLayoutV2PostProcessor,
+    PPDocLayoutV4PostProcessor,
     preprocess_layout_image,
 )
+from .reading_order import decode_layout
 
-__all__ = ["PPDocLayoutV2LayoutModelONNX"]
+__all__ = ["PPDocLayoutV4LayoutModelONNX"]
 
 
-class PPDocLayoutV2LayoutModelONNX(PPDocLayoutV2PostProcessor):
-    """PP-DocLayoutV2 的 ONNX 推理封装。
+class PPDocLayoutV4LayoutModelONNX(PPDocLayoutV4PostProcessor):
+    """PP-DocLayoutV4 的 ONNX 推理封装。
 
-    与 ``PPDocLayoutV2LayoutModel`` 的 ``predict`` / ``batch_predict`` / ``visualize``
+    与 ``PPDocLayoutV4LayoutModel`` 的 ``predict`` / ``batch_predict`` / ``visualize``
     接口完全一致，返回的 box dict 结构也一致（cls_id / label / score / bbox / index）。
 
     差异：
     - 构造函数接收 onnx 文件路径（单个 ``.onnx``），而非 HF 模型目录
     - 使用 onnxruntime 推理，通过 NumPy 和 Pillow 与 Torch 后端共享 Lanczos 预处理
-    - 阅读顺序直接来自 ONNX 输出的第 6/7 列（lexsort），无需 reading_order head
+    - 复用 V4 双头阅读顺序及四边形外接框解码
     """
 
     def __init__(
@@ -67,12 +60,11 @@ class PPDocLayoutV2LayoutModelONNX(PPDocLayoutV2PostProcessor):
             self.imgsz = tuple(resize["target_size"])
         self.rescale_factor = DEFAULT_RESCALE_FACTOR
         self.session = ort_session(self.model_path, device, intra_op_num_threads, model_kind="layout")
-        self._input_names = [i.name for i in self.session.get_inputs()]
-        self._output_name = self.session.get_outputs()[0].name
+        input_names = [i.name for i in self.session.get_inputs()]
         logger.debug(
-            "PPDocLayoutV2LayoutModelONNX loaded: {} (inputs={}, outputs={})",
+            "PPDocLayoutV4LayoutModelONNX loaded: {} (inputs={}, outputs={})",
             Path(self.model_path).name,
-            self._input_names,
+            input_names,
             [o.name for o in self.session.get_outputs()],
         )
 
@@ -83,94 +75,54 @@ class PPDocLayoutV2LayoutModelONNX(PPDocLayoutV2PostProcessor):
         height, width = self.imgsz
         return preprocess_layout_image(image, (width, height), self.rescale_factor)
 
-    @staticmethod
-    def _filter_by_class_thresholds(sample: np.ndarray) -> np.ndarray:
-        """按每行标签的准入阈值独立筛选，保留模型原始坐标及排序键。"""
-        if len(sample) == 0:
-            return sample
-
-        labels = sample[:, 0].astype(np.int64)
-        scores = sample[:, 1]
-        thresholds = np.asarray(DEFAULT_CLASS_THRESHOLDS, dtype=scores.dtype)[labels]
-        return sample[scores >= thresholds]
-
     def _run_session(self, pixel_values: np.ndarray, target_sizes: Sequence[Tuple[int, int]]) -> List[Dict[str, np.ndarray]]:
-        """跑一次 ONNX 推理，解析输出为内部 prediction dict。
-
-        PaddlePaddle 官方 PP-DocLayoutV2_onnx 输出 [N, 8]：
-        [class_id, score, x1, y1, x2, y2, order_key_a, order_key_b]
-        其中 order_key_a/b 是阅读顺序 key，用 lexsort((-col7, col6)) 排序。
-        第二个输出为 [B] 的逐页框数量，用于拆分第一个输出。
-        坐标已由模型内部按 scale_factor 还原到原图尺度。
-        """
-        if not target_sizes or pixel_values.shape[0] != len(target_sizes):
+        """拆分 V4 的六个输出，框已由导出图按 scale_factor 还原为原图像素。"""
+        batch = len(target_sizes)
+        if not batch or pixel_values.shape[0] != batch:
             raise ValueError("Layout input batch does not match target sizes")
-        feed: Dict[str, np.ndarray] = {}
-        if "image" in self._input_names:
-            feed["image"] = pixel_values
-            if "scale_factor" in self._input_names:
-                feed["scale_factor"] = np.array(
-                    [[self.imgsz[0] / ts[0], self.imgsz[1] / ts[1]] for ts in target_sizes],
-                    dtype=np.float32,
-                )
-            if "im_shape" in self._input_names:
-                feed["im_shape"] = np.array([[self.imgsz[0], self.imgsz[1]]] * len(target_sizes), dtype=np.float32)
-        else:
-            feed[self._input_names[0]] = pixel_values
-
+        shapes = np.tile(np.asarray(self.imgsz, dtype=np.float32), (batch, 1))
+        feed = {"image": pixel_values, "scale_factor": shapes / np.asarray(target_sizes, dtype=np.float32), "im_shape": shapes}
         outputs = self.session.run(None, feed)
-        if len(outputs) != 2:
-            raise ValueError("Layout ONNX must return boxes and per-page box counts")
-        preds, counts = outputs
-        if preds.ndim != 2 or preds.shape[1] != 8:
-            raise ValueError("Layout boxes must have shape [N, 8]")
-        if counts.ndim != 1 or counts.shape[0] != len(target_sizes) or counts.dtype.kind not in "iu":
+        if len(outputs) != 6:
+            raise ValueError("PP-DocLayoutV4 ONNX must return six outputs")
+        boxes, counts, queries, relative, successor, _warp = outputs
+        if boxes.ndim != 2 or boxes.shape[1] != 10:
+            raise ValueError("Layout boxes must have shape [N, 10]")
+        if counts.shape != (batch,) or counts.dtype.kind not in "iu":
             raise ValueError("Layout box counts must be an integer vector matching input batch")
-        if np.any(counts < 0) or sum(int(count) for count in counts) != preds.shape[0]:
+        if np.any(counts < 0) or sum(map(int, counts)) != len(boxes):
             raise ValueError("Layout box counts must be nonnegative and sum to the box row count")
-
-        batch_predictions: List[Dict[str, np.ndarray]] = []
-        offset = 0
-        for count in counts:
-            end = offset + int(count)
-            sample = preds[offset:end]
-            offset = end
-            sample = self._filter_by_class_thresholds(sample)
-
-            if sample.shape[1] >= 8:
-                order_idx = np.lexsort((-sample[:, 7], sample[:, 6]))
-                sample = sample[order_idx]
-
-            batch_predictions.append(
-                {
-                    "scores": sample[:, 1],
-                    "labels": sample[:, 0].astype(np.int64),
-                    "boxes": sample[:, 2:6],
-                }
-            )
-        return batch_predictions
-
-    def _parse_prediction(self, result: Dict[str, np.ndarray], image_size: Tuple[int, int]) -> List[Dict]:
-        """把 ndarray prediction 转成 box dict 列表（结构与 torch 版一致）。"""
-        layout_res: List[Dict] = []
-        for index, (score, label_id, box) in enumerate(
-            zip(result["scores"], result["labels"], result["boxes"]),
-            start=1,
+        if (
+            queries.ndim != 2
+            or queries.shape[0] != batch
+            or queries.dtype.kind not in "iu"
+            or np.any(counts > queries.shape[1])
         ):
-            bbox = self._clip_bbox(box.tolist(), image_size=image_size)
-            if bbox is None:
-                continue
-            cls_id = int(label_id)
-            layout_res.append(
-                {
-                    "cls_id": cls_id,
-                    "label": (PP_DOCLAYOUT_V2_LABELS[cls_id] if 0 <= cls_id < len(PP_DOCLAYOUT_V2_LABELS) else str(cls_id)),
-                    "score": round(float(score), 4),
-                    "bbox": bbox,
-                    "index": index,
-                }
+            raise ValueError("Invalid PP-DocLayoutV4 query batch")
+        if (
+            relative.ndim != 3
+            or relative.shape != successor.shape
+            or relative.shape[0] != batch
+            or relative.shape[1] != relative.shape[2]
+        ):
+            raise ValueError("Invalid PP-DocLayoutV4 order logits")
+        results = []
+        offset = 0
+        for page, count in enumerate(counts.tolist()):
+            sample = boxes[offset : offset + count]
+            results.append(
+                decode_layout(
+                    sample[:, 0].astype(np.int64),
+                    sample[:, 1],
+                    sample[:, 2:].reshape(-1, 4, 2),
+                    queries[page, :count],
+                    relative[page],
+                    successor[page],
+                    DEFAULT_CLASS_THRESHOLDS,
+                )
             )
-        return layout_res
+            offset += count
+        return results
 
     def predict(
         self,
@@ -216,7 +168,7 @@ class PPDocLayoutV2LayoutModelONNX(PPDocLayoutV2PostProcessor):
 if __name__ == "__main__":
     import argparse
 
-    parser = argparse.ArgumentParser(description="PP-DocLayoutV2 ONNX local inference smoke test")
+    parser = argparse.ArgumentParser(description="PP-DocLayoutV4 ONNX local inference smoke test")
     parser.add_argument("image", nargs="?", help="Path to an input image.")
     parser.add_argument("--model", default=None, help="Path to inference.onnx.")
     parser.add_argument("--device", default=None, choices=["cpu"], help="ONNX Runtime CPU.")
@@ -226,14 +178,14 @@ if __name__ == "__main__":
     if args.model is None:
         from ..registry import MINERU_4_MODELS_ONNX
 
-        args.model = str(MINERU_4_MODELS_ONNX.pp_doclayout_v2.ensure())
+        args.model = str(MINERU_4_MODELS_ONNX.pp_doclayout_v4.ensure())
 
     if args.device is None:
         from ..runtime.device import get_device
 
         args.device = get_device()
 
-    model = PPDocLayoutV2LayoutModelONNX(weight=args.model, device=args.device)
+    model = PPDocLayoutV4LayoutModelONNX(weight=args.model, device=args.device)
     print(f"model loaded on {model.device}")
 
     if args.image:

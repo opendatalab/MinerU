@@ -95,7 +95,7 @@ def test_version_boundary(
     assert f"vllm=={vllm_version}" in message
     assert f"transformers=={transformers_version}" in message
     assert "Upgrade vLLM to >=0.29.0" in message
-    assert "transformers>=5.10.1,<5.23.0" in message
+    assert "transformers>=5.25.1,<6" in message
     assert [entry.strip() for entry in error_messages] == [message]
     assert not is_fatal_engine_error(caught.value)
 
@@ -275,7 +275,7 @@ def test_api_preload_retains_health_failure_without_engine_death(
             assert error["code"] == "model_preload_failed"
             assert "vllm==0.28.0" in error["message"]
             assert "transformers==5.23.0" in error["message"]
-            assert "transformers>=5.10.1,<5.23.0" in error["message"]
+            assert "transformers>=5.25.1,<6" in error["message"]
         assert app.state.execution_store.runtime_owner.engine_error is None
     local_models.assert_not_called()
     initialize.assert_not_called()

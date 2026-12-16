@@ -441,9 +441,9 @@ def test_modelscope_snapshot_excludes_directories_and_checks_real_files(
     weight_state: str,
 ) -> None:
     """兼容新旧 SDK 的目录清单，同时保留空文件并拒绝缺失或截断的权重。"""
-    repo = ModelRepo(name="repo", repos={"modelscope": "Owner/repo"}, paths={"layout": "Layout/PP-DocLayoutV2"})
+    repo = ModelRepo(name="repo", repos={"modelscope": "Owner/repo"}, paths={"layout": "Layout/PP-DocLayoutV4"})
     monkeypatch.setattr(models_download_utils.get_config().model, "base_dir", str(tmp_path / "models"))
-    layout = "Layout/PP-DocLayoutV2"
+    layout = "Layout/PP-DocLayoutV4"
     fixed_revision = "a" * 40
     monkeypatch.setattr(models_download_utils, "ms_model_revision", lambda repo_id: fixed_revision)
     payloads = {f"{layout}/config.json": b"{}", f"{layout}/model.safetensors": b"weights", f"{layout}/empty.txt": b""}
@@ -487,7 +487,7 @@ def test_modelscope_snapshot_excludes_directories_and_checks_real_files(
     monkeypatch.setattr(models_download_utils, "ms_snapshot_download", fake_ms_snapshot_download)
 
     if weight_state != "complete":
-        with pytest.raises(FileNotFoundError, match=r"missing or invalid: Layout/PP-DocLayoutV2/model\.safetensors$"):
+        with pytest.raises(FileNotFoundError, match=r"missing or invalid: Layout/PP-DocLayoutV4/model\.safetensors$"):
             repo.layout.ensure(source="modelscope")
         assert not (repo.layout.local_path() / MODEL_COMPLETE_MARKER).exists()
     else:

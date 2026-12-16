@@ -174,9 +174,9 @@ def test_formula_eos_stops_before_trailing_tokens() -> None:
 
 def test_layout_batch_keeps_independent_pages(monkeypatch: pytest.MonkeyPatch) -> None:
     """外部批量接口真正合批，并保持每页独立预测及尾批。"""
-    from mineru.model.layout.pp_doclayout_v2_onnx import PPDocLayoutV2LayoutModelONNX
+    from mineru.model.layout.pp_doclayout_v4_onnx import PPDocLayoutV4LayoutModelONNX
 
-    model = object.__new__(PPDocLayoutV2LayoutModelONNX)
+    model = object.__new__(PPDocLayoutV4LayoutModelONNX)
     model.use_paddlex_filter_boxes = False
     monkeypatch.setattr(model, "_preprocess_single_image", lambda image: (image, (10, 10)))
     calls = []

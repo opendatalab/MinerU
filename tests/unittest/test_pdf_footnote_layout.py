@@ -19,7 +19,7 @@ from mineru.backend.analysis.pdf import ocr, window
 from mineru.backend.analysis.pdf.layout import _build_vl_style_layout_blocks
 from mineru.backend.analysis.pdf.normalization import _normalize_pdf_model_list
 from mineru.backend.postprocess.document import build_middle_json
-from mineru.model.layout.pp_doclayout_v2_base import PPDocLayoutV2PostProcessor
+from mineru.model.layout.pp_doclayout_v4_base import PPDocLayoutV4PostProcessor
 from mineru.parser.base import ParseResult
 from mineru.types import ModelJson
 
@@ -48,7 +48,7 @@ def test_real_footnote_survives_recognition_and_native_fill(
         """在真实渲染页面上复放原始检测框，其余窗口阶段继续使用生产实现。"""
         image = document.render_page(0, scale=fixture["scale"]).pil_image
         assert list(image.size) == fixture["render_size"]
-        layout = PPDocLayoutV2PostProcessor._apply_layout_post_process(
+        layout = PPDocLayoutV4PostProcessor._apply_layout_post_process(
             fixture["raw_layout"]["torch"],
             image_size=image.size[::-1],
         )

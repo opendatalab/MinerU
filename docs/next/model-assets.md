@@ -55,7 +55,7 @@ server 的 `--offline` 同样约束 ONNX 校准模型读取，缺少本地模型
 
 两个资源包均使用 `Layout/`、`OCR/paddleocr/`、`MFR/pp_formulanet_plus_m/`、`Table/`。
 
-- Layout：PP-DocLayoutV2。ONNX 版读取官方 `inference.yml`，按调用方 batch 合并固定尺寸输入，并用逐页框数量拆分结果，保持页序。
+- 所有本地版面检测统一使用 PP-DocLayoutV4。Torch 仓库的 `Layout/PP-DocLayoutV4/` 存放 `model.safetensors`、`config.json`、`preprocessor_config.json` 和 `inference.yml`。ONNX 仓库同路径存放 `inference.onnx` 与 `inference.yml`。两者均按四角外接矩形和双头阅读顺序解码，升级时旧版布局权重不会被列入下载清单。
 - OCR：PP-OCRv6 Tiny Det + Small Rec。OCR TXT 字符表位于 `mineru/model/ocr/data/ppocrv6_dict.txt`，Torch/ONNX 共用。
 - Seal：PP-OCRv4 mobile detector，使用多边形后处理、弯曲文字裁剪和共享 Small Rec。没有普通 OCR 替代 seal 的隐式降级。
 - MFR：PP-FormulaNet plus-M，共用预处理、tokenizer 和公式修复；ONNX 自回归循环包含在图中；CPU 按原图面积排序，以最多 8 张一次合批推理，并恢复原顺序。

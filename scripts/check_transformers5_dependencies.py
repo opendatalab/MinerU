@@ -16,6 +16,7 @@ from packaging.requirements import Requirement
 from packaging.specifiers import SpecifierSet
 from packaging.tags import compatible_tags, cpython_tags, mac_platforms
 from packaging.utils import canonicalize_name, parse_wheel_filename
+from packaging.version import Version
 
 PLATFORMS = {
     "linux": "x86_64-manylinux_2_34",
@@ -111,10 +112,11 @@ def check_backend_dependencies(selected: set[str], package: str, extra: str, pla
 
 def is_expected_transformers_conflict(transformers_version: str | None, platform: str, package: str, extra: str) -> bool:
     """判断指定的 Transformers 版本是否与当前平台的包扩展依赖冲突。"""
-    return transformers_version == "5.10.1" and (
-        (platform == "macos" and package == "mineru-vl-utils" and extra == "mlx")
-        or (platform == "linux" and package == "mineru" and extra in {"full", "all"})
-    )
+    if transformers_version is None:
+        return False
+    if package == "mineru" and (extra != "base" or platform == "macos"):
+        return Version(transformers_version) < Version("5.25.1")
+    return transformers_version == "5.10.1" and platform == "macos" and package == "mineru-vl-utils" and extra == "mlx"
 
 
 def main() -> None:
@@ -125,7 +127,7 @@ def main() -> None:
     parser.add_argument("--docvortex-wheel", type=Path, required=True)
     parser.add_argument("--platform", choices=tuple(PLATFORMS), required=True)
     parser.add_argument("--python", nargs="+", default=["3.11", "3.12", "3.13", "3.14"])
-    parser.add_argument("--transformers", choices=["5.10.1", "5.14.0", "5.16.1"])
+    parser.add_argument("--transformers", choices=["5.10.1", "5.14.0", "5.16.1", "5.25.1"])
     parser.add_argument("--extras", nargs="+", default=["base", "torch", "full", "all"])
     parser.add_argument("--utils-matrix", action="store_true")
     parser.add_argument("--check-wheels", action="store_true")

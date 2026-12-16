@@ -21,10 +21,10 @@ TORCH_REPO = "opendatalab/MinerU-4_models_torch"
 TORCH_REVISION = "2b3afb86f4d23fa623f6b2f4b2279ed4ef93a89d"
 SOURCES = (
     (
-        "PaddlePaddle/PP-DocLayoutV2_onnx",
-        "7d44592493df02e28110d99de8ca4b1fbc7309bd",
-        "Layout/PP-DocLayoutV2/inference.onnx",
-        "Layout/PP-DocLayoutV2/inference.yml",
+        "PaddlePaddle/PP-DocLayoutV4_onnx",
+        "70eac53301e3c064b848e7c9ec89b30a6f8d65ff",
+        "Layout/PP-DocLayoutV4/inference.onnx",
+        "Layout/PP-DocLayoutV4/inference.yml",
     ),
     (
         "PaddlePaddle/PP-OCRv6_tiny_det_onnx",
@@ -128,9 +128,21 @@ def prepare(output_dir: Path) -> Path:
 
     full_dir = output_dir / MINERU_4_MODELS_TORCH.name
     repo_dir = output_dir / MINERU_4_MODELS_ONNX.name
-    snapshot_download(TORCH_REPO, revision=TORCH_REVISION, local_dir=full_dir, max_workers=4)
+    snapshot_download(
+        TORCH_REPO,
+        revision=TORCH_REVISION,
+        local_dir=full_dir,
+        max_workers=4,
+        allow_patterns=["MFR/*", "OCR/*", "Table/*"],
+    )
+    snapshot_download(
+        "PaddlePaddle/PP-DocLayoutV4_safetensors",
+        revision="129c3f7aa406953441d56d443ac6883733d69f24",
+        local_dir=full_dir / "Layout/PP-DocLayoutV4",
+        allow_patterns=["config.json", "preprocessor_config.json", "inference.yml", "model.safetensors"],
+    )
     # 固定版本快照已完整下载，目录标记只用于本地验收，不上传到模型仓库。
-    for relative in ("Layout/PP-DocLayoutV2", "OCR/paddleocr"):
+    for relative in ("Layout/PP-DocLayoutV4", "OCR/paddleocr"):
         (full_dir / relative / ".mineru_complete").touch()
     provenance: dict[str, dict[str, Any]] = {}
     for repo, revision, model_target, config_target in SOURCES:
@@ -271,7 +283,7 @@ def prepare(output_dir: Path) -> Path:
     (repo_dir / "README.md").write_text(
         "# MinerU 4 ONNX models\n\n"
         "CPU ONNX Runtime models for MinerU's light stack. Requires onnxruntime >= 1.20.1 (ONNX IR 10 support).\n\n"
-        "- Layout: PP-DocLayoutV2\n- OCR: PP-OCRv6 Tiny Det + Small Rec\n"
+        "- Layout: PP-DocLayoutV4\n- OCR: PP-OCRv6 Tiny Det + Small Rec\n"
         "- Seal: PP-OCRv4 mobile seal detector + shared Small Rec\n"
         "- Formula: PP-FormulaNet plus-M (Torch export, CPU batch up to 8, forced EOS at generated token 1536)\n"
         "- Table: identical to MinerU-4_models_torch\n\n"

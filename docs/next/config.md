@@ -62,7 +62,7 @@ flash:
   layout_confidence_threshold: 0.90
 ```
 
-环境变量 `MINERU_FLASH_LAYOUT_CONFIDENCE_THRESHOLD` 优先于 YAML，取值为 0 到 1。DocVortex 按页提供版面伪置信度，MinerU 在分数小于 1 且严格小于阈值时运行 PP-DocLayoutV2。调高阈值会纳入更多有结构冲突的页；满分 1 始终保留原生版面。
+环境变量 `MINERU_FLASH_LAYOUT_CONFIDENCE_THRESHOLD` 优先于 YAML，取值为 0 到 1。DocVortex 按页提供版面伪置信度，MinerU 在分数小于 1 且严格小于阈值时运行 PP-DocLayoutV4。调高阈值会纳入更多有结构冲突的页；满分 1 始终保留原生版面。
 
 ### 远程 VLM {#remote-vlm}
 

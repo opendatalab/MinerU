@@ -82,7 +82,7 @@ def inspect_models() -> list[dict[str, Any]]:
                     "weight": str(weight) if weight else None,
                 }
             )
-    assert any(row["class"] == "PPDocLayoutV2LayoutModel" for row in records), "未核对到 Torch Layout"
+    assert any(row["class"] == "PPDocLayoutV4LayoutModel" for row in records), "未核对到 Torch Layout"
     assert any(row["class"] == "FormulaRecognizer" for row in records), "未核对到 Torch MFR"
     assert any(row["class"] == "TextDetector" for row in records), "未核对到 Torch det"
     assert any(row["class"] == "TextRecognizer" for row in records), "未核对到 Torch rec"
