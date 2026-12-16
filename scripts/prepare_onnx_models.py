@@ -22,7 +22,7 @@ TORCH_REVISION = "2b3afb86f4d23fa623f6b2f4b2279ed4ef93a89d"
 SOURCES = (
     (
         "PaddlePaddle/PP-DocLayoutV4_onnx",
-        "70eac53301e3c064b848e7c9ec89b30a6f8d65ff",
+        "beb3488e0d7f3a3610d5dc9c2277de8fbdf40d1c",
         "Layout/PP-DocLayoutV4/inference.onnx",
         "Layout/PP-DocLayoutV4/inference.yml",
     ),
