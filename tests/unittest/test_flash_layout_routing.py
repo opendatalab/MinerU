@@ -99,7 +99,7 @@ def test_sparse_layout_uses_real_page_and_crops_once(
     monkeypatch.setattr(flash_layout, "load_images_from_pdf_bytes_range", render)
     load_model = MagicMock(return_value=("cpu", MagicMock(batch_predict=infer)))
     monkeypatch.setattr(flash_layout, "_load_layout_model", load_model)
-    # 成功页的实际 JPEG 已就绪，最终补图服务只需检查剩余原生块。
+    # 成功页的实际 WebP 已就绪，最终补图服务只需检查剩余原生块。
     final_crops = MagicMock()
     monkeypatch.setattr(window, "attach_visual_block_images_from_pdf", final_crops)
     with PDFDocument(path.read_bytes()) as document:
@@ -125,7 +125,7 @@ def test_sparse_layout_uses_real_page_and_crops_once(
     for i, blocks in enumerate(pages):
         if i in accepted:
             assert f"Native page {i}" in str(blocks[0]["content"])
-            assert blocks[1]["image_base64"].startswith("data:image/jpeg;base64,")
+            assert blocks[1]["image_base64"].startswith("data:image/webp;base64,")
             assert final_crops.call_args.args[1][i] == []
         else:
             assert blocks == [{"type": "text", "content": f"baseline-{i}"}]
@@ -364,6 +364,6 @@ def test_pp_refill_measures_missing_text_in_a_partial_paragraph(
     if accepted:
         assert flash_layout._visible_nonws_chars(pages[0][0]) == kept_lines * 60
         if visual_tail:
-            assert pages[0][1]["image_base64"].startswith("data:image/jpeg;base64,")
+            assert pages[0][1]["image_base64"].startswith("data:image/webp;base64,")
     else:
         assert pages[0] is native

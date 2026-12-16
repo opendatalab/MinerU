@@ -141,7 +141,7 @@ def test_flash_sparse_render_keeps_page_mapping_and_title_gate(
     if full:
         assert title.await_args.args[0] is result.pages
     for index in rendered:
-        assert model.pages[index][1]["image_base64"].startswith("data:image/jpeg;base64,")
+        assert model.pages[index][1]["image_base64"].startswith("data:image/webp;base64,")
     for image in created:
         with pytest.raises(ValueError):
             image.getpixel((0, 0))

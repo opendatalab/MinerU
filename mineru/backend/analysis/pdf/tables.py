@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any, Literal
 import numpy as np
 from docvortex.analyzers.pdf import PDFTableRecoveryError, prepare_table_page, recover_table_region
 from docvortex.analyzers.pdf import project_table_text as project_ocr_table_text
-from docvortex.assets import encode_crop_as_jpeg_data_uri as _encode_page_crop_as_jpeg_data_uri
+from docvortex.assets import encode_crop_as_webp_data_uri
 from docvortex.assets import image_size as _normalize_page_size
 from docvortex.assets import rotate_image_to_upright as _rotate_visual_block_image_to_upright
 from docvortex.document.pdf import PDFPage, PDFPageTextGeometry, PDFPageVectorGeometry, get_lines_from_chars
@@ -812,7 +812,7 @@ def _collect_medium_table_tasks(
                     content = f"<eq>{html.escape(latex)}</eq>" if latex else ""
                     token_bbox = rotated_bbox
                 else:
-                    image_src = _encode_page_crop_as_jpeg_data_uri(np_image, inline_object["page_bbox"], angle)
+                    image_src = encode_crop_as_webp_data_uri(np_image, inline_object["page_bbox"], angle)
                     content = f'<img src="{image_src}"/>' if image_src else ""
                     token_bbox = _get_medium_table_virtual_image_bbox(
                         rotated_bbox,

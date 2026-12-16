@@ -17,6 +17,7 @@ def register_pdf_preview_resources() -> Path:
     resource_root = Path(__file__).resolve().parent / "resources" / "pdf_preview"
     mimetypes.add_type("text/javascript", ".mjs")
     mimetypes.add_type("application/wasm", ".wasm")
+    mimetypes.add_type("image/webp", ".webp")
     gr.set_static_paths(paths=[resource_root])
     return resource_root / "viewer.html"
 

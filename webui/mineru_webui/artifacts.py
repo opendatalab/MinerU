@@ -5,11 +5,10 @@ from __future__ import annotations
 import html
 import json
 import re
-import shutil
 import time
 import uuid
 import zipfile
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field
@@ -466,19 +465,19 @@ def render_download(
         )
         target.write_bytes(value)
     else:
+        from docvortex.api import render as render_artifact
+
         target = artifacts.downloads_dir / f"{artifacts.stem}_latex.zip"
-        latex_root = artifacts.downloads_dir / "latex"
         _ensure_path_inside(artifacts.root, target)
-        _ensure_path_inside(artifacts.root, latex_root)
-        latex_root.mkdir(parents=True, exist_ok=True)
-        _copy_materialized_images(artifacts.root, latex_root)
-        latex_text = cast(
-            str,
-            render(middle_json, RenderFormat.LATEX, options=LatexRenderOptions(document_title=artifacts.stem)),
+        latex = render_artifact(
+            middle_json,
+            "latex",
+            assets=_read_materialized_images(artifacts.root),
+            options=LatexRenderOptions(document_title=artifacts.stem),
         )
-        tex_path = latex_root / f"{artifacts.stem}.tex"
-        tex_path.write_text(latex_text, encoding="utf-8")
-        _zip_directory(latex_root, target)
+        files = [(latex.content, f"{artifacts.stem}.tex")]
+        files.extend((data, name) for name, data in sorted(latex.assets.items()))
+        _write_archive(files, target)
     _ensure_path_inside(artifacts.root, target)
     artifacts.generated_downloads[download_format] = target
     return str(target)
@@ -487,15 +486,7 @@ def render_download(
 def _materialize_middle_json(middle_json: MiddleJson, output_dir: Path, *, asset_root: Path | None = None) -> MiddleJson:
     """由宿主提供素材字节，统一交给 DocVortex 命名、消解冲突并改写引用。"""
     asset_root = (asset_root or output_dir).resolve()
-    images = output_dir / "images"
-    _ensure_path_inside(output_dir, images)
-    existing = AssetStore()
-    for path in sorted(images.rglob("*")):
-        _ensure_path_inside(images, path)
-        if path.is_symlink():
-            raise ValueError(f"Image assets must not contain symlinks: {path}")
-        if path.is_file():
-            existing.add(path.relative_to(output_dir).as_posix(), path.read_bytes())
+    existing = _read_materialized_images(output_dir)
 
     def resolve_image(block: ImagePayloadBlock, page_idx: int) -> tuple[bytes, str] | None:
         """仅消费已有素材；缺失或非法图片明确失败，bbox 不触发源文件补裁。"""
@@ -529,19 +520,18 @@ def _materialize_middle_json(middle_json: MiddleJson, output_dir: Path, *, asset
     return document
 
 
-def _copy_materialized_images(asset_root: Path, output_dir: Path) -> None:
-    """把已有素材按原始相对路径复制到下载包，不重新物化或改变图片名称。"""
-    images = asset_root / "images"
-    _ensure_path_inside(asset_root, images)
-    for source in sorted(images.rglob("*")):
-        _ensure_path_inside(images, source)
-        if source.is_symlink():
-            raise ValueError(f"Image assets must not contain symlinks: {source}")
-        if source.is_file():
-            target = output_dir / source.relative_to(asset_root)
-            _ensure_path_inside(output_dir, target)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(source, target)
+def _read_materialized_images(output_dir: Path) -> AssetStore:
+    """读取当前结果目录的图片供物化和 LaTeX 导出复用，拒绝越界路径及符号链接。"""
+    images = output_dir / "images"
+    _ensure_path_inside(output_dir, images)
+    existing = AssetStore()
+    for path in sorted(images.rglob("*")):
+        _ensure_path_inside(images, path)
+        if path.is_symlink():
+            raise ValueError(f"Image assets must not contain symlinks: {path}")
+        if path.is_file():
+            existing.add(path.relative_to(output_dir).as_posix(), path.read_bytes())
+    return existing
 
 
 def _asset_resolver(root: Path) -> Callable[[str], bytes]:
@@ -560,26 +550,17 @@ def _asset_resolver(root: Path) -> Callable[[str], bytes]:
     return resolve
 
 
-def _zip_directory(directory: Path, target: Path) -> None:
-    """将目录内容压缩为稳定的相对路径 ZIP。"""
-    files: list[tuple[Path, str]] = []
-    for path in sorted(directory.rglob("*")):
-        _ensure_path_inside(directory, path)
-        if path.is_symlink():
-            raise ValueError(f"Artifact tree must not contain symlinks: {path}")
-        if path.is_file() and path != target:
-            files.append((path, path.relative_to(directory).as_posix()))
-    _write_archive(files, target)
-
-
-def _write_archive(files: list[tuple[Path, str]], target: Path) -> None:
+def _write_archive(files: Iterable[tuple[Path | bytes, str]], target: Path) -> None:
     """完整写出后再发布 ZIP，失败时不留下会被下次请求误用的半成品缓存。"""
     with TemporaryDirectory(prefix=".bundle-", dir=target.parent) as directory:
         pending = Path(directory) / target.name
         with zipfile.ZipFile(pending, "w", zipfile.ZIP_DEFLATED) as archive:
             for path, relative in files:
                 validate_image_sidecar_path(relative)
-                archive.write(path, arcname=relative)
+                if isinstance(path, bytes):
+                    archive.writestr(relative, path)
+                else:
+                    archive.write(path, arcname=relative)
         pending.replace(target)
 
 
