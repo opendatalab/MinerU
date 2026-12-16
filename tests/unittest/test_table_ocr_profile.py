@@ -30,6 +30,7 @@ def test_orientation_and_structure_share_small_det(monkeypatch: pytest.MonkeyPat
     ctx = hybrid.HybridLocalModelContext(small_backend="onnx", device="cpu")
     assert detector.call_count == 1
     assert detector.call_args.kwargs["model_path"] == str(repo.ocr_det.local_path())
+    assert detector.call_args.kwargs["model_kind"] == "ocr_det"
     orientation = ctx.table_orientation_cls_model
     assert orientation.ocr_engine is ctx.table_ocr_model
     assert ctx.wired_table_model.ocr_engine is ctx.lynx_table_model.ocr_engine is ctx.table_ocr_model
@@ -38,11 +39,13 @@ def test_orientation_and_structure_share_small_det(monkeypatch: pytest.MonkeyPat
     assert detector.call_count == 2
     args = detector.call_args.kwargs
     assert args["model_path"] == str(repo.table_det.local_path())
+    assert args["model_kind"] == "table_det"
     assert (args["box_thresh"], args["unclip_ratio"]) == (0.5, 1.6)
     # 即使正文调用者传入相同 DB 参数，缓存也不能跨用途复用检测器。
     text = ctx.get_ocr_model(det_db_box_thresh=0.5, det_db_unclip_ratio=1.6, enable_merge_det_boxes=False)
     assert text is not ctx.table_ocr_model
     assert detector.call_args.kwargs["model_path"] == str(repo.ocr_det.local_path())
+    assert detector.call_args.kwargs["model_kind"] == "ocr_det"
 
 
 @pytest.mark.torch

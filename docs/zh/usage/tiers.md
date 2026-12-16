@@ -49,7 +49,9 @@ API 启动 `--tier` 表示开放上限，包含自身和较低档位；`--tier s
 
 有效自动选择可保存到配置；重新测速需将 `model.onnx_device` 改回 auto 并重启。设备变化后旧校准证据不再视为当前性能证据，显式或已保存的 cpu 不会因为后来接入独显而自动改写。首次校准可能下载识别模型；`hardware info` 不触发此过程。
 
-ONNX 栈的 layout、OCR rec、MFR 和 UNet 共用设备选择。普通 OCR det 在 Windows 使用 CPU，在 Linux 可使用 WebGPU。印章检测使用 CPU。MFR 的 GPU 路径仅处理满 8 批次，其余尾批使用 CPU。
+Windows 上的 Intel DirectML 首次自动校准遇到异常慢的会话初始化时，MinerU 会检查当前进程实际使用的着色器缓存。若确认缓存异常且至少有 100 MiB，MinerU 会将它备份为同目录下的 `<原文件名>.mineru.bak` 并重试一次。两轮共用 15 秒。共用缓存的程序下次运行时可能需要重新编译着色器。
+
+ONNX 栈的版面分析、正文检测（Tiny Det）、表格文本检测（Small Det）、OCR 识别、MFR 和 UNet 共用设备选择。选中 GPU 时，Windows 使用 DirectML，Linux 使用 WebGPU。印章检测始终使用 CPU。MFR 仅在批次满 8 张时使用 GPU，较小批次使用 CPU。
 
 LynxTSR 切分模型复用 ONNX 设备选择，在 Windows 上可使用 DirectML，在 Linux 上可使用 WebGPU。合并头始终使用 CPU。ONNX 栈的 UNet 和 LynxTSR 不受 `MINERU_TABLE_DEVICE` 覆盖，无需安装 `onnxruntime-gpu`。Torch 栈的表格保留原有 CPU/CUDA 策略。
 

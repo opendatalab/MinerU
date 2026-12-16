@@ -249,8 +249,10 @@ def startup_calibration(
         intra_op_num_threads: int,
         inter_op_num_threads: int,
         threshold: float,
+        recover_intel_cache: bool,
     ) -> dict[str, Any]:
         """只替换实际硬件测量，按真实 worker 生命周期撤销并保存性能证据。"""
+        assert recover_intel_cache == isinstance(adapter, GpuAdapter)
         cache.invalidate_calibration_record()
         result = measurement()
         cache.save_calibration_record(adapter, result)

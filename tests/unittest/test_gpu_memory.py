@@ -49,6 +49,57 @@ def test_windows_pci_query_abi_and_handle_lifetime(monkeypatch: pytest.MonkeyPat
     assert windows_gpu._QueryAdapterInfo.data.offset == 8
 
 
+@pytest.mark.parametrize("supported", [True, False])
+def test_integrated_renderer_checks_d3d12_without_creating_device(monkeypatch: pytest.MonkeyPatch, supported: bool) -> None:
+    """按原始 LUID 查询渲染端类型，确认集显也须通过 D3D12 能力检查。"""
+    luid = windows_gpu._Luid(0x1B45B, 0)
+
+    def query(actual: windows_gpu._Luid, query_type: int, output: ct.c_uint32) -> None:
+        """模拟间接显示适配器的渲染端返回值，不使用显示端的 0x342 标志。"""
+        assert actual is luid and query_type == 57 and ct.sizeof(output) == 4
+        output.value = 0x232B
+
+    monkeypatch.setattr(windows_gpu, "_query_adapter_info", query)
+    create = Mock(return_value=1 if supported else -1)
+    ok, classification = windows_gpu._probe_adapter(ct.c_void_p(1), create, luid)
+    assert ok is supported and create.call_count == 1
+    assert create.call_args.args[-1] is None
+    assert classification.kind == ("integrated" if supported else "unknown")
+    assert classification.unified_memory is None
+    if supported:
+        assert classification.kind_source == "d3dkmt"
+
+
+@pytest.mark.parametrize("flags", [None, 0, 0x342, 0x11, 0x31, 0x25, 0xA1])
+def test_uncertain_renderer_retains_uma_probe(monkeypatch: pytest.MonkeyPatch, flags: int | None) -> None:
+    """系统不支持、无渲染能力、独显或标记冲突时，原 UMA 结果仍然有效。"""
+
+    def query(luid: windows_gpu._Luid, query_type: int, output: ct.c_uint32) -> None:
+        """模拟不同版本和设备的内核查询结果。"""
+        if flags is None:
+            raise OSError("unsupported")
+        output.value = flags
+
+    monkeypatch.setattr(windows_gpu, "_query_adapter_info", query)
+    probe = Mock(return_value=(True, False))
+    monkeypatch.setattr(windows_gpu, "_architecture", probe)
+    adapter, create = ct.c_void_p(1), Mock()
+    ok, classification = windows_gpu._probe_adapter(adapter, create, windows_gpu._Luid())
+    probe.assert_called_once_with(adapter, create, classify=True)
+    assert ok and classification.kind == "discrete"
+    assert classification.kind_source == "d3d12" and classification.unified_memory is False
+
+
+def test_configured_gpu_skips_renderer_query(monkeypatch: pytest.MonkeyPatch) -> None:
+    """显式 GPU 模式不为选卡额外打开内核句柄。"""
+    query = Mock(side_effect=AssertionError("unexpected kernel query"))
+    monkeypatch.setattr(windows_gpu, "_query_adapter_info", query)
+    create = Mock(return_value=1)
+    ok, classification = windows_gpu._probe_adapter(ct.c_void_p(1), create, windows_gpu._Luid(), classify=False)
+    assert ok and classification.kind == "unknown" and create.call_args.args[-1] is None
+    query.assert_not_called()
+
+
 @pytest.mark.parametrize("vendor", [0x10DE, 0x1002, 0x8086])
 def test_windows_discovery_carries_native_64bit_memory(monkeypatch: pytest.MonkeyPatch, vendor: int) -> None:
     """模拟系统 DXGI 调用，验证三家独显均保留超过 32 位的总容量。"""

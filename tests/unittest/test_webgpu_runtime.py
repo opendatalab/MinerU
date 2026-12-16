@@ -147,7 +147,6 @@ def test_linux_models_share_webgpu_selection(monkeypatch: pytest.MonkeyPatch) ->
     """LynxTSR 切分复用已有 WebGPU 决策，合并头留在 CPU，两个阶段都不重新选型。"""
     from mineru.model.table.rec.lynxtsr.main import LynxTSR
 
-    monkeypatch.setattr(onnx, "sys", SimpleNamespace(platform="linux"))
     select = Mock(return_value=OnnxSelection("gpu", device(), backend="webgpu"))
     gpu = SimpleNamespace(get_providers=lambda: [webgpu.WEBGPU_PROVIDER, "CPUExecutionProvider"])
     cpu = SimpleNamespace(get_providers=lambda: ["CPUExecutionProvider"])
@@ -155,7 +154,7 @@ def test_linux_models_share_webgpu_selection(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr(get_config().model, "small_backend", "onnx")
     monkeypatch.setattr(onnx_device, "resolve_onnx_device", select)
     monkeypatch.setattr(onnx, "create_ort_session", factory)
-    for kind in ("layout", "mfr", "ocr_det", "ocr_rec", "unet"):
+    for kind in ("layout", "mfr", "ocr_det", "table_det", "ocr_rec", "unet"):
         onnx.ort_session("test.onnx", model_kind=kind)
         assert factory.call_args.kwargs["adapter"] == device()
     assert select.call_count == 1

@@ -271,6 +271,7 @@ def test_modern_intel_auto_respects_vulkan_type_and_probe_failure(
             intra_op_num_threads=4,
             inter_op_num_threads=1,
             threshold=0.8,
+            recover_intel_cache=False,
         )
 
 

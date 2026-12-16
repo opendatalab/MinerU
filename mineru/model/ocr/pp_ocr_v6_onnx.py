@@ -82,7 +82,7 @@ class TextDetectorONNX:
         use_dilation: bool = False,
         box_type: Literal["quad", "poly"] = "quad",
         intra_op_num_threads: int = 0,
-        model_kind: Literal["ocr_det", "seal_det"] = "ocr_det",
+        model_kind: Literal["ocr_det", "table_det", "seal_det"] = "ocr_det",
     ) -> None:
         """按检测类别选择 ONNX 会话并设置推理参数。"""
         self.session = ort_session(model_path, device, intra_op_num_threads, model_kind=model_kind)
@@ -370,8 +370,9 @@ class PPOCRv6ONNX:
         rec_batch_num: int = 6,
         intra_op_num_threads: int = 0,
         lang: Literal["ch", "seal"] = "ch",
+        table_ocr: bool = False,
     ) -> None:
-        """按普通文字或印章模式初始化检测与识别模型。"""
+        """按正文、表格或印章用途路由检测器，识别器共用相同的设备选择。"""
         if lang not in {"ch", "seal"}:
             raise ValueError(f"Unsupported ONNX OCR mode: {lang}")
         self.lang = lang
@@ -386,7 +387,7 @@ class PPOCRv6ONNX:
             box_thresh=0.6 if self.is_seal else det_db_box_thresh,
             unclip_ratio=0.5 if self.is_seal else det_db_unclip_ratio,
             box_type="poly" if self.is_seal else "quad",
-            model_kind="seal_det" if self.is_seal else "ocr_det",
+            model_kind="seal_det" if self.is_seal else ("table_det" if table_ocr else "ocr_det"),
             use_dilation=False,
             intra_op_num_threads=intra_op_num_threads,
         )
@@ -547,7 +548,6 @@ class PPOCRv6ONNX:
 
 
 if __name__ == "__main__":
-
     import argparse
     import json
 

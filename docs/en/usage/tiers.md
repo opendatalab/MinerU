@@ -49,7 +49,9 @@ The base package installs DirectML on Windows x64 and the Vulkan-backed WebGPU p
 
 Valid automatic choices can be saved to configuration. Set `model.onnx_device` back to auto and restart to recalibrate. Hardware changes invalidate old performance evidence; explicit or saved cpu choices are not overwritten when a discrete GPU is later connected. First calibration may download the recognition model; `hardware info` does not trigger it.
 
-ONNX layout, OCR recognition, MFR, and UNet share device selection. Ordinary OCR detection uses the CPU on Windows and can use WebGPU on Linux. Seal detection uses the CPU. GPU MFR handles full batches of eight, with smaller batches on the CPU.
+If an Intel DirectML session starts slowly during automatic calibration on Windows, MinerU checks which shader cache the worker is reading. If a cache of at least 100 MiB meets the recovery criteria, MinerU renames it to `<original filename>.mineru.bak` in the same directory and retries once. Both attempts share a 15-second budget. Other programs using that cache may need to recompile shaders on their next run.
+
+ONNX layout analysis, body text detection (Tiny Det), table text detection (Small Det), OCR recognition, MFR, and UNet share the same device selection. When selected, the GPU runs these models through DirectML on Windows or WebGPU on Linux. Seal detection always uses the CPU. MFR uses the GPU only for batches of eight and runs smaller batches on the CPU.
 
 The LynxTSR splitter follows the same ONNX device selection and can use DirectML on Windows or WebGPU on Linux. The merge head always runs on the CPU in the ONNX stack. ONNX UNet and LynxTSR ignore `MINERU_TABLE_DEVICE` and require no `onnxruntime-gpu` installation. Torch table models retain their CPU/CUDA policy.
 

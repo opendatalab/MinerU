@@ -30,7 +30,8 @@ mineru-kit parse input.pdf --tier basic -o output.md
 ```
 
 `MINERU_MODEL_BASE_DIR` 可指定独立模型根目录。`--small-backend`、`--vlm-engine` 只覆盖当前模型管理命令；解析和服务运行时读取环境变量或配置文件。
-Layout、OCR-det/rec、公式主批次和 UNet 通过统一进程快照共享 Windows DirectML／Linux WebGPU 设备选择；`model.onnx_device=auto/cpu/gpu` 仅作为 ONNX 选型输入和持久化偏好。
+Layout、正文检测（Tiny Det）、表格文本检测（Small Det）、OCR 识别、公式主批次、UNet 和 LynxTSR 切分模型共享 [ONNX 设备选择](onnx-device.md#model-presets)。
+`model.onnx_device=auto/cpu/gpu` 控制 ONNX 选型并保存设备偏好。
 环境变量为 `MINERU_MODEL_ONNX_DEVICE`。自动模式复用六图 rec 校准与输出检查；Linux 还执行 Intel 架构策略。
 其他 ONNX 会话及规定的公式尾批次保持 CPU 路线，具体以日志中的实际 provider 为准。
 CPU 算子线程读取 `MINERU_INTRA_OP_NUM_THREADS` 和 `MINERU_INTER_OP_NUM_THREADS`，默认 4/1。

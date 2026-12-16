@@ -2,7 +2,6 @@
 """ONNX Runtime CPU 会话与自动选择设备的表格会话。"""
 
 import os
-import sys
 import time
 import threading
 from pathlib import Path
@@ -176,9 +175,7 @@ def ort_session(
     sess_options: ort.SessionOptions | None = None,
 ) -> ort.InferenceSession | DirectMLSession | WebGPUSession:
     """按模型和平台复用 ONNX 设备选型，未启用加速的模型直接使用 CPU。"""
-    eligible = model_kind in {"layout", "ocr_rec", "mfr", "unet", "lynxtsr_splitter"} or (
-        model_kind == "ocr_det" and sys.platform == "linux"
-    )
+    eligible = model_kind in {"layout", "ocr_rec", "ocr_det", "table_det", "mfr", "unet", "lynxtsr_splitter"}
     selection_threads = intra_op_num_threads
     if selection_threads <= 0 and sess_options is not None:
         selection_threads = sess_options.intra_op_num_threads
@@ -194,8 +191,6 @@ def ort_session(
         )
         assert isinstance(route, OnnxSelection)
     adapter = route.adapter if route.device == "gpu" else None
-    if model_kind == "ocr_det" and not isinstance(adapter, WebGPUDevice):
-        adapter = None
     fallback_opts = _cpu_fallback_options(sess_options) if isinstance(adapter, WebGPUDevice) else sess_options
     started = time.perf_counter()
     try:

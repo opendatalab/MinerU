@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import importlib
+import subprocess
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+from filelock import Timeout
 from mineru.model.runtime import device_state
 import pytest
 import yaml
@@ -128,6 +130,7 @@ def test_calibration_saved_once(config_file: Path, monkeypatch: pytest.MonkeyPat
     assert device_state.resolve_runtime_device().selection.device == expected
     assert device_state.resolve_runtime_device().selection.device == expected
     assert measure.call_count == 1
+    assert measure.call_args.kwargs["recover_intel_cache"] is True
     assert yaml.safe_load(config_file.read_text())["model"] == {"onnx_device": expected, "source": "local"}
     device_state._states.clear()  # A new process reads the persisted choice instead of benchmarking again.
     assert device_state.resolve_runtime_device().selection.device == expected
@@ -162,7 +165,7 @@ def test_discrete_skips_calibration_and_persists_only_after_session(config_file:
     assert yaml.safe_load(config_file.read_text())["model"]["onnx_device"] == "gpu"
 
 
-@pytest.mark.parametrize("failure", [RuntimeError("GPU failed"), TimeoutError("worker timeout")])
+@pytest.mark.parametrize("failure", [RuntimeError("GPU failed"), subprocess.TimeoutExpired("worker", 15)])
 def test_failures_do_not_save_or_retry(config_file: Path, monkeypatch: pytest.MonkeyPatch, failure: Exception) -> None:
     from mineru.model.runtime import onnx_calibration
 
@@ -175,9 +178,29 @@ def test_failures_do_not_save_or_retry(config_file: Path, monkeypatch: pytest.Mo
 
 
 def test_environment_choice_is_not_saved(config_file: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """环境变量强制 auto 不维护驱动缓存，也不保存设备偏好。"""
+    from mineru.model.runtime import onnx_calibration
+
     monkeypatch.setattr(settings, "get_config_source", lambda key: "env")
     assert device_state.resolve_runtime_device().selection.device == "gpu"
+    assert not onnx_calibration.run_calibration.call_args.kwargs["recover_intel_cache"]
     assert yaml.safe_load(config_file.read_text())["model"]["onnx_device"] == "auto"
+
+
+@pytest.mark.parametrize("failure", [PermissionError("read only"), Timeout("selection.lock")])
+def test_unlocked_calibration_skips_cache_recovery(
+    config_file: Path, monkeypatch: pytest.MonkeyPatch, failure: OSError
+) -> None:
+    """拿不到选型锁时保留普通测速，但禁止中断工作进程和移动共享缓存。"""
+    from mineru.model.runtime import onnx_calibration
+
+    lock = Mock()
+    lock.acquire.side_effect = failure
+    monkeypatch.setattr(policy, "FileLock", Mock(return_value=lock))
+    assert device_state.resolve_runtime_device().selection.device == "gpu"
+    onnx_calibration.run_calibration.assert_called_once()
+    assert onnx_calibration.run_calibration.call_args.kwargs["recover_intel_cache"] is False
+    lock.release.assert_not_called()
 
 
 def test_user_edit_wins_compare_and_swap(config_file: Path) -> None:
@@ -276,7 +299,6 @@ def test_unet_first_model_shares_selection_and_persistence(
     from mineru.model.table.rec.lynxtsr.main import LynxTSR
     from mineru.model.table.rec.unet_table.table_structure_unet import TSRUnet
 
-    monkeypatch.setattr(onnx, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setattr(settings.get_config().model, "onnx_device", requested)
     config_file.write_text(f"model:\n  onnx_device: {requested}\n  source: local\n", encoding="utf-8")
     monkeypatch.setenv("MINERU_TABLE_DEVICE", "cpu" if expected == "gpu" else "cuda")
@@ -294,6 +316,8 @@ def test_unet_first_model_shares_selection_and_persistence(
     provider = "DmlExecutionProvider" if expected == "gpu" else "CPUExecutionProvider"
     assert model.session.session.get_providers()[0] == provider
     onnx.ort_session("layout.onnx", model_kind="layout")
+    onnx.ort_session("tiny.onnx", model_kind="ocr_det")
+    onnx.ort_session("small.onnx", model_kind="table_det")
     onnx.ort_session("rec.onnx", model_kind="ocr_rec")
     assert all(call.kwargs["providers"][0][0] == provider for call in factory.call_args_list)
     lynx = LynxTSR("split.onnx", "head.onnx", None, small_backend="onnx")
@@ -319,7 +343,6 @@ def test_lynxtsr_splitter_dml_failure_preserves_auto(
     from mineru.model.runtime import onnx
     from mineru.model.table.rec.lynxtsr.main import LynxTSR
 
-    monkeypatch.setattr(onnx, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setattr(policy, "discover_gpus", lambda **_: (adapter(uma=False),))
     cpu = SimpleNamespace(get_providers=lambda: ["CPUExecutionProvider"])
     factory = Mock(side_effect=[cpu if silent_cpu else RuntimeError("DML init failed"), cpu, cpu])
@@ -377,6 +400,7 @@ def test_linux_calibration_uses_vulkan_type_instead_of_ep_metadata(
         intra_op_num_threads=0,
         inter_op_num_threads=0,
         threshold=0.8,
+        recover_intel_cache=False,
     )
     assert yaml.safe_load(linux_config.read_text())["model"] == {"onnx_device": expected, "source": "local"}
 

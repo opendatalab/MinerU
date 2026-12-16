@@ -311,6 +311,7 @@ def _create_atom_model(model_name: str, **kwargs: Any) -> Any:
                 rec_model_path=str(MINERU_4_MODELS_ONNX.ocr_rec.ensure()),
                 dict_path=str(PPOCRV6_DICT_PATH),
                 lang=lang,
+                table_ocr=table_ocr,
                 device=kwargs.get("device"),
                 det_db_box_thresh=box_thresh,
                 det_db_unclip_ratio=unclip_ratio,

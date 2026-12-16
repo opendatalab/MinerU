@@ -172,13 +172,25 @@ def test_each_timing_must_be_finite_positive(monkeypatch: pytest.MonkeyPatch, in
         measure_fake(monkeypatch, {"cpu": [invalid], "gpu": []})
 
 
-def test_worker_timeout_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    "adapter",
+    [
+        gpu(),
+        GpuAdapter(0, "id", "amd", 0x1002, 1, 0),
+        GpuAdapter(0, "id", "nvidia", 0x10DE, 1, 0),
+        WebGPUDevice(0x8086, 0x7D51, ()),
+    ],
+)
+def test_worker_timeout_is_bounded(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, adapter: GpuAdapter | WebGPUDevice) -> None:
+    """独立测速不触发缓存维护，所有设备共用 15 秒上限。"""
     runner = Mock(side_effect=subprocess.TimeoutExpired("worker", 15))
     monkeypatch.setattr(calibration.subprocess, "run", runner)
     with pytest.raises(subprocess.TimeoutExpired):
-        calibration.run_calibration("rec.onnx", gpu())
+        calibration.run_calibration("rec.onnx", adapter)
+    runner.assert_called_once()
     assert runner.call_args.kwargs["timeout"] == 15
     assert runner.call_args.kwargs["env"]["MINERU_MODEL_ONNX_DEVICE"] == "cpu"
+    assert not (tmp_path / "record.json").exists()
 
 
 def test_worker_silent_fallback_is_not_a_measurement(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -300,7 +312,9 @@ def test_webgpu_worker_protocol(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
     elif failure == "mismatch":
         output["outputs_match"] = False
     runner = Mock(return_value=SimpleNamespace(returncode=0, stdout=json.dumps(output)))
-    monkeypatch.setattr(calibration.subprocess, "run", runner)
+    # 只替换校准模块的子进程调用，避免拦截 platform.processor() 查询系统指纹时运行的 uname。
+    worker = SimpleNamespace(run=runner, CREATE_NO_WINDOW=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    monkeypatch.setattr(calibration, "subprocess", worker)
     descriptor = WebGPUDevice(1, 2, (("pci_bus_id", "test"),))
     if failure:
         with pytest.raises(ValueError):
@@ -311,6 +325,7 @@ def test_webgpu_worker_protocol(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
         saved = json.loads((tmp_path / "record.json").read_text(encoding="utf-8"))
         assert saved["outputs_match"] is True and saved["decision_valid"] is True
         assert saved["fingerprint"]["adapter"]["device_id"] == 2
+    runner.assert_called_once()
     request = json.loads(runner.call_args.kwargs["input"])
     assert request["backend"] == "webgpu"
     assert request["adapter"]["metadata"] == [["pci_bus_id", "test"]]
