@@ -23,7 +23,7 @@ const browserDocument = {
         return sourceFrames;
     },
 };
-const preview = vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../../mineru/resources/gradio_source_preview.js'), 'utf8'), {
+const preview = vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../../webui/mineru_webui/resources/gradio_source_preview.js'), 'utf8'), {
     window: browserWindow,
     document: browserDocument,
     URL,

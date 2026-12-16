@@ -2,8 +2,8 @@
 # The base image includes Python 3.14, CUDA 13.2.1 and libgl1 for OpenCV.
 FROM docker.m.daocloud.io/vllm/vllm-openai:v0.35.0
 
-# Install MinerU 4 with Torch; reuse vLLM from the base image.
-RUN python3 -m pip install -U 'mineru[torch]>=4.0,<5' -i https://mirrors.aliyun.com/pypi/simple --break-system-packages && \
+# Install MinerU 4 with Torch and WebUI; reuse vLLM from the base image.
+RUN python3 -m pip install -U 'mineru[torch,webui]>=4.0,<5' -i https://mirrors.aliyun.com/pypi/simple --break-system-packages && \
     python3 -m pip cache purge
 
 # Keep build-time model downloads and runtime selection aligned, including builds without a GPU.

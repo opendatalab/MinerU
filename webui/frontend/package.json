@@ -1,0 +1,22 @@
+{
+  "name": "mineru-office-preview",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "vite build && node vendor.mjs"
+  },
+  "dependencies": {
+    "@exav/viewer": "0.0.3",
+    "@silurus/ooxml": "0.91.2",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "mathjax": "4.1.2",
+    "@mathjax/mathjax-newcm-font": "4.1.2",
+    "@mathjax/mathjax-stix2-font": "4.1.2",
+    "prismjs": "1.30.0",
+    "mermaid": "11.16.1"
+  },
+  "devDependencies": {
+    "vite": "7.3.8"
+  }
+}

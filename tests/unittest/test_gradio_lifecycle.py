@@ -14,8 +14,8 @@ from unittest.mock import Mock
 import gradio as gr
 import pytest
 
-from mineru.kit.gradio import app as gradio_app
-from mineru.kit.gradio.client import V1ServerCapabilities
+from mineru_webui import app as gradio_app
+from mineru_webui.client import V1ServerCapabilities
 
 
 @pytest.fixture
@@ -156,8 +156,8 @@ def test_real_launch_queue_and_first_interrupt(tmp_path: Path) -> None:
 
         import httpx
         from gradio_client import Client, handle_file
-        from mineru.kit.gradio.app import build_gradio_app, _launch_gradio_app
-        from mineru.kit.gradio.client import V1ServerCapabilities
+        from mineru_webui.app import build_gradio_app, _launch_gradio_app
+        from mineru_webui.client import V1ServerCapabilities
         from mineru.parser import parse
 
         class LocalClient:

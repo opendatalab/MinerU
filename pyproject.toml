@@ -39,7 +39,6 @@ classifiers = [
 ]
 dependencies = [
     "docvortex>=0.8.8,<0.9",
-    "gradio>=6.21,<7",
     "mineru[torch] ; sys_platform == 'darwin' and platform_machine == 'arm64'",
     "mineru-vl-utils>=2.1.0,<3",
     "mineru-llama-cpp>=0.2.1,<1",
@@ -58,8 +57,6 @@ dependencies = [
     "filelock>=3.0.0",
     "json-repair>=0.46.2",
     "openai>=1.70.0,<3",
-    "beautifulsoup4>=4.13.5,<5",
-    "tinycss2>=1.5.1,<2",
     "aiosqlite>=0.20.0,<1",
     "watchfiles>=1.0.0,<2",
     "fastapi",
@@ -109,8 +106,11 @@ full = [
     "lmdeploy>=0.17.0,<0.19 ; sys_platform == 'win32'",
     "qwen-vl-utils>=0.0.14,<1 ; sys_platform == 'win32'",
 ]
+webui = [
+    "mineru-webui==4.4.6",
+]
 all = [
-    "mineru[full]",
+    "mineru[full,webui]",
 ]
 
 [project.urls]
@@ -133,19 +133,19 @@ mineru-api = "mineru.kit.commands.api_server:main"
 version = { attr = "mineru.version.__version__" }
 
 [tool.setuptools.packages.find]
-include = ["mineru*"]
+include = ["mineru", "mineru.*"]
 namespaces = false
 
 [tool.setuptools.package-data]
 "mineru" = ["resources/**"]
-"mineru.kit.gradio._vendor.ofd2html" = ["LICENSE", "UPSTREAM.md"]
 "mineru.doclib.migrations" = ["*.sql"]
 "mineru.model._internal.pytorchocr.utils" = ["resources/**"]
 "mineru.model.ocr" = ["data/*.txt"]
 "mineru.model.table.rec.lynxtsr" = ["LICENSE", "NOTICE"]
 
 [tool.setuptools]
-include-package-data = true
+# 仅打包上面显式声明的运行时文件，避免将工作区的 WebUI 资源混入核心包。
+include-package-data = false
 zip-safe = false
 
 [tool.pytest.ini_options]

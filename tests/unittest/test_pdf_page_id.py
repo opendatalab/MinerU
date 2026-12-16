@@ -25,10 +25,10 @@ from mineru.doclib.services.content_read_svc import _normalize_content_page_rang
 from mineru.doclib.services.config_svc import ConfigService
 
 from mineru.errors import InvalidRequestError, MineruError
-from mineru.kit.gradio.page_range import effective_page_range as _effective_page_range
-from mineru.kit.gradio.artifacts import persist_parse_result
-from mineru.kit.gradio.client import V1ArtifactClient
-from mineru.kit.gradio.sources import prepare_source
+from mineru_webui.page_range import effective_page_range as _effective_page_range
+from mineru_webui.artifacts import persist_parse_result
+from mineru_webui.client import V1ArtifactClient
+from mineru_webui.sources import prepare_source
 from mineru.kit.main import app as kit_app
 from mineru.parser import MinerUParser, api_server
 from mineru.parser.api_client import MinerUApiParser
@@ -90,7 +90,7 @@ def test_page_selection_contract_across_entrypoints(
     raw: str, page_numbers: list[int], canonical: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """同一矩阵覆盖共享解析、Doclib 内容读取、CLI 校验和 Gradio 输入。"""
-    monkeypatch.setattr("mineru.kit.gradio.page_range.read_pdf_page_count", lambda _path: 10)
+    monkeypatch.setattr("mineru_webui.page_range.read_pdf_page_count", lambda _path: 10)
     _validate_page_range_input(raw)
     assert parse_page_range(raw, 10) == [page - 1 for page in page_numbers]
     assert expand_page_range(raw, 10) == canonical

@@ -146,16 +146,19 @@ source .mineru/bin/activate
 ```bash
 uv pip install -U "mineru>=4.0,<5"
 mineru-kit parse document.pdf -o document.md --tier standard
+
+# Optional browser interface for reviewing documents and results
+uv pip install -U "mineru[webui]>=4.0,<5"
 mineru-kit webui
 ```
 
-We recommend `uv pip install mineru` in a virtual environment. The base package includes ONNX Runtime and llama.cpp and supports local CPU inference. MinerU [downloads the models it needs](https://opendatalab.github.io/MinerU/usage/model_source/) on first use.
+The base package includes ONNX Runtime and llama.cpp and supports local CPU inference. MinerU [downloads the models it needs](https://opendatalab.github.io/MinerU/usage/model_source/) on first use.
 
 GPU acceleration is available on compatible Intel, AMD and NVIDIA hardware on Windows and Linux, including integrated graphics, and on Apple Silicon under macOS.
 
 > [!TIP]
 >
-> - **High-throughput NVIDIA deployments**: Install `mineru[full]` to use vLLM on Linux or LMDeploy on Windows. See [Extension Modules](https://opendatalab.github.io/MinerU/quick_start/extension_modules/) for installation details.
+> - **High-throughput NVIDIA deployments**: Install `mineru[full]` to use vLLM on Linux or LMDeploy on Windows. Use `mineru[all]` to include the WebUI. See [Extension Modules](https://opendatalab.github.io/MinerU/quick_start/extension_modules/) for installation details.
 > - **CUDA acceleration on Windows**: The base package already supports NVIDIA, AMD, and Intel GPU acceleration, with no extra CUDA setup needed for everyday use. If you use `mineru[torch]` or `mineru[full]` for NVIDIA CUDA acceleration, you must also install **CUDA** and a **CUDA-enabled PyTorch build**. See the [Windows CUDA acceleration guide](https://opendatalab.github.io/MinerU/faq/#windows-cuda-acceleration).
 > - **Windows + WSL2**: Native Windows installation is recommended for most users. To use vLLM through WSL2, you must **install `mineru[full]` inside WSL2**. Read the [WSL2 deployment guide](https://opendatalab.github.io/MinerU/faq/#windows-wsl2) before proceeding.
 

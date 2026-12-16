@@ -1,0 +1,44 @@
+import React from "react";
+import { createRoot } from "react-dom/client";
+import "@exav/viewer/styles.css";
+import { doc, docx, odp, ods, odt, ppt, pptx, rtf, xls, xlsx } from "@exav/viewer/office";
+import { ViewerBody, ViewerProvider, builtinTranslate } from "@exav/viewer/react";
+
+const plugins = [docx(), xlsx(), pptx(), doc(), xls(), ppt(), odt(), ods(), odp(), rtf()];
+const root = document.getElementById("viewer");
+const i18n = window.parent.__mineruI18n;
+const fallback = builtinTranslate("en");
+
+// 复用 WebUI 的双语文案，第三方组件的其他消息保留原文。
+function translate(key, values) {
+    const name = "office_" + key;
+    const text = i18n?.text(name, values);
+    return text && text !== name ? text : fallback(key, values);
+}
+
+// 只读取当前 Gradio 实例的文件，不允许通过预览地址指定外部服务。
+async function showDocument() {
+    const marker = "/gradio_api/file=";
+    const prefix = location.pathname.split(marker)[0] + marker;
+    const source = new URL(new URLSearchParams(location.search).get("file"), location.origin);
+    if (source.origin !== location.origin || !source.pathname.startsWith(prefix)) throw new Error("Invalid Office preview URL");
+    const name = decodeURIComponent(source.pathname.split("/").pop());
+    const response = await fetch(source, { mode: "same-origin", redirect: "error" });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const blob = await response.blob();
+    const file = { id: name, name, type: blob.type, source: { blob } };
+    root.removeAttribute("role");
+    createRoot(root).render(
+        <ViewerProvider plugins={plugins} translate={translate}>
+            <ViewerBody file={file} />
+        </ViewerProvider>
+    );
+}
+
+root.textContent = translate("loading");
+// 失败仅影响原文预览，解析仍由 WebUI 独立提交。
+showDocument().catch((error) => {
+    console.warn("Office preview failed", error);
+    root.setAttribute("role", "alert");
+    root.textContent = translate("error_office");
+});

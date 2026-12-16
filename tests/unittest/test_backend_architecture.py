@@ -311,7 +311,7 @@ for name in (
     "mineru.parser.api_server",
     "mineru.kit.router.app",
     "mineru.kit.file_parse.app",
-    "mineru.kit.gradio.app",
+    "mineru_webui.app",
 ):
     importlib.import_module(name)
     assert settings._loaded_config is None, name

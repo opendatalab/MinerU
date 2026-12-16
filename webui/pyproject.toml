@@ -1,0 +1,43 @@
+[build-system]
+requires = ["setuptools>=77.0.3", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mineru-webui"
+version = "4.4.6"
+license = "LicenseRef-MinerU-Open-Source-License"
+license-files = ["LICENSE.md"]
+description = "MinerU WebUI with local PDF, Office and Markdown previews"
+readme = "README.md"
+requires-python = ">=3.11,<3.15"
+classifiers = [
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+]
+dependencies = [
+    "mineru==4.4.6",
+    "gradio>=6.21,<7",
+    "beautifulsoup4>=4.13.5,<5",
+    "tinycss2>=1.5.1,<2",
+]
+
+[project.urls]
+homepage = "https://mineru.net/"
+documentation = "https://opendatalab.github.io/MinerU/"
+repository = "https://github.com/opendatalab/MinerU"
+issues = "https://github.com/opendatalab/MinerU/issues"
+License = "https://github.com/opendatalab/MinerU/blob/master/LICENSE.md"
+
+[tool.setuptools]
+# 静态资源由 package-data 显式递归收集，前端工程和构建工具不进入 wheel。
+include-package-data = false
+
+[tool.setuptools.packages.find]
+include = ["mineru_webui", "mineru_webui.*"]
+namespaces = false
+
+[tool.setuptools.package-data]
+"mineru_webui" = ["resources/**"]
+"mineru_webui._vendor.ofd2html" = ["LICENSE", "UPSTREAM.md"]

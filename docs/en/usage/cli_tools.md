@@ -128,6 +128,7 @@ The wrapper defaults to port 8003, accepts multipart, and calls upstream Tasks; 
 ### Gradio WebUI
 
 ```bash
+uv pip install -U "mineru[webui]>=4.0,<5"
 mineru-kit webui --server-name 127.0.0.1 --server-port 7860
 ```
 

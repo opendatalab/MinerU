@@ -1,8 +1,9 @@
 # Parse and review documents in the WebUI
 
-Open the [Live Demo](../demo/index.md) (ModelScope or Hugging Face), or install MinerU and start the local interface from a terminal.
+Open the [Live Demo](../demo/index.md) (ModelScope or Hugging Face), or install the WebUI extra and start the local interface from a terminal.
 
 ```bash
+uv pip install -U "mineru[webui]>=4.0,<5"
 mineru-kit webui
 ```
 
@@ -33,6 +34,8 @@ Open the address printed in the terminal.
 </figure>
 
 ## Compare results with the source {#source-tracing}
+
+Preview DOC/DOCX, PPT/PPTX, XLS/XLSX, ODT, ODS, ODP and RTF files, and switch sheets in workbooks. The WebUI includes the Office reader and the assets for Markdown equations, code highlighting and flowcharts. These previews work without a CDN. Complex layouts and symbols in legacy Office files may differ from the original.
 
 Open the **Markdown** tab to review the formatted result. Use **Contents** to jump to a heading. For PDFs and images, click a region in the source to highlight its parsed content. Click a paragraph, heading, formula, or figure with a source location to return to that region. For a paragraph or table merged across pages, use **Source page** to switch between its source pages.
 

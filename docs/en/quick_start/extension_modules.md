@@ -4,9 +4,11 @@ All examples target MinerU 4.x and run inside an activated virtual environment.
 
 | Installation | Includes | Use case |
 | --- | --- | --- |
-| `mineru>=4.0,<5` | ONNX, llama.cpp, WebUI, SDK/API; Torch is automatic on Apple Silicon | Native documents, ONNX small models (automatic GPU/CPU selection in 4.1), llama.cpp, or an existing service |
+| `mineru>=4.0,<5` | ONNX, llama.cpp, SDK/API. Torch is automatic on Apple Silicon | Native documents, ONNX small models (automatic GPU/CPU selection in 4.1), llama.cpp, or an existing service |
 | `mineru[torch]>=4.0,<5` | Base package + Torch, Torchvision, Transformers, Accelerate | Torch small models with an independently selected VLM engine |
 | `mineru[full]>=4.0,<5` | Torch extra + vLLM on Linux / LMDeploy on Windows | Higher-throughput serving on supported devices |
+| `mineru[webui]>=4.0,<5` | Base package + matching `mineru-webui`, Gradio and local preview assets | Review documents and results in a browser |
+| `mineru[all]>=4.0,<5` | `full` + `webui` | All supported inference engines and the WebUI in one environment |
 
 ```bash
 uv pip install -U "mineru[torch]>=4.0,<5"
@@ -21,7 +23,9 @@ uv pip install -U "mineru[full]>=4.0,<5"
 !!! note "Windows notes"
     The base package already supports GPU acceleration on mainstream NVIDIA, AMD, and Intel GPUs on Windows. If you install `mineru[torch]` or `mineru[full]` for **NVIDIA CUDA acceleration or high-throughput serving on Windows**, you must also install **CUDA** and a **CUDA-enabled PyTorch build**—see [Windows CUDA acceleration](../faq/index.md#windows-cuda-acceleration). If you plan to deploy vLLM via WSL2 for peak throughput, read [Deploying with WSL2 on Windows](../faq/index.md#windows-wsl2) first (`full` is required in WSL2).
 
-`all` composes `full`. `core`, `pipeline`, `vlm`, `vllm`, `lmdeploy`, and `gradio` are no longer MinerU 4.0 extras. Tier names are not extras either.
+The `full` extra adds inference engines only. Keep `[webui]` or `[all]` in your install and upgrade commands to keep `mineru` and `mineru-webui` at the same version.
+
+`core`, `pipeline`, `vlm`, `vllm`, `lmdeploy`, and `gradio` are no longer MinerU 4.0 extras. Tier names are not extras either.
 
 ## Optional engine constraints
 
@@ -33,7 +37,7 @@ On Linux and WSL2, the official vLLM 0.35.0 NVIDIA binaries require a driver tha
 
 Apple Silicon defaults to llama.cpp for the VLM.
 
-The WebUI uses Gradio 6 and bundled PDF.js preview assets; it does not require `gradio-pdf`. A separate UI environment can use the base package and connect with `mineru-kit webui --api-url http://127.0.0.1:8000`.
+The WebUI uses Gradio 6 and bundled PDF.js preview assets; it does not require `gradio-pdf`. A separate UI environment can install `mineru[webui]` and connect with `mineru-kit webui --api-url http://127.0.0.1:8000`.
 
 ## Upgrade an existing environment
 

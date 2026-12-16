@@ -13,8 +13,8 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from mineru.kit.gradio.app import build_gradio_app
-from mineru.kit.gradio.client import V1ArtifactClient, V1ServerCapabilities
+from mineru_webui.app import build_gradio_app
+from mineru_webui.client import V1ArtifactClient, V1ServerCapabilities
 from tests.unittest.test_tasks_sdk import bind_transport
 from tests.unittest.test_task_api import service as _service_fixture
 
@@ -104,7 +104,7 @@ def test_gradio_cancel_reaches_real_api_and_router(
     """只替换推理工作，贯通真正的提交、上传、取消路由及 worker 协程回收。"""
     import threading
 
-    from mineru.kit.gradio import client as gradio_client
+    from mineru_webui import client as gradio_client
     from mineru.parser import api_client, api_server
     from tests.unittest.test_kit_gradio import _httpx_proxy_for_test_client
 

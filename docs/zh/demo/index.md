@@ -76,7 +76,7 @@ hide:
 <div class="mineru-demo-aux__item" markdown>
 **:material-laptop:{ .mineru-demo-aux__icon } 本地一键启动同款 WebUI**
 
-处理敏感文档或想在本机体验全四档解析？安装后执行 `mineru-kit webui`，详见 [WebUI 操作指南](../usage/webui.md) 与 [档位说明](../usage/tiers.md)。
+处理敏感文档或想在本机体验全四档解析？安装 `mineru[webui]` 后执行 `mineru-kit webui`，详见 [WebUI 操作指南](../usage/webui.md) 与 [档位说明](../usage/tiers.md)。
 </div>
 
 </div>

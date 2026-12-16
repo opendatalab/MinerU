@@ -22,10 +22,10 @@ from PIL import Image
 from starlette.requests import Request
 
 from mineru.backend.analyze import doc_analyze
-from mineru.kit.gradio import artifacts as artifacts_module
-from mineru.kit.gradio.app import _download_handler, _gradio_public_base_url, build_gradio_app
-from mineru.kit.gradio.artifacts import _prepare_preview_links, persist_parse_result, render_download, render_html_preview
-from mineru.kit.gradio.client import V1ServerCapabilities
+from mineru_webui import artifacts as artifacts_module
+from mineru_webui.app import _download_handler, _gradio_public_base_url, build_gradio_app
+from mineru_webui.artifacts import _prepare_preview_links, persist_parse_result, render_download, render_html_preview
+from mineru_webui.client import V1ServerCapabilities
 from mineru.parser.base import ParseResult
 from mineru.types import BlockType, ChartBlock, ChartBodyBlock, EquationBlock, TableBlock, TableBodyBlock
 from test_kit_gradio import _middle_json
@@ -238,7 +238,10 @@ def test_epub_preview_anchors_stay_in_srcdoc_without_changing_download(tmp_path:
         if download.find(id=heading.get("id")) is None:
             del heading["id"]
     assert preview.body == download.body
-    assert preview.find("script", id="MathJax-script")["src"].startswith("https://")
+    assert preview.find("script", id="MathJax-script")["src"] == f"{public_base}/_mineru/render/mathjax/startup.js"
+    assert "mathjax-newcm" in str(preview.head)
+    assert "jsdelivr.net" not in str(preview.head)
+    assert download.find("script", id="MathJax-script")["src"].endswith("/tex-chtml.js")
     assert preview.find_all("img")
     assert all(image["src"].startswith(f"{public_base}/gradio_api/file=") for image in preview.find_all("img"))
 

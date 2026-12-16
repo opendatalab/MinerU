@@ -11,8 +11,8 @@ from mineru.doclib import server
 from mineru.doclib.background.parse_server_health import api_server_args_for_tier
 from mineru.doclib.config_schema import validate_config_value
 from mineru.errors import InvalidRequestError
-from mineru.kit.gradio import app as gradio_app
-from mineru.kit.gradio.client import ManagedLocalRouter, V1ServerCapabilities
+from mineru_webui import app as gradio_app
+from mineru_webui.client import ManagedLocalRouter, V1ServerCapabilities
 from mineru.kit.router.workers import ManagedLocalWorker, RouterSettings
 from mineru.types import SERVER_STARTUP_TIERS, ManagedServerTier, ServerStartupTier
 from pathlib import Path

@@ -12,9 +12,9 @@ import pytest
 from PIL import Image
 from docvortex.document.pdf import PDFDocument
 
-from mineru.kit.gradio.document_io import LocalGradioDocumentIO
-from mineru.kit.gradio.sources import PreparedSource, SessionSources, prepare_source
-from mineru.kit.gradio.artifacts import persist_parse_result
+from mineru_webui.document_io import LocalGradioDocumentIO
+from mineru_webui.sources import PreparedSource, SessionSources, prepare_source
+from mineru_webui.artifacts import persist_parse_result
 from mineru.parser.base import ParseResult
 from test_kit_gradio import _middle_json, _pdf_bytes
 
@@ -92,8 +92,8 @@ def test_repeated_image_conversion_reuses_prepared_pdf_bytes(tmp_path: Path) -> 
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
-    from mineru.kit.gradio.conversion import ConversionInput, ConversionRun, ConversionSuccess
-    from mineru.kit.gradio.conversion_service import ConversionService
+    from mineru_webui.conversion import ConversionInput, ConversionRun, ConversionSuccess
+    from mineru_webui.conversion_service import ConversionService
 
     image = tmp_path / "photo.png"
     Image.new("RGB", (20, 30), "red").save(image)
@@ -293,8 +293,8 @@ def test_cold_image_preparation_and_pdf_metadata_import_together(tmp_path: Path)
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import sys
-from mineru.kit.gradio.sources import prepare_source
-from mineru.kit.gradio.page_range import pdf_page_metadata
+from mineru_webui.sources import prepare_source
+from mineru_webui.page_range import pdf_page_metadata
 root = Path(sys.argv[1])
 with ThreadPoolExecutor(2) as pool:
     image = pool.submit(prepare_source, root / 'image.png', source_id='a' * 32, output_root=root)

@@ -456,11 +456,15 @@ ZH_MESSAGES: dict[str, str] = {
     "Failed to parse {path}: {error}": "解析 {path} 失败: {error}",
     "Parsed {count} input(s).": "已解析 {count} 个输入。",
     # ------------------------------------------------------------ kit webui
-    "Gradio is a base dependency; repair the installation with `pip install 'mineru'`.": (
-        "Gradio 是基础依赖;请用 `pip install 'mineru'` 修复安装。"
+    "Install the WebUI with 'pip install \"mineru[webui]=={version}\"'.": (
+        "请运行 pip install \"mineru[webui]=={version}\" 安装 WebUI。"
     ),
-    "Gradio >=6.21,<7 is required; upgrade with `pip install --upgrade 'mineru'`.": (
-        "需要 Gradio >=6.21,<7;请用 `pip install --upgrade 'mineru'` 升级。"
+    "Found mineru-webui {installed}. Install the matching version with 'pip install \"mineru[webui]=={version}\"'.": (
+        "当前 mineru-webui {installed} 与核心包版本不匹配。请运行 pip install \"mineru[webui]=={version}\"。"
+    ),
+    "Gradio is missing. Run 'pip install \"mineru[webui]\"'.": "缺少 Gradio，请运行 pip install \"mineru[webui]\"。",
+    "Gradio >=6.21,<7 is required. Run 'pip install --upgrade \"mineru[webui]\"'.": (
+        "需要 Gradio >=6.21,<7，请运行 pip install --upgrade \"mineru[webui]\"。"
     ),
     "Unsupported API server tier '{tier}'. Supported tiers: {tiers}": "不支持的 API server 档位 '{tier}'。支持的档位: {tiers}",
     "{name} must be greater than zero": "{name} 必须大于零",

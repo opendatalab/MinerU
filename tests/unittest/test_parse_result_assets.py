@@ -17,7 +17,7 @@ from PIL import Image
 from reportlab.pdfgen.canvas import Canvas
 
 from mineru.kit.common import save_parse_result
-from mineru.kit.gradio import artifacts as gradio_artifacts
+from mineru_webui import artifacts as gradio_artifacts
 from mineru.parser import api_client
 from mineru.parser.base import ParseResult
 from mineru.parser.writer import DataWriter

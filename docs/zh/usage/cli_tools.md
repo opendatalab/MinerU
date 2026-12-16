@@ -125,6 +125,7 @@ mineru-kit file-parse-server --api-url http://127.0.0.1:8000
 ### Gradio WebUI
 
 ```bash
+uv pip install -U "mineru[webui]>=4.0,<5"
 mineru-kit webui --server-name 127.0.0.1 --server-port 7860
 ```
 

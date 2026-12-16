@@ -80,6 +80,24 @@ def test_kit_main_configures_standard_streams_before_running_app(monkeypatch: py
     assert calls == ["configure", "app"]
 
 
+@pytest.mark.parametrize("installed", [None, "0.0.1"])
+def test_webui_requires_matching_extension(monkeypatch: pytest.MonkeyPatch, installed: str | None) -> None:
+    """扩展缺失或错配时给出当前核心版本的安装命令，不进入 UI 启动过程。"""
+    def read_version(package: str) -> str:
+        """模拟未安装或版本不匹配的 WebUI 发行包。"""
+        assert package == "mineru-webui"
+        if installed is None:
+            raise webui.PackageNotFoundError(package)
+        return installed
+
+    monkeypatch.setattr(webui, "version", read_version)
+    result = runner.invoke(app, ["webui"])
+    assert result.exit_code == 1
+    assert f"mineru[webui]=={webui.__version__}" in result.output
+    if installed:
+        assert installed in result.output
+
+
 def test_webui_main_runs_modern_command(monkeypatch: pytest.MonkeyPatch) -> None:
     """校验独立入口复用 Web UI 命令且先配置标准流。"""
     calls: list[object] = []
@@ -120,7 +138,7 @@ def test_webui_managed_server_bool_flags_parse_short_spellings_on(
         """记录解析后的启动参数，不启动真实 Gradio。"""
         calls.append(kwargs)
 
-    monkeypatch.setattr("mineru.kit.gradio.app.launch_gradio", _fake_launch)
+    monkeypatch.setattr("mineru_webui.app.launch_gradio", _fake_launch)
 
     result = runner.invoke(app, ["webui", *args])
 

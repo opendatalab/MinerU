@@ -68,11 +68,17 @@ jobs:
     - name: Install and verify release wheel with pip
       if: matrix.python-version == '3.12'
       run: |
-        python -m pip install --only-binary=docvortex dist/*.whl
+        core=$(echo dist/mineru-*.whl)
+        python -m pip install --only-binary=docvortex "$core"
+        python -I -c "from importlib.util import find_spec; assert find_spec('mineru_webui') is None"
         python -m pip check
         python -I -c "from mineru.parser import MinerUParser, MinerUApiParser, parse, parse_async; from mineru.render import render; from mineru.types import MiddleJson"
         mineru version --json
         mineru-kit --version
+        python -m pip install --only-binary=docvortex --find-links dist "$core[webui]"
+        python -m pip check
+        python -I -c "from importlib.metadata import version; import gradio, mineru_webui; assert version('mineru-webui') == version('mineru')"
+        mineru-webui --help
 
     - uses: astral-sh/setup-uv@v7
       if: matrix.python-version != '3.12'
@@ -83,11 +89,17 @@ jobs:
       if: matrix.python-version != '3.12'
       run: |
         uv venv --python "$(python -c 'import sys; print(sys.executable)')"
-        uv pip install --only-binary=docvortex dist/*.whl
+        core=$(echo dist/mineru-*.whl)
+        uv pip install --only-binary=docvortex "$core"
+        uv run --no-project --no-sync python -I -c "from importlib.util import find_spec; assert find_spec('mineru_webui') is None"
         uv pip check
         uv run --no-project --no-sync python -I -c "from mineru.parser import MinerUParser, MinerUApiParser, parse, parse_async; from mineru.render import render; from mineru.types import MiddleJson"
         uv run --no-project --no-sync mineru version --json
         uv run --no-project --no-sync mineru-kit --version
+        uv pip install --only-binary=docvortex --find-links dist "$core[webui]"
+        uv pip check
+        uv run --no-project --no-sync python -I -c "from importlib.metadata import version; import gradio, mineru_webui; assert version('mineru-webui') == version('mineru')"
+        uv run --no-project --no-sync mineru-webui --help
 
   build:
     needs: [ validate-source ]
@@ -117,9 +129,10 @@ jobs:
     - name: Verify tagged source
       run: python scripts/ci/check_release.py --tag "$RELEASE_TAG" --commit "$GITHUB_SHA"
 
-    - name: Build wheel
+    - name: Build both wheels
       run: |
         python -m build --wheel
+        python -m build --wheel --outdir "$PWD/dist" webui
 
     - name: Check wheel metadata
       run: |

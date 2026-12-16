@@ -3,8 +3,8 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
-const script = fs.readFileSync(path.join(__dirname, "../../mineru/resources/gradio_tier.js"), "utf8");
-const template = fs.readFileSync(path.join(__dirname, "../../mineru/resources/gradio_tier.html"), "utf8");
+const script = fs.readFileSync(path.join(__dirname, "../../webui/mineru_webui/resources/gradio_tier.js"), "utf8");
+const template = fs.readFileSync(path.join(__dirname, "../../webui/mineru_webui/resources/gradio_tier.html"), "utf8");
 
 // 最小 DOM 保留输入值、属性和事件；不替代生产状态转换算法。
 function node() {

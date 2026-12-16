@@ -146,16 +146,19 @@ source .mineru/bin/activate
 ```bash
 uv pip install -U "mineru>=4.0,<5"
 mineru-kit parse document.pdf -o document.md --tier standard
+
+# 可选：在浏览器中预览原文、核对解析结果
+uv pip install -U "mineru[webui]>=4.0,<5"
 mineru-kit webui
 ```
 
-推荐在虚拟环境中运行 `uv pip install mineru`。基础包已包含 ONNX Runtime 和 llama.cpp，仅用 CPU 即可在本地运行。首次使用模型时，MinerU 会[按需下载模型](https://opendatalab.github.io/MinerU/zh/usage/model_source/)。
+基础包已包含 ONNX Runtime 和 llama.cpp，仅用 CPU 即可在本地运行。首次使用模型时，MinerU 会[按需下载模型](https://opendatalab.github.io/MinerU/zh/usage/model_source/)。
 
 Windows 和 Linux 支持兼容的 Intel、AMD、NVIDIA 集显与独显加速，macOS 支持 Apple Silicon 加速。
 
 > [!TIP]
 >
-> - **NVIDIA 高吞吐部署**：在 Linux 或 Windows 上可选装 `mineru[full]`，分别使用 vLLM 或 LMDeploy。详见[扩展模块安装](https://opendatalab.github.io/MinerU/zh/quick_start/extension_modules/)。
+> - **NVIDIA 高吞吐部署**：在 Linux 或 Windows 上可选装 `mineru[full]`，分别使用 vLLM 或 LMDeploy。同时需要 WebUI 时安装 `mineru[all]`。详见[扩展模块安装](https://opendatalab.github.io/MinerU/zh/quick_start/extension_modules/)。
 > - **Windows CUDA 加速**：基础包已支持 NVIDIA、AMD、Intel GPU 加速，日常使用无需额外配置 CUDA。若使用 `mineru[torch]` 或 `mineru[full]` 启用 NVIDIA CUDA 加速，则需额外安装 **CUDA** 和**支持 CUDA 的 GPU 版 PyTorch**。详见 [Windows CUDA 加速指南](https://opendatalab.github.io/MinerU/zh/faq/#windows-cuda-acceleration)。
 > - **Windows + WSL2**：通常建议直接在 Windows 中安装。若需通过 WSL2 使用 vLLM，必须在 **WSL2 环境中安装 `mineru[full]`**。部署前请阅读 [WSL2 部署说明](https://opendatalab.github.io/MinerU/zh/faq/#windows-wsl2)。
 

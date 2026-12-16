@@ -1,4 +1,4 @@
-"""Office 上传即预览、旧版提示文案和转换期间保留 iframe 的回归。"""
+"""Office 本地预览、同源资源和转换期间保留 iframe 的回归。"""
 
 from __future__ import annotations
 
@@ -13,10 +13,9 @@ from urllib.parse import parse_qs, quote, urlsplit
 import pytest
 
 from mineru.filetypes import OFFICE_EXTENSIONS
-from mineru.kit.gradio import app as app_module
-from mineru.kit.gradio import document_io
-from mineru.kit.gradio.client import V1ServerCapabilities
-from mineru.kit.gradio.i18n import MESSAGES
+from mineru_webui import app as app_module
+from mineru_webui import document_io
+from mineru_webui.client import V1ServerCapabilities
 from mineru.parser.base import ParseResult
 from test_kit_gradio import _middle_json
 
@@ -37,64 +36,54 @@ def test_office_upload_builds_preview_without_parsing(tmp_path: Path, suffix: st
     updates = callback.fn(str(tmp_path / f"document.{suffix}"), request)
     assert updates[0]["visible"] is False and updates[1]["visible"] is False
     assert updates[2]["visible"] is True and updates[3]["visible"] is False
-    assert 'class="office-preview-notice"' in updates[2]["value"]
-    assert 'class="office-preview-frame"' in updates[2]["value"]
-    assert "Office 在线预览" in updates[2]["value"]
-    assert "Office 文件将在转换后提供结果" not in updates[2]["value"]
+    markup = updates[2]["value"]
+    assert 'class="office-preview-frame"' in markup
+    assert "/office_preview/viewer.html?file=" in markup
+    assert "officeapps.live.com" not in markup
+    assert 'sandbox="allow-scripts allow-same-origin"' in markup
+    assert callback.trigger_mode == "always_last"
     client.parse_file.assert_not_called()
 
 
-@pytest.mark.parametrize(
-    ("headers", "base"),
-    [
-        ({}, "http://localhost:7860"),
-        ({"host": "example.test:8080"}, "http://example.test:8080"),
-        (
-            {"host": "internal:7860", "x-forwarded-host": "documents.example.test", "x-forwarded-proto": "https"},
-            "https://documents.example.test",
-        ),
-    ],
-)
-@pytest.mark.parametrize("name", ["short.docx", "abcdefghijklmnopqrst中文 空格.xlsx", "a<>&\"'.pptx"])
-def test_office_short_address_keeps_full_encoded_iframe_url(headers: dict[str, str], base: str, name: str) -> None:
-    """短地址只截取主名末尾十二字符，完整预览 URL 仍正确编码并防止 HTML 注入。"""
+@pytest.mark.parametrize("root", ["", "/mineru", "https://example.test/webui/"])
+@pytest.mark.parametrize("name", ["short.docx", "中文 #1 + %?.xlsx", "a<>&\"'.pptx"])
+def test_office_preview_uses_local_gradio_urls(root: str, name: str) -> None:
+    """反代挂载前缀同时用于阅读器和源文件，特殊字符不会截断文件地址或注入 HTML。"""
     source = Path("/uploaded/private") / name
-    markup = app_module._build_office_preview_html(source, SimpleNamespace(headers=headers))
-    iframe_url = html.unescape(re.search(r'<iframe[^>]+src="([^"]+)"', markup)[1])
-    public_url = parse_qs(urlsplit(iframe_url).query)["src"][0]
-    assert public_url == f"{base}/gradio_api/file={quote(source.as_posix(), safe='/:')}"
-    displayed = html.unescape(re.search(r'<div class="office-preview-source-link">(.*?)</div>', markup)[1])
-    assert f"{base}/....{source.stem[-12:]}{source.suffix}" in displayed
-    assert "/uploaded/private" not in displayed
-    assert "文件链接" in displayed and "File url" in displayed
-    assert "<a " not in markup and "<>&" not in markup
-    assert markup.count("<iframe") == 1
-    if not headers:
-        assert markup == app_module._build_office_preview_html(source)
+    viewer = Path("/静态 文件/office_preview/viewer.html")
+    request = SimpleNamespace(headers={"host": "internal:7860"}, request=SimpleNamespace(scope={"root_path": root}))
+    markup = app_module._build_office_preview_html(source, viewer, request)
+    iframe_url = urlsplit(html.unescape(re.search(r'<iframe[^>]+src="([^"]+)"', markup)[1]))
+    prefix = urlsplit(root).path.rstrip("/") + "/gradio_api/file="
+    assert not iframe_url.scheme and not iframe_url.netloc
+    assert iframe_url.path == prefix + quote(viewer.as_posix(), safe="/:")
+    assert parse_qs(iframe_url.query)["file"] == [prefix + quote(source.as_posix(), safe="/:")]
+    assert markup.count("<iframe") == 1 and "<>&" not in markup
 
 
 def test_office_windows_file_url_uses_forward_slashes(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Windows 上传预览使用正斜杠 URL，保留盘符、中文及空格的正确编码。"""
+    """Windows 阅读器和上传文件地址均保留盘符，反斜杠统一成 URL 路径分隔符。"""
     source = PureWindowsPath("C:/Users/测试用户/上传 文件/报告.docx")
+    viewer = PureWindowsPath("D:/mineru/office_preview/viewer.html")
     monkeypatch.setattr(app_module, "Path", PureWindowsPath)
-    markup = app_module._build_office_preview_html(str(source))
-    iframe_url = html.unescape(re.search(r'<iframe[^>]+src="([^"]+)"', markup)[1])
-    public_url = parse_qs(urlsplit(iframe_url).query)["src"][0]
-    assert public_url == "http://localhost:7860/gradio_api/file=" + quote(source.as_posix(), safe="/:")
-    assert "%5c" not in public_url.lower()
+    markup = app_module._build_office_preview_html(str(source), viewer)
+    iframe_url = urlsplit(html.unescape(re.search(r'<iframe[^>]+src="([^"]+)"', markup)[1]))
+    assert iframe_url.path == "/gradio_api/file=D:/mineru/office_preview/viewer.html"
+    assert parse_qs(iframe_url.query)["file"] == ["/gradio_api/file=" + quote(source.as_posix(), safe="/:")]
 
 
-def test_office_copy_matches_345_release() -> None:
-    """固定中英文文案属于本次恢复的用户可见契约。"""
-    assert MESSAGES["office_preview_title"] == ("Office online preview", "Office 在线预览")
-    assert MESSAGES["office_notice"] == (
-        "This preview requires the current file to be reachable by Microsoft Office Online. "
-        "Conversion does not depend on this preview.",
-        "该预览需要当前文件可被 Microsoft 在线预览服务访问，转换不依赖该预览。",
-    )
-    assert MESSAGES["office_preview_source_link"] == ("File url", "文件链接")
-    assert MESSAGES["ignore_once"] == ("Dismiss", "忽略")
-    assert MESSAGES["ignore_forever"] == ("Always dismiss", "不再提示")
+def test_office_preview_includes_local_engine() -> None:
+    """核对只读预览所需的离线发行包、语言文件和许可证，防止混入其他预览引擎。"""
+    root = Path(app_module.__file__).resolve().parent / "resources" / "office_preview"
+    document = (root / "viewer.html").read_text(encoding="utf-8")
+    scripts = re.findall(r'src="\./(assets/[^"]+\.js)"', document)
+    assert len(scripts) == 1 and (root / scripts[0]).is_file()
+    assert "https://" not in document
+    assert "connect-src 'self' blob:" in document
+    assert (root / "licenses/@exav/viewer/LICENSE").is_file()
+    assert (root / "licenses/@silurus/ooxml/THIRD_PARTY_NOTICES.md").is_file()
+    assert list((root / "assets").glob("docx_parser_bg-*.wasm"))
+    assert not list((root / "assets").glob("mathjax-stix2*.js"))
 
 
 @pytest.mark.parametrize("outcome", ["success", "parse_failure", "output_failure"])
@@ -103,7 +92,7 @@ def test_office_conversion_never_replaces_uploaded_preview(
     monkeypatch: pytest.MonkeyPatch,
     outcome: str,
 ) -> None:
-    """成功、解析失败及整理失败都不替换 iframe，避免浏览位置或已忽略状态丢失。"""
+    """成功、解析失败及整理失败都不替换 iframe，避免丢失浏览位置。"""
     source = tmp_path / "document.docx"
     source.write_bytes(b"Office source fixture")
     result = ParseResult(middle_json=_middle_json(with_image=False, file_suffix="docx"))

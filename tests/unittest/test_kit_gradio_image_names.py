@@ -15,7 +15,7 @@ from test_kit_gradio import _colored_pdf_bytes, _middle_json
 from test_kit_gradio_html import _image_bytes
 
 from mineru.kit.common import save_parse_result
-from mineru.kit.gradio.artifacts import (
+from mineru_webui.artifacts import (
     _materialize_middle_json,
     persist_parse_result,
     render_download,

@@ -6,7 +6,7 @@
 
 -   :material-monitor:{ .lg .middle } **Parse interactively on one machine**
 
-    `mineru-kit webui` manages a local parsing worker by default. Open the address printed at startup and convert a file.
+    Install `mineru[webui]`. The `mineru-kit webui` command manages a local parsing worker by default. Open the address printed at startup and convert a file.
 
     :octicons-arrow-right-24: [WebUI guide](../usage/webui.md)
 

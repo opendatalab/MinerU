@@ -12,8 +12,8 @@ import pytest
 from lxml import html
 from PIL import Image
 
-from mineru.kit.gradio.ofd_preview import build_ofd_preview
-from mineru.kit.gradio.source_preview import build_html_preview, prepare_source_preview
+from mineru_webui.ofd_preview import build_ofd_preview
+from mineru_webui.source_preview import build_html_preview, prepare_source_preview
 
 
 def ofd_bytes(text: str = "中文发票 &amp; &lt;script&gt;", *, entity: str = "") -> bytes:
@@ -490,8 +490,8 @@ def test_parse_preserves_source_preview(tmp_path: Path, name: str, fail: bool) -
 
     from test_kit_gradio import _middle_json
 
-    from mineru.kit.gradio.app import build_gradio_app
-    from mineru.kit.gradio.client import V1ServerCapabilities
+    from mineru_webui.app import build_gradio_app
+    from mineru_webui.client import V1ServerCapabilities
     from mineru.parser.base import ParseResult
 
     source = tmp_path / name

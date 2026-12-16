@@ -100,8 +100,11 @@ def test_runtime_and_magika_distribution_identity(platform: str) -> None:
     """求解成功后仍拒绝共享模块的发行包冲突及旧 Magika 依赖。"""
     runtime = "onnxruntime-directml" if platform == "windows" else "onnxruntime"
     other_runtime = "onnxruntime" if platform == "windows" else "onnxruntime-directml"
-    selected = {"gradio", runtime, "mineru-llama-cpp", "mineru-magika"}
+    selected = {runtime, "mineru-llama-cpp", "mineru-magika"}
     assert check_backend_dependencies(selected, "mineru", "base", platform) == []
+    assert check_backend_dependencies(selected | {"mineru-webui"}, "mineru", "base", platform)
+    assert check_backend_dependencies(selected, "mineru", "webui", platform)
+    assert check_backend_dependencies(selected | {"gradio", "mineru-webui"}, "mineru", "webui", platform) == []
     assert check_backend_dependencies(selected | {other_runtime}, "mineru", "base", platform)
     assert check_backend_dependencies(selected | {"magika"}, "mineru", "base", platform)
     assert check_backend_dependencies(selected - {"mineru-magika"}, "mineru", "base", platform)
