@@ -43,6 +43,8 @@ def get_ocr_result_list(
     useful_list: list[int],
     ocr_enable: bool,
     bgr_image: np.ndarray,
+    *,
+    vertical_clockwise: bool = False,
 ) -> list[dict[str, Any]]:
     """过滤 OCR 输出并将坐标回投到原始页面。"""
     paste_x, paste_y, xmin, ymin, _xmax, _ymax, _new_width, _new_height = useful_list
@@ -66,7 +68,9 @@ def get_ocr_result_list(
             continue
         if need_ocr_rec:
             # 裁图只读源图且返回独立裁片，无需复制整个输入图或重复复制坐标数组。
-            img_crop = get_rotate_crop_image_for_text_rec(bgr_image, np.array(poly, dtype=np.float32))
+            img_crop = get_rotate_crop_image_for_text_rec(
+                bgr_image, np.array(poly, dtype=np.float32), vertical_clockwise=vertical_clockwise
+            )
             if img_crop is None:
                 continue
         if calculate_is_angle(poly):

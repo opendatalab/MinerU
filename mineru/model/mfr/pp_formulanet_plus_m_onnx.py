@@ -23,7 +23,13 @@ from loguru import logger
 from tqdm import tqdm
 
 from ..runtime.onnx import create_ort_session, ort_session
-from .pp_formulanet.processors import LatexImageFormat, UniMERNetDecode, UniMERNetImgDecode, UniMERNetTestTransform
+from .pp_formulanet.processors import (
+    LatexImageFormat,
+    UniMERNetDecode,
+    UniMERNetImgDecode,
+    UniMERNetTestTransform,
+    crop_formula_image,
+)
 
 __all__ = ["PPFormulaNetPlusMONNX", "CPU_BATCH_SIZE"]
 
@@ -245,8 +251,8 @@ class PPFormulaNetPlusMONNX:
                 interline_enable=interline_enable,
             )
 
-            for formula_item, (xmin, ymin, xmax, ymax) in crop_targets:
-                bbox_img = image[ymin:ymax, xmin:xmax]
+            for formula_item, bbox in crop_targets:
+                bbox_img = crop_formula_image(image, bbox, formula_item["label"])
                 all_crops.append(bbox_img)
                 crop_to_formula.append(formula_item)
 

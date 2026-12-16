@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 
-
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -13,11 +12,12 @@ from docvortex.geometry import normalize_to_int_bbox
 from tqdm import tqdm
 
 from ....model.ocr.geometry import merge_det_boxes, sorted_boxes, update_det_boxes
-from ....model.ocr.image import mask_formula_regions_for_ocr_det, rgb_to_bgr
+from ....model.ocr.image import TEXT_REC_ROTATE_RATIO, mask_formula_regions_for_ocr_det, rgb_to_bgr
 from ....model.ocr.results import OcrConfidence, get_adjusted_mfdetrec_res, get_ocr_result_list
-from ....types import BlockType
+from ....types import RAW_CAPTION, RAW_FOOTNOTE, BlockType
 from .constants import (
     BATCH_RATIO,
+    MODEL_JSON_VISUAL_BLOCK_TYPES,
     OCR_DET_BASE_BATCH_SIZE,
     PIPELINE_DET_TYPE,
     VLM_OCR_DET_TYPE,
@@ -30,7 +30,6 @@ if TYPE_CHECKING:
     from ....model.runtime.hybrid import HybridLocalModelContext
 
 
-
 @dataclass
 class _OcrDetCrop:
     """保存一次 OCR det 裁剪的中间数据。"""
@@ -39,6 +38,7 @@ class _OcrDetCrop:
     useful_list: list[Any]
     adjusted_mfdetrec_res: list[Any]
     page_ocr_res_list: list[dict[str, Any]]
+    vertical_clockwise: bool = False
 
 
 def _build_ocr_det_type_and_mfr_enable(
@@ -71,11 +71,39 @@ def _restore_normalized_bbox(res: dict[str, Any]) -> None:
         res["bbox"] = normalized_bbox
 
 
+def _clockwise_table_annotation(block: dict[str, Any], page_blocks: list[dict[str, Any]]) -> bool:
+    """仅当竖长标注紧邻唯一的 270° 表格且位于对应侧时，改用顺时针回正。"""
+    if block["type"] not in {RAW_CAPTION, RAW_FOOTNOTE}:
+        return False
+    x0, y0, x1, y1 = block["bbox"]
+    width = x1 - x0
+    owner = None
+    for visual in page_blocks:
+        if visual["type"] not in MODEL_JSON_VISUAL_BLOCK_TYPES or visual.get("bbox") is None:
+            continue
+        left, top, right, bottom = visual["bbox"]
+        if min(y1, bottom) - max(y0, top) < (y1 - y0) / 2:
+            continue
+        # 以标注宽度限制横向间隔，允许边框略有重叠；两侧都有候选时保留默认方向。
+        gap = max(left - x1, x0 - right)
+        if -width / 2 <= gap <= width:
+            if owner is not None:
+                return False
+            owner = visual
+    if owner is None or owner["type"] != BlockType.TABLE or owner.get("angle") != 270:
+        return False
+    # 顺时针回正前，表题在表左，表注在表右。90° 表格沿用默认的逆时针回正。
+    center_x = (x0 + x1) / 2
+    return center_x <= owner["bbox"][0] if block["type"] == RAW_CAPTION else center_x >= owner["bbox"][2]
+
+
 def _collect_ocr_det_crops(
     np_images: list[Any],
     model_list: list[list[dict[str, Any]]],
     mfd_res: list[Any],
     ocr_det_type: set[str],
+    *,
+    need_rec_img: bool,
 ) -> tuple[list[list[dict[str, Any]]], list[_OcrDetCrop]]:
     """收集 OCR det 需要处理的裁剪图，并为每页预建 sidecar 结果列表。"""
     ocr_res_list: list[list[dict[str, Any]]] = []
@@ -108,6 +136,11 @@ def _collect_ocr_det_crops(
                     useful_list=useful_list,
                     adjusted_mfdetrec_res=adjusted_mfdetrec_res,
                     page_ocr_res_list=page_ocr_res_list,
+                    vertical_clockwise=(
+                        need_rec_img
+                        and y1 - y0 >= TEXT_REC_ROTATE_RATIO * (x1 - x0)
+                        and _clockwise_table_annotation(res, page_results)
+                    ),
                 )
             )
 
@@ -139,6 +172,7 @@ def _append_ocr_det_result(
         crop.useful_list,
         need_rec_img,
         crop.bgr_image,
+        vertical_clockwise=crop.vertical_clockwise,
     )
     crop.page_ocr_res_list.extend(ocr_result_list)
 
@@ -152,7 +186,7 @@ def _ocr_det(
     ocr_det_type: set[str],
 ) -> list[list[dict[str, Any]]]:
     """执行 Hybrid OCR det sidecar 生成，按运行时配置选择单图或 batch 模式。"""
-    ocr_res_list, crops = _collect_ocr_det_crops(np_images, model_list, mfd_res, ocr_det_type)
+    ocr_res_list, crops = _collect_ocr_det_crops(np_images, model_list, mfd_res, ocr_det_type, need_rec_img=need_rec_img)
 
     if crops:
         batch_images = [crop.bgr_image for crop in crops]

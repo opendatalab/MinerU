@@ -215,7 +215,7 @@ def _process_text_and_formulas(
         optimize_hybrid_formula_number_blocks,
     )
     from .ocr import _apply_ocr_rec_results, _build_ocr_det_type_and_mfr_enable, _ocr_det
-    from .tables import _apply_medium_table_recognition
+    from .tables import _apply_medium_table_recognition, _filter_small_table_formulas
     from .text.content import _fill_window_block_content_and_lines, _validate_text_formula_window_inputs
 
 
@@ -239,28 +239,27 @@ def _process_text_and_formulas(
         np_images = [np.asarray(pil_image).copy() for pil_image in images_pil_list]
 
     mfd_res = _build_formula_inputs(images_layout_res)
+    # Basic 的 MFR 和 OCR 遮罩共用筛选结果，交给表格 OCR 的小框必须保留原图像素。
+    if mfr_enable:
+        mfd_res = [
+            _filter_small_table_formulas(formulas, blocks, image.size)
+            for formulas, blocks, image in zip(mfd_res, model_list, images_pil_list, strict=True)
+        ]
     images_formula_list = mfd_res
-    interline_enable = effort == "medium"
 
     # high/xhigh TXT 的 VLM 与局部 MFR 回退已在窗口阶段完成，不能重新识别成功切片。
     if effort in {"high", "xhigh"} and parse_mode == "txt":
         if recognized_inline_formulas is None:
             raise ValueError("High/Xhigh TXT requires window inline recognition results")
         images_formula_list = recognized_inline_formulas
-
-    # 只有 medium 在此阶段运行完整 MFR；OCR 遮罩始终使用原始 mfd_res。
-    if mfr_enable:
-        mfr_inputs = mfd_res
-        # 全部被过滤时保持逐页空结果，不能让原始表内公式重新进入正文 sidecar。
-        images_formula_list = [[] for _ in mfd_res]
-        if any(mfr_inputs):
-            with stage_timer("pdf.formulas"):
-                images_formula_list = local_model_context.mfr_model.batch_predict(
-                    mfr_inputs,
-                    np_images,
-                    batch_size=BATCH_RATIO * MFR_BASE_BATCH_SIZE,
-                    interline_enable=interline_enable,
-                )
+    elif mfr_enable and any(mfd_res):
+        with stage_timer("pdf.formulas"):
+            images_formula_list = local_model_context.mfr_model.batch_predict(
+                mfd_res,
+                np_images,
+                batch_size=BATCH_RATIO * MFR_BASE_BATCH_SIZE,
+                interline_enable=True,
+            )
 
     inline_formula_list, display_formula_list = _split_formula_results(images_formula_list)
     if effort == "medium":

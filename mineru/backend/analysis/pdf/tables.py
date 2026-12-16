@@ -49,6 +49,9 @@ if TYPE_CHECKING:
 # 只在同一渲染窗口内按页、原图像素裁框和最终角度复用，不持有页图或写入输出块。
 TableDetections = dict[tuple[int, tuple[int, int, int, int], int], np.ndarray]
 
+_TABLE_SMALL_FORMULA_MAX_SIDE_RATIO = 0.035
+_TABLE_SMALL_FORMULA_KEEP_SCORE = 0.90
+
 
 _NATIVE_TABLE_ALWAYS_COMPLEX_BLOCK_TYPES = {
     BlockType.IMAGE,
@@ -686,6 +689,26 @@ def _pending_medium_table_bbox(block: dict[str, Any], page_size: tuple[int, int]
     if block.get("type") != BlockType.TABLE or _has_non_empty_table_content(block):
         return None
     return _table_crop_bbox(block.get("bbox"), page_size)
+
+
+def _filter_small_table_formulas(
+    formulas: list[dict[str, Any]], blocks: list[dict[str, Any]], page_size: tuple[int, int]
+) -> list[dict[str, Any]]:
+    """仅将 Basic 待识别表内的低分小行内框交回 OCR，保留高分小符号和表外公式。"""
+    tables = [{"table_bbox": box} for block in blocks if (box := _pending_medium_table_bbox(block, page_size)) is not None]
+    if not tables:
+        return formulas
+
+    max_side = min(page_size) * _TABLE_SMALL_FORMULA_MAX_SIDE_RATIO
+    retained = []
+    for formula in formulas:
+        if formula["label"] == "inline_formula" and formula["score"] < _TABLE_SMALL_FORMULA_KEEP_SCORE:
+            # MFD 坐标已是页图像素，旋转表格仍按页面上的长边和归属判断。
+            x0, y0, x1, y1 = formula["bbox"]
+            if max(x1 - x0, y1 - y0) <= max_side and _select_table_owner(formula["bbox"], tables) is not None:
+                continue
+        retained.append(formula)
+    return retained
 
 
 def _collect_medium_table_tasks(

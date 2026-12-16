@@ -109,6 +109,38 @@ def test_vertical_line_fill_uses_tight_spacing(monkeypatch: pytest.MonkeyPatch, 
     assert target.content == (("A B" if text == "AB" else "中文") if spacing else text)
 
 
+@pytest.mark.parametrize(
+    ("text", "shift", "expected"),
+    [("A B", 0, "A B"), ("A B", 2, "AB"), ("A\nB", 0, "AB"), ("中 文", 0, "中文")],
+)
+def test_vertical_fragment_space_requires_same_baseline(text: str, shift: int, expected: str) -> None:
+    """真实组行将零面积空格独立分行，只恢复同一基线的词界，保留中文生成空格过滤。"""
+    import math
+    from unittest.mock import Mock
+
+    from PIL import Image
+
+    chars = [_char(char, i + 10, 0) for i, char in enumerate(text)]
+    for i, char in enumerate(chars):
+        x, y = (42.0 + shift if i == 2 else 42.0), i * 5.0
+        box = [x, y, x, y] if i == 1 else [x, y, x + 6, y + 8]
+        char.update(
+            bbox=Bbox(box),
+            tight_bbox=tuple(box),
+            origin=(x, y),
+            is_generated=i == 1,
+            rotation=0.0 if i == 1 else math.pi / 2,
+            writing_angle=math.pi / 2,
+        )
+    target = _AnalyzeSpan(ContentType.TEXT, (40, 0, 51, 30))
+    spans = [target, _AnalyzeSpan(ContentType.TEXT, (60, 60, 80, 68)), _AnalyzeSpan(ContentType.TEXT, (60, 80, 80, 88))]
+    page = Mock()
+    page.get_char_count.return_value = len(chars)
+    with Image.new("RGB", (100, 100), "white") as image:
+        native.txt_spans_extract(page, spans, image, 1.0, [(0, 0, 100, 100, None, None, None, "text")], [], page_chars=chars)
+    assert target.content == expected
+
+
 @pytest.mark.parametrize("generated", [True, False, None])
 @pytest.mark.parametrize("spacing", [True, False])
 @pytest.mark.parametrize("scripts", [True, False])

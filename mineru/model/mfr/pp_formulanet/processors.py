@@ -14,6 +14,33 @@ from tokenizers import Tokenizer as TokenizerFast
 from ..post_process import post_process_formula
 
 
+def crop_formula_image(image: np.ndarray, bbox: tuple[int, int, int, int], label: str) -> np.ndarray:
+    """仅在行内公式顶缘混入上一行残笔时收窄 MFR 切片，保留页图和原始检测框。"""
+    x0, y0, x1, y1 = bbox
+    crop = image[y0:y1, x0:x1]
+    if label != "inline_formula" or y0 == 0 or crop.shape[0] <= 4 or image.dtype != np.uint8:
+        return crop
+
+    # 沿用去白边的灰度门槛。顶端最多两行残笔，之后需有两行空白和清晰的公式主体。
+    region = image[y0 - 1 : y1, x0:x1]
+    ink = (gray_image(region) if region.ndim == 3 else region) < 200
+    crossing = ink[0] & ink[1]
+    if not crossing.any():
+        return crop
+    depth = 2 if ink[2].any() else 1
+    below = ink[1 + depth :]
+    if below[:2].any() or np.count_nonzero(below[2:].any(axis=1)) <= 2:
+        return crop
+
+    # 每段顶缘墨迹都必须与框外上方相连，避免连带裁去独立的上标或字母 i 的点。
+    columns = ink[1 : 1 + depth].any(axis=0)
+    edges = np.flatnonzero(np.diff(columns, prepend=False, append=False))
+    for start, end in edges.reshape(-1, 2):
+        if not crossing[start:end].any():
+            return crop
+    return crop[depth:]
+
+
 class UniMERNetImgDecode(object):
     """Class for decoding images for UniMERNet, including cropping margins, resizing, and padding."""
 

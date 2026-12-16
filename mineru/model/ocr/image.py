@@ -82,7 +82,7 @@ def mask_formula_regions_for_ocr_det(
     return masked_image
 
 
-def get_rotate_crop_image(img: np.ndarray, points: np.ndarray) -> np.ndarray | None:
+def get_rotate_crop_image(img: np.ndarray, points: np.ndarray, *, rotate_perspective: bool = True) -> np.ndarray | None:
     """裁剪四边形，退化框返回 None，透视裁图保留既有的高纵横比转正规则。"""
     assert len(points) == 4, "shape of points must be 4*2"
     img_crop_width = int(max(np.linalg.norm(points[0] - points[1]), np.linalg.norm(points[2] - points[3])))
@@ -104,15 +104,14 @@ def get_rotate_crop_image(img: np.ndarray, points: np.ndarray) -> np.ndarray | N
 
     matrix = perspective_matrix(points, pts_std)
     dst_img = warp_image(img, matrix, (img_crop_width, img_crop_height), border="replicate", interpolation="cubic")
-    dst_img_height, dst_img_width = dst_img.shape[:2]
-    if dst_img_height / dst_img_width >= TEXT_REC_ROTATE_RATIO:
-        dst_img = np.rot90(dst_img)
-    return dst_img
+    return rotate_vertical_crop_if_needed(dst_img) if rotate_perspective else dst_img
 
 
 def rotate_vertical_crop_if_needed(
     crop_img: np.ndarray | None,
     rotate_ratio: float = TEXT_REC_ROTATE_RATIO,
+    *,
+    clockwise: bool = False,
 ) -> np.ndarray | None:
     """在裁图明显竖长时旋转九十度供文字识别。"""
     if crop_img is None or crop_img.size == 0:
@@ -121,7 +120,7 @@ def rotate_vertical_crop_if_needed(
     if crop_width == 0:
         return crop_img
     if crop_height / crop_width >= rotate_ratio:
-        return np.rot90(crop_img)
+        return np.rot90(crop_img, -1 if clockwise else 1)
     return crop_img
 
 
@@ -146,9 +145,12 @@ def resize_text_recognition_image(
     return padded
 
 
-def get_rotate_crop_image_for_text_rec(img: np.ndarray, points: np.ndarray) -> np.ndarray | None:
-    """复用基础裁图的退化检查，并对有效裁片应用文字识别方向规则。"""
-    return rotate_vertical_crop_if_needed(get_rotate_crop_image(img, points))
+def get_rotate_crop_image_for_text_rec(
+    img: np.ndarray, points: np.ndarray, *, vertical_clockwise: bool = False
+) -> np.ndarray | None:
+    """轴对齐框和透视框均先保留原方向，再按识别方向统一回正一次。"""
+    crop = get_rotate_crop_image(img, points, rotate_perspective=False)
+    return rotate_vertical_crop_if_needed(crop, clockwise=vertical_clockwise)
 
 
 __all__ = [
