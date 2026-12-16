@@ -91,6 +91,18 @@ Span；形成递归容器后，其 `content` 改为子 block 列表。
 `&`、`<`、`>`、实体外观、Unicode 与完整 `<eq>`/`<script>` 字面量在
 TextSpan 中保持原文。renderer 在目标格式边界执行转义，不反向解析这些字符串。
 
+### PDF 段内小图的页内引用
+
+当 MinerU 能从文字片段的位置确认段内小图的插入点时，可复制的正文中会出现
+`[IMG-1]` 这样的 HyperlinkSpan。小图仍是独立的 `image` 块，编号放在
+`image_body` 前的 `image_caption` 中。已有图注或无法可靠定位时保留原结构。
+
+每个输出页从 `[IMG-1]` 开始，同页内按阅读顺序连续编号。链接与图注通过
+`url` 和 `anchor` 对应，不能仅凭显示编号跨页匹配。例如 `page_idx=4` 的首图使用
+`#mineru-inline-p5-img-1` 链接到同页的 `mineru-inline-p5-img-1`。
+对同一 PDF 使用 `page_range` 分批解析时保留映射后的页号。Doclib 将批内页号
+映射回源文档时同步更新引用。自行切成独立文件且未提供原页映射的输入各自编号。
+
 ## 使用 InlineSpan 的 block
 
 以下叶子 block 的 `content` 为 `list[InlineSpan]`：

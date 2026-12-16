@@ -150,10 +150,19 @@ def _build_pdf_analysis_result(
     """规范化模型结果，并在关闭现有 PDF 之前汇集各档位页面几何与裁图方向。"""
     from docvortex.document.pdf.layout import extract_layout_geometry, attach_layout_image_rotations
 
+    from .text.inline_images import INLINE_IMAGE_GROUP
+
     assert state.document is not None
     # 规范化会删除 angle 并过滤无效块，先按对象保存裁图方向，再按最终索引登记。
     angles = {id(block): block.get("angle", 0) for page in model_list for block in page}
     _normalize_pdf_model_list(model_list)
+    # 过滤空块后才有稳定的页内索引。定位依据不进入公开的 ModelJson。
+    inline_images = {
+        (page_pos, index): block.pop(INLINE_IMAGE_GROUP)
+        for page_pos, page in enumerate(model_list)
+        for index, block in enumerate(page)
+        if INLINE_IMAGE_GROUP in block
+    }
     elapsed = time.perf_counter() - started_at
     with stage_timer("pdf.geometry"):
         geometry, diagnostics = extract_layout_geometry(state.document, None)
@@ -161,7 +170,7 @@ def _build_pdf_analysis_result(
     attach_layout_image_rotations(geometry, rotation_pages, None)
     for diagnostic in diagnostics:
         logger.warning("{}: {}", diagnostic.code, diagnostic.message)
-    return AnalysisResult(model_list, effort, state.parse_mode, elapsed, geometry)
+    return AnalysisResult(model_list, effort, state.parse_mode, elapsed, geometry, inline_images)
 
 
 __all__ = ["analyze_pdf", "aio_analyze_pdf"]

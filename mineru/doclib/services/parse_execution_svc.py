@@ -842,8 +842,11 @@ def _remap_api_result_pages_to_page_range(result: ParseResult, page_range: str) 
                 f"Cannot remap PDF layout geometry for page_range={page_range}: {exc}",
             ) from exc
 
+    from ...backend.postprocess.inline_images import remap_inline_image_anchors
+
     # 所有可能失败的映射先完成，避免异常时正文与几何只更新一部分。
     for page, page_idx in zip(result.pages, page_index_map, strict=True):
+        remap_inline_image_anchors(page, page_idx)
         page.page_idx = page_idx
     if geometry is not None:
         extensions[LAYOUT_EXTENSION] = geometry

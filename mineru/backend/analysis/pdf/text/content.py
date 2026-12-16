@@ -26,6 +26,7 @@ from ..constants import (
     TITLE_BLOCK_TYPES,
 )
 from ..model_inputs import _bbox_to_pixel_bbox, _sidecar_bbox_to_page_bbox
+from .inline_images import record_inline_images
 from .lines import group_spans_to_lines
 from .models import _AnalyzeLine, _AnalyzeSpan
 from .native import (
@@ -704,14 +705,18 @@ def _fill_window_block_content_and_lines(
             [block_lines for _, block_lines, _, _evidence in page_block_line_results],
         )
 
-    for (
-        page_model_list,
-        block_lines,
-        page_size,
-        evidence,
-    ) in page_block_line_results:
+    for image_dict, (page_model_list, block_lines, page_size, evidence) in zip(
+        images_list, page_block_line_results, strict=True
+    ):
         if parse_mode == "txt":
             _replace_residual_private_use_text(block_lines)
+        record_inline_images(
+            page_model_list,
+            block_lines,
+            page_size,
+            image=image_dict["img_pil"],
+            ocr_context=local_model_context if parse_mode == "ocr" and effort in {"flash", "medium"} else None,
+        )
         _apply_block_content_and_line_metadata(
             page_model_list,
             block_lines,
