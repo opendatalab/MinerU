@@ -128,3 +128,67 @@ def _order_lines(spans: list[dict[str, Any]]) -> str:
         lines.append(current)
     ordered = (_join_parts(text for _, text in sorted(line)) for line in lines)
     return join_cell_lines(ordered)
+
+
+def align_columns(
+    image: np.ndarray, cells: list[dict[str, Any]], rows: list[float], columns: list[float], owners: np.ndarray
+) -> list[float]:
+    """用多行共有的唯一文字间隙校正穿字或挤空的列界，不改变逻辑格和跨度。"""
+    if len(columns) <= 2 or len(rows) <= 2:
+        return columns
+    words = [word for cell in cells for word in cell["spans"]]
+    if len(words) < 4 or any(word["atomic"] for word in words):
+        return columns
+    left, top, right, bottom = np.asarray([word["bbox"] for word in words], dtype=float).T
+    height = np.median(bottom - top)
+    if height <= 0:
+        return columns
+    row = np.searchsorted(rows[1:-1], (top + bottom) / 2, side="right")
+    center = (left + right) / 2
+    adjusted = columns.copy()
+    for i, edge in enumerate(columns[1:-1], 1):
+        # 合并单元格内部的虚拟分隔线不提供证据。
+        active = (owners[row, i - 1] != owners[row, i]) & (center >= columns[i - 1]) & (center < columns[i + 1])
+        indices = np.flatnonzero(active)
+        if len(indices) < 4:
+            continue
+        empty = not (active & (center < edge)).any() or not (active & (center >= edge)).any()
+        cuts = active & (left + 0.3 * height < edge) & (right - 0.3 * height > edge)
+        if not empty and len(set(row[cuts])) < 2:
+            continue
+        if decode.drawn_at(image, round(edge)):
+            continue
+
+        order = indices[np.argsort(left[indices])]
+        ends = np.maximum.accumulate(right[order])[:-1]
+        starts = left[order[1:]]
+        gaps = (starts - ends >= decode.MOVE_WIDTH * height) & ((ends > edge) | (starts < edge))
+        candidates = []
+        for mid in (ends[gaps] + starts[gaps]) / 2:
+            support = set(row[active & (center < mid)]) & set(row[active & (center >= mid)])
+            if len(support) >= 2:
+                candidates.append((float(mid), len(support)))
+        if len(candidates) == 1:
+            mid, count = candidates[0]
+            # 空列需要超过半数有字行支持，避免把少量币种符号拆成一列。
+            if empty and count <= decode.MOVE_POOR * len(set(row[active])):
+                return columns
+            adjusted[i] = mid
+
+    if adjusted == columns or np.any(np.diff(adjusted) <= 0):
+        return columns
+    before = owners[row, np.searchsorted(columns[1:-1], center, side="right")]
+    after = owners[row, np.searchsorted(adjusted[1:-1], center, side="right")]
+    # 只允许把聚在一起的文字拆开，禁止将不同格已有的内容挤入同一格。
+    sources: dict[int, int] = {}
+    for src, dst in zip(before, after, strict=True):
+        if sources.setdefault(dst, src) != src:
+            return columns
+    for cell in cells:
+        cols = cell["column_nums"]
+        _, y, _, b = cell["bbox"]
+        cell["bbox"] = [adjusted[cols.start], y, adjusted[cols.stop], b]
+        cell["spans"] = []
+    for word, dst in zip(words, after, strict=True):
+        cells[dst]["spans"].append(word)
+    return adjusted

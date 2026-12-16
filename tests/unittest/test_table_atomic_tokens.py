@@ -111,6 +111,113 @@ def test_identical_object_payloads_are_not_deduplicated(atomic_content: str) -> 
     assert all(actual is expected for actual, expected in zip(matched[1], tokens, strict=True))
 
 
+@pytest.mark.parametrize(
+    ("case", "attempts", "recovered"),
+    [
+        ("separate", 2, True),
+        ("edge-overlap", 2, True),
+        ("actual-colspan", 1, False),
+        ("image-covers-line", 1, False),
+        ("empty-retry", 2, False),
+        ("wrong-split", 2, False),
+        ("extra-blank", 2, False),
+    ],
+)
+def test_image_cell_recovery(case: str, attempts: int, recovered: bool) -> None:
+    """用真实表线和图片、公式归属验证遮图重试，保留合法合并和未改善的原结构。"""
+    page = np.full((100, 200, 3), 255, np.uint8)
+    page[[0, 50, 99]] = 0
+    page[:, [0, 199]] = 0
+    page[: 50 if case == "actual-colspan" else 100, 100] = 0
+    page[15:30, 20:40] = [150, 30, 60]
+    page[60:90, 10:90] = 40
+    page[60:90, 110:190] = 70
+    table = {"type": BlockType.TABLE, "bbox": [0, 0, 200, 100]}
+    images = [(10, 60, 90, 90), (110, 60, 190, 90)]
+    if case == "edge-overlap":
+        images = [(10, 55, 101, 95), (99, 55, 190, 95)]
+    if case in {"actual-colspan", "image-covers-line"}:
+        images = [(10, 55, 190, 95)]
+    blocks = [[table, *({"type": BlockType.IMAGE, "bbox": box} for box in images)]]
+    formulas = [[{"bbox": (20, 15, 40, 30), "latex": LATEX}]]
+    original = np.asarray([_quad(r) for r in [*TWO_CELLS, (0, 50, 200, 100)]])
+    split = 140 if case == "wrong-split" else 100
+    candidate = np.asarray([_quad(r) for r in [*TWO_CELLS, (0, 50, split, 100), (split, 50, 200, 100)]])
+    if case == "extra-blank":
+        blocks[0].pop()
+    wired = Mock()
+    wired.detect.side_effect = [(original, original), None if case == "empty-retry" else (candidate, candidate)]
+    wired.render.return_value = "<table></table>"
+    ocr = Mock()
+    ocr.ocr.return_value = [[[_quad((130, 15, 160, 30)), ("header", 0.99)]]]
+    ctx = SimpleNamespace(table_ocr_model=ocr, wired_table_model=wired, lynx_table_model=Mock())
+    tables._apply_medium_table_recognition(ctx, blocks, formulas, [page])
+
+    ocr.ocr.assert_called_once()
+    assert wired.detect.call_count == attempts
+    ctx.lynx_table_model.detect.assert_not_called()
+    wired.render.assert_called_once()
+    rgb, geometry, tokens, atomic = wired.render.call_args.args
+    assert rgb is wired.detect.call_args_list[0].args[0]
+    assert np.array_equal(rgb, page)
+    assert geometry[0] is (candidate if recovered else original)
+    assert any(tokens[i][1].startswith("<eq>") for i in atomic)
+    if attempts == 2:
+        masked = wired.detect.call_args_list[1].args[0]
+        assert np.all(masked[60:90, 10:90] == 255)
+        assert np.array_equal(masked[:50], page[:50])
+        assert np.all(masked[:, 100] == 0)
+
+
+def test_image_mask_preserves_grid_without_extending_lines() -> None:
+    """图框压住表头横线和相邻竖线时保留原像素，真实跨列处的断线不能被接上。"""
+    rgb = np.full((1200, 700, 3), 255, np.uint8)
+    rgb[80:82] = 0
+    rgb[:900, 100:102] = 0
+    rgb[120:160, 140:180] = 30
+    original = rgb.copy()
+    lines = selection.LineMap.prepare(rgb, np.empty((0, 4, 2)))
+    masked = rgb.copy()
+    masked[75:1100, 96:450] = 255
+    lines.restore_lines(rgb, masked)
+    assert np.array_equal(rgb, original)
+    assert np.array_equal(masked[:, 100:102], original[:, 100:102])
+    assert np.array_equal(masked[80:82], original[80:82])
+    assert np.all(masked[120:160, 140:180] == 255)
+
+
+@pytest.mark.parametrize("case", ["split", "touch", "unrelated-empty", "lost-content", "true-border"])
+def test_image_split_review(case: str) -> None:
+    """185 行图纸内多切空列才复核，压线、无关空格和丢失文字归属均不能触发改选。"""
+    rgb = np.full((160, 300, 3), 255, np.uint8)
+    rgb[[0, 80, 159]] = 0
+    rgb[:, [0, 80, 220, 299]] = 0
+    rgb[90:150, 95:210] = 80
+    if case == "true-border":
+        rgb[80:, 170] = 0
+    image = (95, 90, 210, 150) if case != "touch" else (95, 90, 172, 150)
+    centers = [(40, 40), (150, 40), (260, 40), (40, 120), (150, 120), (260, 120)]
+    # 编号和说明包含多行，避免触发面向单行空格的双模型复核。
+    centers.extend([(40, 140), (260, 100), (260, 140)])
+    if case == "unrelated-empty":
+        centers[0] = (190, 120)
+    tokens = [[_quad((x - 5, y - 5, x + 5, y + 5)), str(i), 1.0] for i, (x, y) in enumerate(centers)]
+    header = [(0, 0, 80, 80), (80, 0, 220, 80), (220, 0, 300, 80)]
+    before = [*header, (0, 80, 80, 160), (80, 80, 170, 160), (170, 80, 220, 160), (220, 80, 300, 160)]
+    after = [*header, (0, 80, 80, 160), (80, 80, 220, 160), (220, 80, 300, 160)]
+    if case == "lost-content":
+        after[-2:] = [(80, 80, 300, 160)]
+    old, new = (np.asarray([_quad(r) for r in cells]) for cells in (before, after))
+    model = Mock()
+    model.detect.side_effect = [(old, old), (new, new)]
+    model.render.return_value = "<table></table>"
+    ctx = SimpleNamespace(wired_table_model=model, lynx_table_model=Mock())
+    selection.recognize_table(ctx, rgb, tokens, frozenset({4}), image_boxes={4: image})
+    assert model.detect.call_count == (1 if case in {"touch", "unrelated-empty"} else 2)
+    assert model.render.call_args.args[1][0] is (new if case == "split" else old)
+    ctx.lynx_table_model.detect.assert_not_called()
+
+
 @pytest.mark.parametrize("backend", ["UNet", "LynxTSR"])
 def test_image_beside_multiline_text(backend: str, monkeypatch: pytest.MonkeyPatch) -> None:
     """左右两格使用相同图片且输入逆序，真实框决定段落前后，不能把图片插在“稳定性”中间。"""

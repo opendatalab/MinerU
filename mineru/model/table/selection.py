@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
@@ -10,10 +11,13 @@ import numpy as np
 from docvortex.image import gray_image, morphology, resize_image
 from loguru import logger
 
+from ..ocr.image import mask_formula_regions_for_ocr_det
+
 if TYPE_CHECKING:
     from ...types import BBox
     from ..runtime.hybrid import HybridLocalModelContext
     from .rec.lynxtsr.main import LynxStructure
+    from .rec.unet_table.main import UnetTableModel
 
 __all__ = ["recognize_table"]
 
@@ -101,8 +105,8 @@ class LineMap:
         text_height = float(np.median(hi[:, 1] * scale - lo[:, 1] * scale)) if len(lo) else 12.0
         return cls(_lines(im), _lines(im.T.copy()).T, scale, max(2, round(0.3 * text_height)))
 
-    def conflict(self, cells: np.ndarray) -> float:
-        """计算穿格线占比。"""
+    def conflict(self, cells: np.ndarray, *, image_boxes: Collection[BBox] = ()) -> float:
+        """计算穿格线占比。复核含图表时排除图片内部，按同一文字尺度保留图框边缘的真实表线。"""
         lo, hi = _rects(cells)
         h, w = self.horizontal.shape
         inside = np.zeros((h, w), bool)
@@ -110,7 +114,23 @@ class LineMap:
         for (x, y), (r, b) in zip(np.rint(lo * self.scale).astype(int), np.rint(hi * self.scale).astype(int), strict=True):
             if r - x > 2 * gap and b - y > 2 * gap:
                 inside[max(0, y + gap) : max(0, b - gap), max(0, x + gap) : max(0, r - gap)] = True
+        for box in image_boxes:
+            x, y, r, b = np.rint(np.asarray(box) * self.scale).astype(int)
+            if r - x > 2 * gap and b - y > 2 * gap:
+                inside[max(0, y + gap) : max(0, b - gap), max(0, x + gap) : max(0, r - gap)] = False
         return max(float((inside & self.horizontal).sum(1).max() / w), float((inside & self.vertical).sum(0).max() / h))
+
+    def restore_lines(self, rgb: np.ndarray, masked: np.ndarray) -> None:
+        """遮罩可能压到格线，按原分辨率保留长横竖线所在行列的像素，不延长真实跨格处的断线。"""
+        if self.scale == 1:
+            rows = self.horizontal.mean(1) >= LONG_LINE_RATIO
+            columns = self.vertical.mean(0) >= LONG_LINE_RATIO
+        else:
+            grey = gray_image(rgb)
+            rows = _lines(grey).mean(1) >= LONG_LINE_RATIO
+            columns = _lines(grey.T.copy()).mean(1) >= LONG_LINE_RATIO
+        masked[rows] = rgb[rows]
+        masked[:, columns] = rgb[:, columns]
 
 
 def unet_quality(polygons: np.ndarray, ocr_boxes: np.ndarray, height: int, width: int) -> tuple[float, float]:
@@ -212,6 +232,65 @@ def _review_unet(u: Evidence, lynx: Evidence, count: int, conflict: float, *, st
     return choose("UNet", u, lynx, count)
 
 
+def _split_image_count(cells: np.ndarray, image_boxes: Collection[BBox], boxes: np.ndarray) -> int:
+    """仅统计被切出图内空格的图片。框跨过相邻格或表中其他位置有空格都不足以触发复核。"""
+    lo, hi = _rects(cells)
+    centers = (lo + hi) / 2
+    start, end = _rects(boxes)
+    words = (start + end) / 2
+    count = 0
+    for x, y, right, bottom in image_boxes:
+        area = (right - x) * (bottom - y)
+        overlap = np.maximum(0, np.minimum(hi, (right, bottom)) - np.maximum(lo, (x, y)))
+        parts = overlap.prod(axis=1) > 0.1 * area
+        if np.count_nonzero(parts) < 2:
+            continue
+        inside = ((centers >= (x, y)) & (centers <= (right, bottom))).all(axis=1)
+        for i in np.flatnonzero(parts & inside):
+            if not ((words >= lo[i] - 2) & (words <= hi[i] + 2)).all(axis=1).any():
+                count += 1
+                break
+    return count
+
+
+def _recover_image_cells(
+    model: UnetTableModel,
+    rgb: np.ndarray,
+    wired: tuple[np.ndarray, np.ndarray],
+    image_boxes: Collection[BBox],
+    lines: LineMap,
+    boxes: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """复核表线穿格导致的漏分，以及图内标注线造成的多余空格。两种情况共用一次遮图推理。"""
+    missed = lines.conflict(wired[0], image_boxes=image_boxes) >= LINE_ALERT
+    before = evidence(wired[0], boxes, lines.scale)
+    split_images = _split_image_count(wired[0], image_boxes, boxes) if before.empty else 0
+    if not missed and not split_images:
+        return wired
+
+    masked = mask_formula_regions_for_ocr_det(rgb, [{"bbox": bbox} for bbox in image_boxes])
+    lines.restore_lines(rgb, masked)
+    candidate = model.detect(masked)
+    if candidate is None or not accept_unet(candidate[0], boxes, *rgb.shape[:2]):
+        return wired
+    # 图框只用于触发复核，验收仍看完整原图，避免图框覆盖真表线时放过错误合并。
+    after = evidence(candidate[0], boxes, lines.scale, lines.conflict(candidate[0]))
+    if after.cut > before.cut or after.through >= LINE_ALERT:
+        return wired
+    if missed and after.occupied > before.occupied:
+        return candidate
+    # 消除误切只能减少空格，不能减少有效格或以遮掉真表线为代价。
+    if (
+        split_images
+        and after.occupied == before.occupied
+        and after.cells < before.cells
+        and after.through <= lines.conflict(wired[0])
+        and _split_image_count(candidate[0], image_boxes, boxes) < split_images
+    ):
+        return candidate
+    return wired
+
+
 def recognize_table(
     context: HybridLocalModelContext,
     rgb: np.ndarray,
@@ -220,7 +299,7 @@ def recognize_table(
     *,
     image_boxes: dict[int, BBox] | None = None,
 ) -> str:
-    """原图选定结构模型，最后只在原图上补读一次。"""
+    """原图选定结构模型，含图表必要时遮图复核 UNet，最后只在原图上补读一次。"""
     boxes = np.asarray([word[0] for word in tokens], dtype=float).reshape(-1, 4, 2)
     lines = LineMap.prepare(rgb, boxes)
     first, vertical = first_choice(lines, len(boxes))
@@ -253,6 +332,8 @@ def recognize_table(
                     other = evidence(wired[0], boxes, lines.scale, lines.conflict(wired[0]))
                     pick = choose(first, other, primary, len(boxes))
     if pick == "UNet" and wired is not None:
+        if image_boxes:
+            wired = _recover_image_cells(context.wired_table_model, rgb, wired, image_boxes.values(), lines, boxes)
         result = context.wired_table_model.render(rgb, wired, tokens, atomic, image_boxes=image_boxes)
         if result:
             return result

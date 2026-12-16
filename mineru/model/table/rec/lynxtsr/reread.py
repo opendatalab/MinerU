@@ -8,7 +8,8 @@ import numpy as np
 from docvortex.image import gray_image
 
 from ..cell_ocr import Box, ink_mask, recognize_lines, text_lines
-from .grid import order_text
+from ..cell_symbols import SymbolCell, recover_cell_symbols
+from .grid import align_columns, order_text
 
 
 def _pieces(grey: np.ndarray, box: Box, edges: np.ndarray) -> list[Box]:
@@ -56,6 +57,7 @@ def refine_cell_text(
         r, c = cell["row_nums"], cell["column_nums"]
         owners[r.start : r.stop, c.start : c.stop] = i
 
+    columns = align_columns(image, cells, rows, columns, owners)
     row_edges, col_edges = np.asarray(rows[1:-1]), np.asarray(columns[1:-1])
     spans = [list(cell["spans"]) for cell in cells]
     split_boxes, plans, heights = [], [], []
@@ -124,3 +126,50 @@ def refine_cell_text(
     for cell, original, recovered in zip(cells, spans, extra):
         cell["spans"] = original
         cell["cell text"] = order_text(original + recovered)
+
+    if not placeholders:
+        _reread_tall_spans(image, grey, cells, ocr_engine)
+        simple = {
+            i: SymbolCell(cell["row_nums"].start, cell["column_nums"].start, cell["cell text"], cell["bbox"])
+            for i, cell in enumerate(cells)
+            if len(cell["row_nums"]) == len(cell["column_nums"]) == 1
+        }
+        for i, text in recover_cell_symbols(grey, simple, text_height).items():
+            cells[i]["cell text"] = text
+
+
+def _reread_tall_spans(image: np.ndarray, grey: np.ndarray, cells: list[dict[str, Any]], ocr_engine: Any) -> None:
+    """纵向长框覆盖另一个已补出字的格子时，单独重读吸收整串文字的中心格。"""
+    recovered = np.asarray([not cell["spans"] and bool(cell["cell text"]) for cell in cells])
+    if not recovered.any():
+        return
+    rects = np.asarray([cell["bbox"] for cell in cells])
+    centers = (rects[:, 1] + rects[:, 3]) / 2
+    boxes, targets = [], []
+    for i, cell in enumerate(cells):
+        if len(cell["spans"]) != 1:
+            continue
+        token = cell["spans"][0]
+        x, y, r, b = token["bbox"]
+        if b - y < 1.5 * (r - x) or len(token["text"].strip()) < 2 or not y <= centers[i] <= b:
+            continue
+        mid = (x + r) / 2
+        covered = (rects[:, 0] <= mid) & (mid < rects[:, 2]) & (y <= centers) & (centers <= b)
+        if not (covered & recovered).any():
+            continue
+        lines = list(text_lines(grey, cell["bbox"], None))
+        if len(lines) != 1:
+            continue
+        # 保留框在格内的横向范围，避免把数字 1 等细竖笔画当作表线裁去。
+        left, top, right, bottom = lines[0]
+        left = max(0, round(rects[i, 0]) + 1, min(left, int(x)))
+        right = min(grey.shape[1], round(rects[i, 2]) - 1, max(right, int(np.ceil(r))))
+        if right > left:
+            boxes.append((left, top, right, bottom))
+            targets.append(cell)
+
+    results = recognize_lines(image, boxes, ocr_engine)
+    if results:
+        for cell, (text, score) in zip(targets, results, strict=True):
+            if text and score >= 0.6:
+                cell["cell text"] = text

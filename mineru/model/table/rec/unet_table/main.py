@@ -8,12 +8,14 @@ from typing import Any, Dict, List, Optional
 
 import numpy as np
 from docvortex.assets import calculate_contrast
+from docvortex.image import gray_image
 from loguru import logger
 
 from .....types import BBox
 from ....ocr.image import rgb_to_bgr
 from ....registry import small_model_repo
-from ..cell_ocr import side_image
+from ..cell_ocr import recognize_lines, side_image, text_lines
+from ..cell_symbols import SymbolCell, recover_cell_symbols
 from .table_recover import TableRecover
 from .table_structure_unet import TSRUnet
 from .utils import InputType, LoadImage
@@ -103,9 +105,11 @@ class WiredTableRecognition:
                     logi_points[idx_list],
                     time.perf_counter() - s,
                 )
-            cell_box_det_map, _ = match_ocr_cell(ocr_result, polygons, atomic_token_indices=atomic_token_indices)
+            cell_box_det_map, unmatched = match_ocr_cell(ocr_result, polygons, atomic_token_indices=atomic_token_indices)
             # 如果有识别框没有ocr结果，直接进行rec补充
             cell_box_det_map = self.fill_blank_rec(img, polygons, cell_box_det_map)
+            if unmatched and not atomic_token_indices and self.ocr_engine is not None:
+                self._recover_cross_cell_text(img, polygons, ocr_result, unmatched, cell_box_det_map)
             # 转换为中间格式，修正识别框坐标,将物理识别框，逻辑识别框，ocr识别框整合为dict，方便后续处理
             t_rec_ocr_list = self.transform_res(cell_box_det_map, polygons, logi_points)
             if image_boxes:
@@ -123,6 +127,17 @@ class WiredTableRecognition:
                 t_box_ocr["cell_idx"]: [ocr_box_and_text[1] for ocr_box_and_text in t_box_ocr["t_ocr_res"]]
                 for t_box_ocr in t_rec_ocr_list
             }
+            if not atomic_token_indices and ocr_result:
+                bounds = polygons[:, [0, 2]].reshape(-1, 4)
+                simple = {
+                    i: SymbolCell(row, col, "".join(cell_box_det_map.get(i, ())), bounds[i])
+                    for i, (row, last_row, col, last_col) in enumerate(logi_points)
+                    if row == last_row and col == last_col
+                }
+                heights = [abs(float(q[2][1] - q[0][1])) for q, text, _ in ocr_result if len(text) > 1]
+                text_height = float(np.median(heights)) if len(heights) >= 3 else None
+                for i, text in recover_cell_symbols(img, simple, text_height).items():
+                    cell_box_det_map[i] = [text]
             pred_html = plot_html_table(logi_points, cell_box_det_map, polygons)
             polygons = np.array(polygons).reshape(-1, 8)
             logi_points = np.array(logi_points)
@@ -132,6 +147,40 @@ class WiredTableRecognition:
             logging.warning(traceback.format_exc())
             return WiredTableOutput("", None, None, 0.0)
         return WiredTableOutput(pred_html, polygons, logi_points, elapse)
+
+    def _recover_cross_cell_text(
+        self,
+        image: np.ndarray,
+        polygons: np.ndarray,
+        tokens: list[list[Any]],
+        unmatched: list[list[Any]],
+        cells: dict[int, list[list[Any]]],
+    ) -> None:
+        """漏配框覆盖同一行多个格时，只有逐格结果能拼回整段文字才补入空格。"""
+        bounds = polygons[:, [0, 2]].reshape(-1, 4)
+        cx, cy = ((bounds[:, :2] + bounds[:, 2:]) / 2).T
+        heights = [abs(float(q[2][1] - q[0][1])) for q, _, _ in tokens]
+        height = float(np.median(heights)) if len(heights) >= 3 else None
+        grey = gray_image(image, color_order="bgr")
+        for quad, text, _ in unmatched:
+            points = np.asarray(quad).reshape(-1, 2)
+            left, top = points.min(0)
+            right, bottom = points.max(0)
+            indices = np.flatnonzero((cx >= left) & (cx <= right) & (cy >= top) & (cy <= bottom))
+            if len(indices) < 2 or bounds[indices, 1].max() >= bounds[indices, 3].min():
+                continue
+            indices = indices[np.argsort(cx[indices], kind="stable")]
+            blanks = [i for i in indices if not any(word[1].strip() for word in cells.get(i, []))]
+            lines = [list(text_lines(grey, bounds[i], height)) for i in blanks]
+            if not lines or any(len(line) != 1 for line in lines):
+                continue
+            results = recognize_lines(image, [line[0] for line in lines], self.ocr_engine)
+            if not results or not all(s and score >= 0.6 for s, score in results):
+                continue
+            extra = {i: [[polygons[i], s, score]] for i, (s, score) in zip(blanks, results, strict=True)}
+            whole = "".join(word[1] for i in indices for word in extra.get(i, cells.get(i, [])))
+            if "".join(whole.split()) == "".join(text.split()):
+                cells.update(extra)
 
     def transform_res(
         self,
