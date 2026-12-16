@@ -1,17 +1,6 @@
-# Use the official vllm image for gpu with Turing、Ampere、Ada Lovelace、Hopper、Blackwell architecture (7.5 <= Compute Capability <= 12.1)
-# The default base image uses vLLM 0.30.0 with CUDA 13.0. For CUDA 12.9 environments, switch to the commented cu129 image below.
-# Compute Capability version query (https://developer.nvidia.com/cuda-gpus)
-# support x86_64 architecture and ARM(AArch64) architecture
-FROM vllm/vllm-openai:v0.30.0
-# vLLM 0.30.0's CUDA 12.9 image fails to import torchvision on amd64 (https://github.com/vllm-project/vllm/issues/59057).
-# FROM vllm/vllm-openai:v0.29.0-cu129
-
-# Install libgl for opencv support
-RUN apt-get update && \
-    apt-get install -y \
-        libgl1 && \
-    apt-get clean && \
-    rm -rf /var/lib/apt/lists/*
+# The image's CUDA architecture list starts at 7.5 on amd64 and 8.0 on arm64 (https://developer.nvidia.com/cuda-gpus).
+# The base image includes Python 3.14, CUDA 13.2.1 and libgl1 for OpenCV.
+FROM vllm/vllm-openai:v0.35.0
 
 # Install MinerU 4 with Torch; reuse vLLM from the base image.
 RUN python3 -m pip install -U 'mineru[torch]>=4.0,<5' --break-system-packages && \

@@ -27,7 +27,9 @@ uv pip install -U "mineru[full]>=4.0,<5"
 
 Apple Silicon（macOS arm64）要求 `torch>=2.14.0,<3`，以启用 PP-OCRv6 文字检测的 MPS 优化。其他平台的 Torch 扩展仍要求 `torch>=2.7.0,<3`。
 
-Torch 扩展还要求 `transformers>=5.25.1,<6`。`full` 在 Linux 上要求 `vllm>=0.29.0,<0.36.0`，在 Windows 上要求 `lmdeploy>=0.17.0,<0.19`。Python 支持范围还应与这些依赖实际提供的 wheel 取交集。升级已有厂商环境前，先确认它是否属于[旧平台适配](../usage/compatibility.md)。
+Torch 扩展还要求 `transformers>=5.25.1,<6`。`full` 和 `all` 在 Linux 上要求 `vllm>=0.35.0,<0.36.0`，在 Windows 上要求 `lmdeploy>=0.17.0,<0.19`。
+
+Linux 和 WSL2 使用 vLLM 0.35.0 官方 NVIDIA 预编译包时，驱动需支持 CUDA 13。该版本与 MinerU 共用环境时，Transformers 的可选范围为 `>=5.25.1,<5.26.0`。Python 版本还需匹配各依赖提供的 wheel。升级已有厂商环境前，先确认它是否属于[旧平台适配](../usage/compatibility.md)。
 
 Apple Silicon 的默认 VLM 是 llama.cpp。
 

@@ -82,6 +82,19 @@ def test_torch_version_by_platform(platform: str, machine: str, minimum: str) ->
     assert active == [SpecifierSet(f">={minimum},<3")]
 
 
+def test_linux_vllm_matches_docker_images() -> None:
+    """国内外镜像应使用同一版 vLLM，且与 Linux full 的依赖范围一致。"""
+    root = Path(__file__).resolve().parents[2]
+    extras = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["project"]["optional-dependencies"]
+    vllm = next(req for req in map(Requirement, extras["full"]) if req.name == "vllm")
+    assert vllm.marker is not None and vllm.marker.evaluate({"sys_platform": "linux"})
+    assert vllm.specifier == SpecifierSet(">=0.35.0,<0.36.0")
+    for region in ("global", "china"):
+        dockerfile = (root / "docker" / region / "Dockerfile").read_text(encoding="utf-8")
+        image = next(line for line in dockerfile.splitlines() if line.startswith("FROM "))
+        assert image.endswith("vllm/vllm-openai:v0.35.0")
+
+
 @pytest.mark.parametrize("platform", ["windows", "linux", "macos-intel"])
 def test_runtime_and_magika_distribution_identity(platform: str) -> None:
     """求解成功后仍拒绝共享模块的发行包冲突及旧 Magika 依赖。"""

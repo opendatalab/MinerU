@@ -10,7 +10,9 @@
 docker build -t mineru:4 -f docker/china/Dockerfile .
 ```
 
-Dockerfile 安装 `mineru[torch]>=4.0,<5`，并复用基础镜像自带的 vLLM。默认镜像使用 vLLM 0.30.0 和 CUDA 13.0。需要 CUDA 12.9 时，注释掉默认的 `FROM` 行，取消 `v0.29.0-cu129` 行的注释，并确保主机驱动支持所选运行时。
+国内和国际 Dockerfile 均使用 vLLM 0.35.0 基础镜像，内含 Python 3.14 和 CUDA 13.2.1。请确认宿主机的 NVIDIA 驱动支持该运行时。构建时安装 `mineru[torch]>=4.0,<5`，复用镜像自带的 vLLM。
+
+仍需 CUDA 12.9 的旧环境可参考 [MinerU 4.4.6 的 Dockerfile](https://github.com/opendatalab/MinerU/blob/mineru-4.4.6-released/docker/china/Dockerfile)，选用 `v0.29.0-cu129` 并将安装版本固定为 `mineru[torch]==4.4.6`。
 
 构建时明确下载 Torch 小模型和 vLLM 原始权重，运行时也固定 `MINERU_MODEL_SMALL_BACKEND=torch`、`MINERU_MODEL_VLM_ENGINE=vllm`。这允许无 GPU 构建机准备正确的权重，实际推理仍需要匹配的 GPU。国内 Dockerfile 使用 ModelScope，国际版本使用 Hugging Face。
 
