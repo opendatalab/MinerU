@@ -35,8 +35,8 @@ class LynxTSR:
 
     def __init__(self, splitter: str, head: str, ocr_engine: Any, *, small_backend: str | None = None):
         """初始化分隔线模型、合并头和补读依赖。"""
-        self.splitter = table_ort_session(splitter, small_backend=small_backend)
-        self.head = table_ort_session(head, small_backend=small_backend)
+        self.splitter = table_ort_session(splitter, small_backend=small_backend, model_kind="lynxtsr_splitter")
+        self.head = table_ort_session(head, small_backend=small_backend, model_kind="lynxtsr_head")
         self.ocr_engine = ocr_engine
 
     def _grid(self, rgb: np.ndarray) -> tuple[np.ndarray, list[float], list[float]]:

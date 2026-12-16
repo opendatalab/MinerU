@@ -170,7 +170,7 @@ def test_invalid_device_fails_before_session_creation(monkeypatch: pytest.Monkey
 
 
 def test_all_table_wrappers_use_shared_factory(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """UNet 和 LynxTSR 的三个会话都必须经过同一个 provider 决策。"""
+    """三个会话复用表格工厂，显式区分模型角色，不依赖权重文件名。"""
     from mineru.model.table.rec.lynxtsr import main as lynx
     from mineru.model.table.rec.unet_table import utils
 
@@ -183,7 +183,7 @@ def test_all_table_wrappers_use_shared_factory(monkeypatch: pytest.MonkeyPatch, 
     utils.OrtInferSession({"model_path": str(path)})
     assert factory.call_count == 3
     assert all(call.args == (str(path),) for call in factory.call_args_list)
-    assert [call.kwargs.get("model_kind") for call in factory.call_args_list] == [None, None, "unet"]
+    assert [call.kwargs["model_kind"] for call in factory.call_args_list] == ["lynxtsr_splitter", "lynxtsr_head", "unet"]
 
 
 @pytest.mark.parametrize("explicit", [False, True])
@@ -251,14 +251,16 @@ def test_onnx_unet_preserves_options_profile_and_dml_lock(monkeypatch: pytest.Mo
     native.disable_fallback.assert_called_once()
 
 
+@pytest.mark.parametrize("kind", ["unet", "lynxtsr_splitter", "lynxtsr_head"])
 @pytest.mark.parametrize("legacy_device", ["cpu", "auto", "cuda"])
-def test_torch_unet_retains_legacy_table_device(monkeypatch: pytest.MonkeyPatch, legacy_device: str) -> None:
+def test_torch_tables_retain_legacy_table_device(monkeypatch: pytest.MonkeyPatch, legacy_device: str, kind: str) -> None:
+    """Torch 栈的 ONNX 表格会话保留原有 CPU/CUDA 策略。"""
     monkeypatch.setenv("MINERU_TABLE_DEVICE", legacy_device)
     monkeypatch.setattr(onnx_device, "resolve_onnx_device", Mock(side_effect=AssertionError("ONNX selection")))
     monkeypatch.setattr(onnx.ort, "get_available_providers", lambda: ["CUDAExecutionProvider", "CPUExecutionProvider"])
     factory = Mock(return_value=SimpleNamespace(get_providers=lambda: ["CPUExecutionProvider"]))
     monkeypatch.setattr(onnx.ort, "InferenceSession", factory)
-    onnx.table_ort_session("unet.onnx", small_backend="torch", model_kind="unet")
+    onnx.table_ort_session("table.onnx", small_backend="torch", model_kind=kind)
     assert factory.call_args.kwargs["providers"][0][0] == (
         "CPUExecutionProvider" if legacy_device == "cpu" else "CUDAExecutionProvider"
     )

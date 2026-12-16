@@ -103,8 +103,11 @@ def test_factory_uses_attached_plugin_without_provider_override(monkeypatch: pyt
     native.disable_fallback.assert_called_once()
 
 
+@pytest.mark.parametrize("kind", ["unet", "lynxtsr_splitter"])
 @pytest.mark.parametrize("failure", ["plugin_missing", "vulkan_error", "exception", "silent"])
-def test_gpu_failure_uses_clean_cpu_options(monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
+def test_gpu_failure_uses_clean_cpu_options(monkeypatch: pytest.MonkeyPatch, failure: str, kind: str) -> None:
+    """表格模型的 WebGPU 会话初始化失败时，CPU 重建保留线程和分析选项，清除插件绑定。"""
+
     def attach(opts: object, descriptor: object) -> None:
         opts.add_session_config_entry("test.plugin", "attached")
         if failure == "plugin_missing":
@@ -123,10 +126,10 @@ def test_gpu_failure_uses_clean_cpu_options(monkeypatch: pytest.MonkeyPatch, fai
     options.inter_op_num_threads = 3
     options.enable_cpu_mem_arena = False
     options.enable_profiling = True
-    options.profile_file_prefix = "unet-profile"
+    options.profile_file_prefix = f"{kind}-profile"
     assert (
         onnx.ort_session(
-            "unet.onnx", model_kind="unet", selection=OnnxSelection("gpu", device(), backend="webgpu"), sess_options=options
+            "table.onnx", model_kind=kind, selection=OnnxSelection("gpu", device(), backend="webgpu"), sess_options=options
         )
         is cpu
     )
@@ -134,16 +137,21 @@ def test_gpu_failure_uses_clean_cpu_options(monkeypatch: pytest.MonkeyPatch, fai
     assert fallback is not options
     assert (fallback.intra_op_num_threads, fallback.inter_op_num_threads) == (2, 3)
     assert not fallback.enable_cpu_mem_arena
-    assert fallback.enable_profiling and fallback.profile_file_prefix == "unet-profile"
+    assert fallback.enable_profiling and fallback.profile_file_prefix == f"{kind}-profile"
     with pytest.raises(RuntimeError):
         fallback.get_session_config_entry("test.plugin")
     save.assert_not_called()
 
 
-def test_linux_routes_only_five_models(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_linux_models_share_webgpu_selection(monkeypatch: pytest.MonkeyPatch) -> None:
+    """LynxTSR 切分复用已有 WebGPU 决策，合并头留在 CPU，两个阶段都不重新选型。"""
+    from mineru.model.table.rec.lynxtsr.main import LynxTSR
+
     monkeypatch.setattr(onnx, "sys", SimpleNamespace(platform="linux"))
     select = Mock(return_value=OnnxSelection("gpu", device(), backend="webgpu"))
-    factory = Mock(return_value=SimpleNamespace(get_providers=lambda: [webgpu.WEBGPU_PROVIDER]))
+    gpu = SimpleNamespace(get_providers=lambda: [webgpu.WEBGPU_PROVIDER, "CPUExecutionProvider"])
+    cpu = SimpleNamespace(get_providers=lambda: ["CPUExecutionProvider"])
+    factory = Mock(side_effect=lambda *args, **kwargs: gpu if kwargs["adapter"] is not None else cpu)
     monkeypatch.setattr(get_config().model, "small_backend", "onnx")
     monkeypatch.setattr(onnx_device, "resolve_onnx_device", select)
     monkeypatch.setattr(onnx, "create_ort_session", factory)
@@ -151,7 +159,11 @@ def test_linux_routes_only_five_models(monkeypatch: pytest.MonkeyPatch) -> None:
         onnx.ort_session("test.onnx", model_kind=kind)
         assert factory.call_args.kwargs["adapter"] == device()
     assert select.call_count == 1
-    for kind in ("", "seal_det", "table", "lynxtsr", "mfr_tail_cpu"):
+    monkeypatch.setenv("MINERU_TABLE_DEVICE", "cpu")
+    lynx = LynxTSR("split.onnx", "head.onnx", None, small_backend="onnx")
+    assert lynx.splitter is gpu and lynx.head is cpu
+    assert factory.call_args_list[-2].kwargs["adapter"] == device()
+    for kind in ("", "seal_det", "table", "mfr_tail_cpu"):
         onnx.ort_session("test.onnx", model_kind=kind)
         assert factory.call_args.kwargs["adapter"] is None
     assert select.call_count == 1

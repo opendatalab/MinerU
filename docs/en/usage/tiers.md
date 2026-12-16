@@ -49,7 +49,9 @@ The base package installs DirectML on Windows x64 and the Vulkan-backed WebGPU p
 
 Valid automatic choices can be saved to configuration. Set `model.onnx_device` back to auto and restart to recalibrate. Hardware changes invalidate old performance evidence; explicit or saved cpu choices are not overwritten when a discrete GPU is later connected. First calibration may download the recognition model; `hardware info` does not trigger it.
 
-ONNX layout, OCR recognition, MFR, and UNet share device selection. Ordinary OCR detection uses CPU on Windows and may use WebGPU on Linux; seal detection and LynxTSR use CPU. GPU MFR handles full batches of eight, with remaining tails on CPU. The old `MINERU_TABLE_DEVICE` does not override ONNX UNet; Torch table models retain their CPU/CUDA policy. This ONNX path does not require manually replacing the runtime with `onnxruntime-gpu`.
+ONNX layout, OCR recognition, MFR, and UNet share device selection. Ordinary OCR detection uses the CPU on Windows and can use WebGPU on Linux. Seal detection uses the CPU. GPU MFR handles full batches of eight, with smaller batches on the CPU.
+
+The LynxTSR splitter follows the same ONNX device selection and can use DirectML on Windows or WebGPU on Linux. The merge head always runs on the CPU in the ONNX stack. ONNX UNet and LynxTSR ignore `MINERU_TABLE_DEVICE` and require no `onnxruntime-gpu` installation. Torch table models retain their CPU/CUDA policy.
 
 Intel XPU is excluded from automatic LMDeploy selection. Linux prefers an installed XPU-compatible vLLM and otherwise falls back to llama.cpp; Windows uses llama.cpp.
 

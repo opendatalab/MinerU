@@ -164,10 +164,13 @@ GPU 开放全部四档；CPU 至少 12 核开放到 Standard，至少 4 核开�
 |---|---|---|
 | layout / OCR rec / MFR / UNet | GPU | GPU |
 | 普通 OCR det | CPU | GPU |
-| 印章检测 / LynxTSR | CPU | CPU |
+| LynxTSR 切分（`eyes_splitter.onnx`） | GPU | GPU |
+| LynxTSR 合并（`head.onnx`） / 印章检测 | CPU | CPU |
 
 普通文字检测和印章检测在模型入口通过 `ocr_det` / `seal_det` 明确区分。
-UNet 与其他模型共享 `RuntimeDevice` 中的 ONNX 选型，不单独测速；ONNX 栈的 UNet 不受旧 `MINERU_TABLE_DEVICE` 覆盖。
+UNet 和 LynxTSR 切分模型共享 `RuntimeDevice` 中的 ONNX 选型，不单独测速。
+选中 CPU 或 GPU 会话初始化失败时，切分模型使用 CPU。Windows 上的切分模型沿用 ORT 默认的 DirectML metacommands 设置。
+ONNX 栈的 UNet 和 LynxTSR 不受 `MINERU_TABLE_DEVICE` 覆盖。
 Torch 栈中的表格仍使用其原有 CPU/CUDA 策略。旧实验引擎和实验开关已经移除。
 
 | 厂商 | layout | MFR | rec | UNet |

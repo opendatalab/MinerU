@@ -273,8 +273,10 @@ def test_unet_first_model_shares_selection_and_persistence(
     expected: str,
 ) -> None:
     from mineru.model.runtime import onnx, onnx_calibration
+    from mineru.model.table.rec.lynxtsr.main import LynxTSR
     from mineru.model.table.rec.unet_table.table_structure_unet import TSRUnet
 
+    monkeypatch.setattr(onnx, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setattr(settings.get_config().model, "onnx_device", requested)
     config_file.write_text(f"model:\n  onnx_device: {requested}\n  source: local\n", encoding="utf-8")
     monkeypatch.setenv("MINERU_TABLE_DEVICE", "cpu" if expected == "gpu" else "cuda")
@@ -294,6 +296,12 @@ def test_unet_first_model_shares_selection_and_persistence(
     onnx.ort_session("layout.onnx", model_kind="layout")
     onnx.ort_session("rec.onnx", model_kind="ocr_rec")
     assert all(call.kwargs["providers"][0][0] == provider for call in factory.call_args_list)
+    lynx = LynxTSR("split.onnx", "head.onnx", None, small_backend="onnx")
+    assert lynx.splitter.get_providers()[0] == provider
+    assert lynx.head.get_providers() == ["CPUExecutionProvider"]
+    if expected == "gpu":
+        assert isinstance(lynx.splitter, onnx.DirectMLSession)
+        assert factory.call_args_list[-2].kwargs["providers"][0] == ("DmlExecutionProvider", {"device_id": 7})
     assert discover.call_count == (0 if requested == "cpu" else 1)
     assert measure.call_count == (1 if requested == "auto" and uma else 0)
     if measure.called:
@@ -301,6 +309,29 @@ def test_unet_first_model_shares_selection_and_persistence(
     if expected == "gpu":
         assert factory.call_args_list[0].kwargs["providers"][0][1] == {"device_id": 7, "disable_metacommands": "true"}
     assert yaml.safe_load(config_file.read_text())["model"] == {"onnx_device": expected, "source": "local"}
+
+
+@pytest.mark.parametrize("silent_cpu", [False, True])
+def test_lynxtsr_splitter_dml_failure_preserves_auto(
+    config_file: Path, monkeypatch: pytest.MonkeyPatch, silent_cpu: bool
+) -> None:
+    """切分模型首次创建 DML 失败或被 ORT 静默降级时回退 CPU，合并头不重试 GPU，也不保存 GPU 偏好。"""
+    from mineru.model.runtime import onnx
+    from mineru.model.table.rec.lynxtsr.main import LynxTSR
+
+    monkeypatch.setattr(onnx, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(policy, "discover_gpus", lambda **_: (adapter(uma=False),))
+    cpu = SimpleNamespace(get_providers=lambda: ["CPUExecutionProvider"])
+    factory = Mock(side_effect=[cpu if silent_cpu else RuntimeError("DML init failed"), cpu, cpu])
+    monkeypatch.setattr(onnx.ort, "InferenceSession", factory)
+    model = LynxTSR("split.onnx", "head.onnx", None, small_backend="onnx")
+    assert model.splitter is cpu and model.head is cpu
+    assert [(call.args[0], call.kwargs["providers"][0][0]) for call in factory.call_args_list] == [
+        ("split.onnx", "DmlExecutionProvider"),
+        ("split.onnx", "CPUExecutionProvider"),
+        ("head.onnx", "CPUExecutionProvider"),
+    ]
+    assert yaml.safe_load(config_file.read_text())["model"]["onnx_device"] == "auto"
 
 
 @pytest.fixture

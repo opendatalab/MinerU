@@ -175,8 +175,10 @@ def ort_session(
     selection: OnnxSelection | None = None,
     sess_options: ort.SessionOptions | None = None,
 ) -> ort.InferenceSession | DirectMLSession | WebGPUSession:
-    """Route supported models through DML/ WebGPU; detection is GPU-eligible only on Linux."""
-    eligible = model_kind in {"layout", "ocr_rec", "mfr", "unet"} or (model_kind == "ocr_det" and sys.platform == "linux")
+    """按模型和平台复用 ONNX 设备选型，未启用加速的模型直接使用 CPU。"""
+    eligible = model_kind in {"layout", "ocr_rec", "mfr", "unet", "lynxtsr_splitter"} or (
+        model_kind == "ocr_det" and sys.platform == "linux"
+    )
     selection_threads = intra_op_num_threads
     if selection_threads <= 0 and sess_options is not None:
         selection_threads = sess_options.intra_op_num_threads
@@ -231,11 +233,11 @@ def table_ort_session(
     small_backend: str | None = None,
     model_kind: str = "",
 ) -> ort.InferenceSession | DirectMLSession | WebGPUSession:
-    """ONNX 栈的 UNet 复用统一设备选择；其他表格保留原有 CPU/CUDA 策略。"""
+    """ONNX 栈按模型角色分配设备，Torch 栈保留表格原有的 CPU/CUDA 策略。"""
     onnx_backend = resolve_model_backend(small_backend) == "onnx"
-    unified_unet = onnx_backend and model_kind == "unet"
+    unified_onnx = onnx_backend and model_kind in {"unet", "lynxtsr_splitter", "lynxtsr_head"}
     device = "cpu"
-    if not unified_unet:
+    if not unified_onnx:
         device = os.getenv("MINERU_TABLE_DEVICE", "auto").strip().lower()
         if device not in {"auto", "cpu", "cuda"}:
             raise ValueError("MINERU_TABLE_DEVICE must be 'auto', 'cpu' or 'cuda'")
@@ -250,8 +252,8 @@ def table_ort_session(
         Path(profile_dir).mkdir(parents=True, exist_ok=True)
         opts.enable_profiling = True
         opts.profile_file_prefix = str(Path(profile_dir) / f"{Path(model_path).stem}-{os.getpid()}")
-    if unified_unet:
-        return ort_session(model_path, model_kind="unet", sess_options=opts)
+    if unified_onnx:
+        return ort_session(model_path, model_kind=model_kind, sess_options=opts)
     providers = ort_providers()
     use_cuda = False
     if device != "cpu":
