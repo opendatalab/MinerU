@@ -119,13 +119,13 @@ def test_webui_command_rejects_unsupported_version(monkeypatch: pytest.MonkeyPat
     assert getattr(error.value, "exit_code", None) == 1
 
 
-@pytest.mark.parametrize("version", ["6.20.0", "6.21.0", "6.27.0", "6.30.0", "7.0.0"])
+@pytest.mark.parametrize("version", ["6.21.0", "6.31.0", "6.32.0", "6.33.0", "7.0.0"])
 def test_webui_version_check_matches_package_requirement(monkeypatch: pytest.MonkeyPatch, version: str) -> None:
     """发行依赖与启动校验接受相同的版本区间，覆盖最低支持版本及两个边界。"""
     project = tomllib.loads((Path(__file__).parents[2] / "webui" / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     requirement = next(Requirement(item) for item in project["dependencies"] if item.startswith("gradio"))
     supported = version in requirement.specifier
-    assert supported == (version in {"6.21.0", "6.27.0", "6.30.0"})
+    assert supported == (version in {"6.32.0", "6.33.0"})
     monkeypatch.setattr(webui_command, "version", Mock(return_value=version))
     if supported:
         webui_command._require_gradio_dependencies()

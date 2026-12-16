@@ -18,7 +18,7 @@ classifiers = [
 ]
 dependencies = [
     "mineru==4.4.6",
-    "gradio>=6.21,<7",
+    "gradio>=6.32,<7",
     "beautifulsoup4>=4.13.5,<5",
     "tinycss2>=1.5.1,<2",
 ]
