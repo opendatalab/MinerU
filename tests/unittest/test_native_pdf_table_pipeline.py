@@ -51,7 +51,7 @@ def test_flash_ocr_projects_table_text(
     monkeypatch.setattr(hybrid_runtime, "run_ocr_inference", MagicMock(return_value=[[]]))
     monkeypatch.setattr(pdf_tables, "project_ocr_table_text", MagicMock(return_value="OCR TABLE"))
     context = MagicMock()
-    context.get_ocr_model.return_value = SimpleNamespace(ocr=object())
+    context.table_ocr_model = SimpleNamespace(ocr=object())
     model_list = [[{"type": BlockType.TABLE, "bbox": [0.1, 0.1, 0.9, 0.9]}]]
     image = Image.new("RGB", (100, 100), "white")
     try:
@@ -64,6 +64,8 @@ def test_flash_ocr_projects_table_text(
         image.close()
 
     assert model_list[0][0]["content"] == "OCR TABLE"
+    assert hybrid_runtime.run_ocr_inference.call_args.args[0] is context.table_ocr_model.ocr
+    context.get_ocr_model.assert_not_called()
 
 
 def test_medium_native_table_priority_accepts_html_and_removes_internal_text_and_formulas(

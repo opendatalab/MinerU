@@ -50,15 +50,18 @@ def ocr_comparison(args: argparse.Namespace) -> dict[str, Any]:
 
     from mineru.model.ocr.pp_ocr_v6_onnx import PPOCRv6ONNX
     from mineru.model.ocr.pytorch_paddle import PytorchPaddleOCR
+    from mineru.model.ocr.resources import ocr_detector
     from mineru.model.registry import MINERU_4_MODELS_ONNX
 
     torch.set_num_threads(2)
     lang = "seal" if args.kind == "seal" else "ch"
     started = time.perf_counter()
-    reference = PytorchPaddleOCR(lang=lang, device="cpu")
+    table = args.kind == "table-ocr"
+    options = {"det_db_box_thresh": 0.5, "det_db_unclip_ratio": 1.6, "enable_merge_det_boxes": False} if table else {}
+    reference = PytorchPaddleOCR(lang=lang, device="cpu", table_ocr=table, **options)
     repo = MINERU_4_MODELS_ONNX
-    detector = repo.seal_det if lang == "seal" else repo.ocr_det
-    candidate = PPOCRv6ONNX(str(detector.local_path()), str(repo.ocr_rec.local_path()), lang=lang)
+    detector = ocr_detector(repo, lang, table=table)
+    candidate = PPOCRv6ONNX(str(detector.local_path()), str(repo.ocr_rec.local_path()), lang=lang, **options)
     report: dict[str, Any] = {"initialization_seconds": time.perf_counter() - started, "samples": []}
     float64_reference = None
     for sample_index, path in enumerate(args.inputs):
@@ -264,7 +267,7 @@ def main() -> None:
     from mineru.config import get_config
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("kind", choices=["ocr", "seal", "mfr", "layout", "parse"])
+    parser.add_argument("kind", choices=["ocr", "table-ocr", "seal", "mfr", "layout", "parse"])
     parser.add_argument("inputs", type=Path, nargs="+")
     parser.add_argument("--models-dir", type=Path, default=Path("output/model-migration/models"))
     parser.add_argument("--output-dir", type=Path, required=True)
@@ -283,6 +286,7 @@ def main() -> None:
     get_config().llm_aided.features.cross_page_table_cell_merge = False
     operations = {
         "ocr": ocr_comparison,
+        "table-ocr": ocr_comparison,
         "seal": ocr_comparison,
         "mfr": formula_comparison,
         "layout": layout_comparison,

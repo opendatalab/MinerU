@@ -15,6 +15,7 @@ if TYPE_CHECKING:
     from ....model.vlm.contracts import VlmPredictor
     from ....model.vlm.text_recognition import TextRecognitionResult
     from .inline_recognition import InlineRecognitionBatch
+    from .tables import TableDetections
 
 import numpy as np
 from docvortex.assets import image_size as _normalize_page_size
@@ -140,6 +141,7 @@ def _process_flash_ocr(
     images_layout_res: list[list[dict[str, Any]]],
     *,
     np_images: list[np.ndarray] | None = None,
+    table_detections: TableDetections | None = None,
 ) -> list[list[dict[str, Any]]]:
     """使用本地 OCR 为 Flash layout block 填充正文和表格内容。"""
     from .ocr import _apply_ocr_rec_results, _ocr_det
@@ -183,6 +185,7 @@ def _process_flash_ocr(
         images_list,
         model_list,
         local_model_context,
+        **({"table_detections": table_detections} if table_detections else {}),
     )
     return model_list
 
@@ -200,6 +203,7 @@ def _process_text_and_formulas(
     page_vector_geometries: list[PDFPageVectorGeometry | None] | None = None,
     page_snapshots: PageSnapshotCache | None = None,
     np_images: list[np.ndarray] | None = None,
+    table_detections: TableDetections | None = None,
     recognized_inline_formulas: list[list[dict[str, Any]]] | None = None,
 ) -> list[list[dict[str, Any]]]:
     """在当前窗口内完成 OCR、公式、原生文本及 block 行信息回填。"""
@@ -267,6 +271,7 @@ def _process_text_and_formulas(
                 model_list,
                 inline_formula_list,
                 np_images,
+                table_detections,
             )
         # 将行间公式span回填入block
         _apply_medium_display_formula_results(
@@ -338,6 +343,7 @@ class _WindowInputs:
     page_snapshots: PageSnapshotCache | None = None
     inline_recognition: InlineRecognitionBatch | None = None
     inline_outputs: list[TextRecognitionResult] | None = None
+    table_detections: TableDetections | None = None
 
     def close(self) -> None:
         """推理及回填真正退出后关闭图片，仅清除本层拥有的容器。"""
@@ -350,6 +356,7 @@ class _WindowInputs:
         finally:
             self.inline_outputs = None
             self.inline_recognition = None
+            self.table_detections = None
             self.images_list.clear()
             self.images_pil_list.clear()
             self.np_images.clear()
@@ -378,6 +385,7 @@ def _prepare_pdf_window(
     images_pil_list = []
     np_images = []
     table_items = []
+    table_detections = None
     page_text_geometries: list[PDFPageTextGeometry | None] | None = None
     page_vector_geometries: list[PDFPageVectorGeometry | None] | None = None
     page_snapshots: PageSnapshotCache | None = None
@@ -412,10 +420,10 @@ def _prepare_pdf_window(
 
         # 使用小模型layout时对layout的表格做旋转检测
         if effort in ["flash", "medium", "high"]:
-            table_items = _collect_table_items(images_layout_res, np_images)
+            table_items = _collect_table_items(images_layout_res, np_images, use_ocr_crop=effort in {"flash", "medium"})
             if table_items:
                 with stage_timer("pdf.table_orientation"):
-                    _apply_table_orientations(
+                    table_detections = _apply_table_orientations(
                         table_items,
                         parse_mode,
                         window_pages,
@@ -486,6 +494,7 @@ def _prepare_pdf_window(
             page_text_geometries,
             page_vector_geometries,
             page_snapshots=page_snapshots,
+            table_detections=table_detections if effort in {"flash", "medium"} else None,
         )
     except BaseException:
         try:
@@ -571,6 +580,7 @@ def _finish_pdf_window(
             local_model_context,
             images_layout_res,
             np_images=np_images,
+            **({"table_detections": state.table_detections} if state.table_detections else {}),
         )
         # Flash OCR 在表内对象清理后复用统一公式编号合并，确保视觉裁图包含编号区域。
         for page_model_list in window_model_list:
@@ -588,6 +598,7 @@ def _finish_pdf_window(
             page_vector_geometries=state.page_vector_geometries,
             **({"page_snapshots": state.page_snapshots} if state.page_snapshots is not None else {}),
             np_images=np_images,
+            **({"table_detections": state.table_detections} if state.table_detections else {}),
             **inline_options,
         )
 

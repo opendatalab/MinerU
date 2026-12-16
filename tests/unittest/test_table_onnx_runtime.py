@@ -1,16 +1,14 @@
 """表格 CUDA provider 的自动选择、显式覆盖、回退与 CPU 模型边界。"""
 
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
-from pathlib import Path
-
-from mineru.model.runtime import onnx_device
-from mineru.config import get_config
 
 import pytest
 
+from mineru.config import get_config
+from mineru.model.runtime import onnx, onnx_device
 from mineru.model.runtime.gpu import classify_d3d12_gpu, with_gpu_classification
-from mineru.model.runtime import onnx
 
 
 @pytest.fixture(autouse=True)
@@ -172,18 +170,16 @@ def test_invalid_device_fails_before_session_creation(monkeypatch: pytest.Monkey
 
 
 def test_all_table_wrappers_use_shared_factory(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """分类、有线和无线表格三个实际入口都必须经过同一个 provider 决策。"""
-    from mineru.model.table.cls import paddle_table_cls
-    from mineru.model.table.rec.slanet_plus import table_structure_utils
+    """UNet 和 LynxTSR 的三个会话都必须经过同一个 provider 决策。"""
+    from mineru.model.table.rec.lynxtsr import main as lynx
     from mineru.model.table.rec.unet_table import utils
 
     path = tmp_path / "table.onnx"
     path.touch()
     factory = Mock()
-    for module in (paddle_table_cls, table_structure_utils, utils):
+    for module in (lynx, utils):
         monkeypatch.setattr(module, "table_ort_session", factory)
-    paddle_table_cls.PaddleTableClsModel(model_path=str(path))
-    table_structure_utils.OrtInferSession({"model_path": str(path)})
+    lynx.LynxTSR(str(path), str(path), None)
     utils.OrtInferSession({"model_path": str(path)})
     assert factory.call_count == 3
     assert all(call.args == (str(path),) for call in factory.call_args_list)
@@ -194,8 +190,7 @@ def test_all_table_wrappers_use_shared_factory(monkeypatch: pytest.MonkeyPatch, 
 def test_table_structure_entrypoints_use_shared_threads(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, explicit: bool
 ) -> None:
-    """真实结构模型入口保留配置字典和显式线程，两个包装器共用环境与默认策略。"""
-    from mineru.model.table.rec.slanet_plus.table_structure import TableStructurer
+    """UNet 入口保留配置字典和显式线程。"""
     from mineru.model.table.rec.unet_table.table_structure_unet import TSRUnet
 
     monkeypatch.setenv("MINERU_TABLE_DEVICE", "cpu")
@@ -213,10 +208,9 @@ def test_table_structure_entrypoints_use_shared_threads(
     )
     factory = Mock(return_value=session)
     monkeypatch.setattr(onnx.ort, "InferenceSession", factory)
-    TableStructurer(config)
     TSRUnet(config)
     assert config == original
-    assert factory.call_count == 2
+    assert factory.call_count == 1
     for call in factory.call_args_list:
         opts = call.kwargs["sess_options"]
         assert (opts.intra_op_num_threads, opts.inter_op_num_threads) == ((2, 1) if explicit else (8, 3))

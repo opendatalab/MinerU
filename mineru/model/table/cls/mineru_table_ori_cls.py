@@ -2,7 +2,7 @@
 
 from collections import defaultdict
 import inspect
-from typing import List, Dict
+from typing import Any, Dict, List
 
 import numpy as np
 from loguru import logger
@@ -147,6 +147,7 @@ class MineruTableOrientationClsModel:
 
         return {
             "label": label,
+            "det_boxes": det_boxes,
             "crops": img_crop_list,
             "crop_count": len(img_crop_list),
             "crop_start": 0,
@@ -391,11 +392,10 @@ class MineruTableOrientationClsModel:
         )
 
         for img_info, (dt_boxes, _elapse) in zip(portrait_imgs, batch_results):
-            if not self._is_rotation_candidate_by_det_boxes(dt_boxes):
-                continue
-            candidate_info = dict(img_info)
-            candidate_info["gate_det_boxes"] = dt_boxes
-            rotated_imgs.append(candidate_info)
+            # 未进入多角度评分时，初筛框就是最终方向的完整检测结果。
+            img_info["det_boxes"] = dt_boxes
+            if self._is_rotation_candidate_by_det_boxes(dt_boxes):
+                rotated_imgs.append(img_info)
         return rotated_imgs
 
     @staticmethod
@@ -430,7 +430,7 @@ class MineruTableOrientationClsModel:
                 self._build_orientation_score_task_from_det_boxes(
                     "0",
                     table_img_bgr,
-                    img_info.get("gate_det_boxes"),
+                    img_info["det_boxes"],
                 )
             ]
             for label in ("90", "270"):
@@ -514,9 +514,10 @@ class MineruTableOrientationClsModel:
         for img_info, tasks in img_score_tasks:
             score_by_label = self._score_orientation_tasks_with_rec(tasks, rec_res)
             self._debug_log_orientation_rec_scores(img_info["index"], score_by_label)
-            label_by_index[img_info["index"]] = self._select_rotation_label_by_scores(
-                score_by_label
-            )
+            label = self._select_rotation_label_by_scores(score_by_label)
+            label_by_index[img_info["index"]] = label
+            # 评分只抽样识别，后续表内 OCR 需要选中角度的全部原始框。
+            img_info["det_boxes"] = next(task["det_boxes"] for task in tasks if task["label"] == label)
         return label_by_index
 
     def batch_predict(
@@ -525,11 +526,11 @@ class MineruTableOrientationClsModel:
         det_batch_size: int,
         tqdm_enable: bool = False,
         tqdm_desc: str = "Table orientation",
-        tqdm_progress_bar=None,
+        tqdm_progress_bar: Any = None,
+        *,
+        detected_boxes: dict[int, np.ndarray] | None = None,
     ) -> List[str]:
-        """
-        批量预测传入表格图片的旋转角度，只返回角度，不修改输入图片。
-        """
+        """预测旋转角度，可按输入下标输出最终方向的检测框，不修改输入图片。"""
         rotate_labels = ["0"] * len(imgs)
         portrait_imgs = self._collect_portrait_images(imgs)
         rotated_imgs = self._detect_rotation_candidates(
@@ -549,4 +550,8 @@ class MineruTableOrientationClsModel:
         for index, label in label_by_index.items():
             rotate_labels[index] = label
 
+        if detected_boxes is not None:
+            for item in portrait_imgs:
+                if item.get("det_boxes") is not None:
+                    detected_boxes[item["index"]] = item["det_boxes"]
         return rotate_labels

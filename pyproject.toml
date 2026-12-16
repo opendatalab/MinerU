@@ -142,6 +142,7 @@ namespaces = false
 "mineru.doclib.migrations" = ["*.sql"]
 "mineru.model._internal.pytorchocr.utils" = ["resources/**"]
 "mineru.model.ocr" = ["data/*.txt"]
+"mineru.model.table.rec.lynxtsr" = ["LICENSE", "NOTICE"]
 
 [tool.setuptools]
 include-package-data = true

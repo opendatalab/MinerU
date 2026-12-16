@@ -33,13 +33,20 @@ SOURCES = (
         "OCR/paddleocr/ch_PP-OCRv6_tiny_det_inference.yml",
     ),
     (
+        "PaddlePaddle/PP-OCRv6_small_det_onnx",
+        "28fe5895c24fd108c19eb3e8479f4ab385fbfc62",
+        "OCR/paddleocr/ch_PP-OCRv6_small_det_infer.onnx",
+        "OCR/paddleocr/ch_PP-OCRv6_small_det_inference.yml",
+    ),
+    (
         "PaddlePaddle/PP-OCRv6_small_rec_onnx",
         "b8f84f0b80c529de40b4fbb3544b84fa7233a513",
         "OCR/paddleocr/ch_PP-OCRv6_small_rec_infer.onnx",
         "OCR/paddleocr/ch_PP-OCRv6_small_rec_inference.yml",
     ),
 )
-TABLE_FILES = ("slanet-plus.onnx", "unet.onnx", "PP-LCNet_x1_0_table_cls.onnx")
+TABLE_FILES = ("unet.onnx", "LynxTSR/eyes_splitter.onnx", "LynxTSR/head.onnx")
+LYNX_REVISION = "9a985514171f39415ec3fbc7f21082254da95d97"
 
 
 def sha256(path: Path) -> str:
@@ -133,7 +140,7 @@ def prepare(output_dir: Path) -> Path:
         revision=TORCH_REVISION,
         local_dir=full_dir,
         max_workers=4,
-        allow_patterns=["MFR/*", "OCR/*", "Table/*"],
+        allow_patterns=["MFR/*", "OCR/*", "Table/unet.onnx"],
     )
     snapshot_download(
         "PaddlePaddle/PP-DocLayoutV4_safetensors",
@@ -141,9 +148,22 @@ def prepare(output_dir: Path) -> Path:
         local_dir=full_dir / "Layout/PP-DocLayoutV4",
         allow_patterns=["config.json", "preprocessor_config.json", "inference.yml", "model.safetensors"],
     )
+    snapshot_download(
+        "Torvexlabs/lynxtsr",
+        revision=LYNX_REVISION,
+        local_dir=full_dir / "Table/LynxTSR",
+        allow_patterns=["eyes_splitter.onnx", "head.onnx"],
+    )
+    table_det = Path(
+        hf_hub_download(
+            "PaddlePaddle/PP-OCRv6_small_det_safetensors",
+            "model.safetensors",
+            revision="eae2ee920a39fb3087637d3dbb58df1896ec1f24",
+        )
+    )
+    shutil.copy2(table_det, full_dir / MINERU_4_MODELS_TORCH.paths["table_det"])
     # 固定版本快照已完整下载，目录标记只用于本地验收，不上传到模型仓库。
-    for relative in ("Layout/PP-DocLayoutV4", "OCR/paddleocr"):
-        (full_dir / relative / ".mineru_complete").touch()
+    (full_dir / "Layout/PP-DocLayoutV4/.mineru_complete").touch()
     provenance: dict[str, dict[str, Any]] = {}
     for repo, revision, model_target, config_target in SOURCES:
         for source_file, target in (("inference.onnx", model_target), ("inference.yml", config_target)):
@@ -163,7 +183,7 @@ def prepare(output_dir: Path) -> Path:
                         "max_side_limit": 4000,
                         "thresh": 0.3,
                         "box_thresh": 0.5,
-                        "unclip_ratio": 1.5,
+                        "unclip_ratio": 1.6 if target == MINERU_4_MODELS_ONNX.paths["table_det_config"] else 1.5,
                         "max_candidates": 1000,
                         "use_dilation": False,
                         "box_type": "quad",
@@ -210,7 +230,11 @@ def prepare(output_dir: Path) -> Path:
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(full_dir / relative, destination)
         assert sha256(destination) == sha256(full_dir / relative)
-        provenance[relative] = {"repo": TORCH_REPO, "revision": TORCH_REVISION, "file": relative}
+        provenance[relative] = (
+            {"repo": "Torvexlabs/lynxtsr", "revision": LYNX_REVISION, "file": Path(name).name}
+            if name.startswith("LynxTSR/")
+            else {"repo": TORCH_REPO, "revision": TORCH_REVISION, "file": relative}
+        )
 
     rec_config = yaml.safe_load((repo_dir / MINERU_4_MODELS_ONNX.paths["ocr_rec_config"]).read_text())
     chars = PPOCRV6_DICT_PATH.read_text(encoding="utf-8").splitlines()
@@ -283,7 +307,7 @@ def prepare(output_dir: Path) -> Path:
     (repo_dir / "README.md").write_text(
         "# MinerU 4 ONNX models\n\n"
         "CPU ONNX Runtime models for MinerU's light stack. Requires onnxruntime >= 1.20.1 (ONNX IR 10 support).\n\n"
-        "- Layout: PP-DocLayoutV4\n- OCR: PP-OCRv6 Tiny Det + Small Rec\n"
+        "- Layout: PP-DocLayoutV4\n- OCR: PP-OCRv6 Tiny Det (body), Small Det (tables), Small Rec\n"
         "- Seal: PP-OCRv4 mobile seal detector + shared Small Rec\n"
         "- Formula: PP-FormulaNet plus-M (Torch export, CPU batch up to 8, forced EOS at generated token 1536)\n"
         "- Table: identical to MinerU-4_models_torch\n\n"

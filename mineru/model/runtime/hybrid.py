@@ -14,7 +14,7 @@ from loguru import logger
 from ...utils.timing import stage_timer
 
 from ..ocr.language import normalize_ocr_model_lang
-from ..ocr.resources import PPOCRV6_DICT_PATH
+from ..ocr.resources import PPOCRV6_DICT_PATH, ocr_detector
 from ..registry import MINERU_4_MODELS_ONNX, small_model_repo
 from .contracts import AtomicModelName
 from .local_cache import (
@@ -29,8 +29,7 @@ from .ownership import RuntimeOwner
 
 if TYPE_CHECKING:
     from ..table.cls.mineru_table_ori_cls import MineruTableOrientationClsModel
-    from ..table.cls.paddle_table_cls import PaddleTableClsModel
-    from ..table.rec.slanet_plus.main import PaddleTableModel
+    from ..table.rec.lynxtsr.main import LynxTSR
     from ..table.rec.unet_table.main import UnetTableModel
     from ..layout.pp_doclayout_v4 import PPDocLayoutV4LayoutModel
     from ..mfr.pp_formulanet.predict_formula import FormulaRecognizer
@@ -97,25 +96,13 @@ def table_orientation_cls_model_init(
 
     atom_model_manager = AtomModelSingleton()
     ocr_engine = atom_model_manager.get_atom_model(
-        atom_model_name=AtomicModelName.OCR,
+        atom_model_name=AtomicModelName.TableOCR,
         small_backend=small_backend,
         device=device,
-        det_db_box_thresh=0.5,
-        det_db_unclip_ratio=1.6,
         lang="ch",
-        enable_merge_det_boxes=False,
     )
     cls_model = MineruTableOrientationClsModel(ocr_engine)
     return cls_model
-
-
-def table_cls_model_init(small_backend: str | None = None) -> PaddleTableClsModel:
-    """初始化有线与无线表格类型分类模型。"""
-    from ..table.cls.paddle_table_cls import PaddleTableClsModel
-
-    return PaddleTableClsModel(
-        model_path=str(small_model_repo(small_backend).paddle_table_cls.ensure()), small_backend=small_backend
-    )
 
 
 def wired_table_model_init(
@@ -126,13 +113,10 @@ def wired_table_model_init(
 
     atom_model_manager = AtomModelSingleton()
     ocr_engine = atom_model_manager.get_atom_model(
-        atom_model_name=AtomicModelName.OCR,
+        atom_model_name=AtomicModelName.TableOCR,
         small_backend=small_backend,
         device=device,
-        det_db_box_thresh=0.5,
-        det_db_unclip_ratio=1.6,
         lang=lang,
-        enable_merge_det_boxes=False,
     )
     table_model = UnetTableModel(
         ocr_engine, model_path=str(small_model_repo(small_backend).unet_structure.ensure()), small_backend=small_backend
@@ -140,26 +124,21 @@ def wired_table_model_init(
     return table_model
 
 
-def wireless_table_model_init(
-    lang: str | None = None, *, small_backend: str | None = None, device: str | None = None
-) -> PaddleTableModel:
-    """初始化无线表格识别模型，并注入指定语言的 OCR 引擎。"""
-    from ..table.rec.slanet_plus.main import PaddleTableModel
+def lynx_table_model_init(lang: str | None = None, *, small_backend: str | None = None, device: str | None = None) -> LynxTSR:
+    """初始化 LynxTSR 表格识别模型，并注入指定语言的 OCR 引擎。"""
+    from ..table.rec.lynxtsr.main import LynxTSR
 
     atom_model_manager = AtomModelSingleton()
     ocr_engine = atom_model_manager.get_atom_model(
-        atom_model_name=AtomicModelName.OCR,
+        atom_model_name=AtomicModelName.TableOCR,
         small_backend=small_backend,
         device=device,
-        det_db_box_thresh=0.5,
-        det_db_unclip_ratio=1.6,
         lang=lang,
-        enable_merge_det_boxes=False,
     )
-    table_model = PaddleTableModel(
-        ocr_engine, model_path=str(small_model_repo(small_backend).slanet_plus.ensure()), small_backend=small_backend
+    repo = small_model_repo(small_backend)
+    return LynxTSR(
+        str(repo.lynxtsr_splitter.ensure()), str(repo.lynxtsr_head.ensure()), ocr_engine, small_backend=small_backend
     )
-    return table_model
 
 
 def mfr_model_init(weight_dir: str, device: str = "cpu") -> "FormulaRecognizer":
@@ -188,6 +167,8 @@ def ocr_model_init(
     det_db_unclip_ratio: float = 1.5,
     enable_merge_det_boxes: bool = True,
     device: str | None = None,
+    *,
+    table_ocr: bool = False,
 ) -> "PytorchPaddleOCR":
     """按语言和检测阈值初始化本地 Paddle OCR 模型。"""
 
@@ -200,7 +181,7 @@ def ocr_model_init(
         "det_db_unclip_ratio": det_db_unclip_ratio,
         "enable_merge_det_boxes": enable_merge_det_boxes,
     }
-    return PytorchPaddleOCR(**ocr_kwargs)
+    return PytorchPaddleOCR(table_ocr=table_ocr, **ocr_kwargs)
 
 
 class AtomModelSingleton:
@@ -230,7 +211,7 @@ class AtomModelSingleton:
         lang = kwargs.get("lang", None)
         ocr_singleton_lang = normalize_ocr_model_lang(lang)
 
-        if atom_model_name in [AtomicModelName.WiredTable, AtomicModelName.WirelessTable]:
+        if atom_model_name in [AtomicModelName.WiredTable, AtomicModelName.LynxTable, AtomicModelName.TableOCR]:
             key = (atom_model_name, ocr_singleton_lang)
         elif atom_model_name in [AtomicModelName.OCR]:
             key = (
@@ -313,12 +294,17 @@ def _create_atom_model(model_name: str, **kwargs: Any) -> Any:
                 str(weights_path.parent),
                 kwargs.get("device"),
             )
-    elif model_name == AtomicModelName.OCR:
+    elif model_name in (AtomicModelName.OCR, AtomicModelName.TableOCR):
+        table_ocr = model_name == AtomicModelName.TableOCR
+        lang = normalize_ocr_model_lang(kwargs.get("lang"))
+        # 方向检测、整表 OCR 和两个结构模型的补读共享同一配置和缓存。
+        box_thresh = 0.5 if table_ocr else kwargs.get("det_db_box_thresh", 0.5)
+        unclip_ratio = 1.6 if table_ocr else kwargs.get("det_db_unclip_ratio", 1.5)
+        merge = False if table_ocr else kwargs.get("enable_merge_det_boxes", True)
         if small_backend == "onnx":
             from ..ocr.pp_ocr_v6_onnx import PPOCRv6ONNX
 
-            lang = normalize_ocr_model_lang(kwargs.get("lang"))
-            detector = MINERU_4_MODELS_ONNX.seal_det if lang == "seal" else MINERU_4_MODELS_ONNX.ocr_det
+            detector = ocr_detector(MINERU_4_MODELS_ONNX, lang, table=table_ocr)
 
             atom_model = PPOCRv6ONNX(
                 det_model_path=str(detector.ensure()),
@@ -326,20 +312,14 @@ def _create_atom_model(model_name: str, **kwargs: Any) -> Any:
                 dict_path=str(PPOCRV6_DICT_PATH),
                 lang=lang,
                 device=kwargs.get("device"),
-                det_db_box_thresh=kwargs.get("det_db_box_thresh", 0.5),
-                det_db_unclip_ratio=kwargs.get("det_db_unclip_ratio", 1.5),
-                enable_merge_det_boxes=kwargs.get("enable_merge_det_boxes", True),
+                det_db_box_thresh=box_thresh,
+                det_db_unclip_ratio=unclip_ratio,
+                enable_merge_det_boxes=merge,
             )
         else:
-            atom_model = ocr_model_init(
-                kwargs.get("det_db_box_thresh", 0.5),
-                kwargs.get("lang"),
-                kwargs.get("det_db_unclip_ratio", 1.5),
-                kwargs.get("enable_merge_det_boxes", True),
-                device=kwargs.get("device"),
-            )
-    elif model_name == AtomicModelName.WirelessTable:
-        atom_model = wireless_table_model_init(
+            atom_model = ocr_model_init(box_thresh, lang, unclip_ratio, merge, device=kwargs.get("device"), table_ocr=table_ocr)
+    elif model_name == AtomicModelName.LynxTable:
+        atom_model = lynx_table_model_init(
             kwargs.get("lang"),
             small_backend=small_backend,
             device=kwargs.get("device"),
@@ -350,8 +330,6 @@ def _create_atom_model(model_name: str, **kwargs: Any) -> Any:
             small_backend=small_backend,
             device=kwargs.get("device"),
         )
-    elif model_name == AtomicModelName.TableCls:
-        atom_model = table_cls_model_init(small_backend=small_backend)
     elif model_name == AtomicModelName.TableOrientationCls:
         atom_model = table_orientation_cls_model_init(small_backend=small_backend, device=kwargs.get("device"))
     else:
@@ -467,19 +445,21 @@ class HybridLocalModelContext:
         return self.get_mfr_model()
 
     @cached_property
-    def wireless_table_model(self) -> PaddleTableModel:
-        """首次访问时加载无线表格识别模型，并在当前 Context 内复用。"""
-        return self.get_wireless_table_model()
+    def table_ocr_model(self) -> PytorchPaddleOCR:
+        """表格专用 OCR，与同一设备的方向识别及结构模型共用 Small Det。"""
+        return self._get_atom_model(
+            atom_model_name=AtomicModelName.TableOCR, small_backend=self.small_backend, device=self.device, lang="ch"
+        )
+
+    @cached_property
+    def lynx_table_model(self) -> LynxTSR:
+        """首次访问时加载 LynxTSR 表格识别模型，并在当前 Context 内复用。"""
+        return self.get_lynx_table_model()
 
     @cached_property
     def wired_table_model(self) -> UnetTableModel:
         """首次访问时加载有线表格识别模型，并在当前 Context 内复用。"""
         return self.get_wired_table_model()
-
-    @cached_property
-    def table_cls_model(self) -> PaddleTableClsModel:
-        """首次访问时加载表格类型分类模型，并在当前 Context 内复用。"""
-        return self.get_table_cls_model()
 
     @cached_property
     def table_orientation_cls_model(self) -> MineruTableOrientationClsModel:
@@ -524,12 +504,12 @@ class HybridLocalModelContext:
             atom_model_name=AtomicModelName.MFR,
         )
 
-    def get_wireless_table_model(self) -> PaddleTableModel:
-        """获取无线表格识别原子模型。"""
+    def get_lynx_table_model(self) -> LynxTSR:
+        """获取 LynxTSR 表格识别原子模型。"""
         return self._get_atom_model(
             small_backend=self.small_backend,
             device=self.device,
-            atom_model_name=AtomicModelName.WirelessTable,
+            atom_model_name=AtomicModelName.LynxTable,
             lang="ch",
         )
 
@@ -540,14 +520,6 @@ class HybridLocalModelContext:
             device=self.device,
             atom_model_name=AtomicModelName.WiredTable,
             lang="ch",
-        )
-
-    def get_table_cls_model(self) -> PaddleTableClsModel:
-        """获取表格分类原子模型。"""
-        return self._get_atom_model(
-            small_backend=self.small_backend,
-            device=self.device,
-            atom_model_name=AtomicModelName.TableCls,
         )
 
     def get_table_orientation_cls_model(self) -> MineruTableOrientationClsModel:

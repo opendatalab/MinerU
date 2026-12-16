@@ -56,6 +56,7 @@ def components(args: argparse.Namespace) -> dict[str, Any]:
     """用不同页面、翻转页、空图和真实印章比较逐项与批量输出。"""
     from mineru.model.layout.pp_doclayout_v4_onnx import PPDocLayoutV4LayoutModelONNX
     from mineru.model.ocr.pp_ocr_v6_onnx import TextDetectorONNX
+    from mineru.model.registry import MINERU_4_MODELS_ONNX
 
     repo = args.models_dir / "MinerU-4_models_onnx"
     pages = [
@@ -122,10 +123,10 @@ def components(args: argparse.Namespace) -> dict[str, Any]:
     write_json(args.output_dir / "layout-single.json", single)
     write_json(args.output_dir / "layout-batch.json", batch)
     write_json(args.output_dir / "report.json", report)
-    for kind in ("ocr_det", "seal"):
+    for kind in ("ocr_det", "table_det", "seal"):
         seal = kind == "seal"
         detector = TextDetectorONNX(
-            str(repo / "OCR/paddleocr" / ("seal_PP-OCRv4_det_infer.onnx" if seal else "ch_PP-OCRv6_tiny_det_infer.onnx")),
+            str(repo / MINERU_4_MODELS_ONNX.paths["seal_det" if seal else kind]),
             **(
                 {
                     "limit_side_len": 736,
@@ -136,6 +137,8 @@ def components(args: argparse.Namespace) -> dict[str, Any]:
                     "box_type": "poly",
                 }
                 if seal
+                else {"unclip_ratio": 1.6}
+                if kind == "table_det"
                 else {}
             ),
         )

@@ -18,8 +18,9 @@ from docvortex.assets import parse_image_data_uri_strict
 from PIL import Image
 
 from mineru.backend.analysis.pdf import tables
-from mineru.model.runtime.contracts import AtomicModelName
-from mineru.model.table.rec.slanet_plus.main import PaddleTable
+from mineru.model.table import selection
+from mineru.model.table.rec.cell_ocr import side_image
+from mineru.model.table.rec.lynxtsr.main import LynxTSR
 from mineru.model.table.rec.unet_table import main as unet
 from mineru.model.table.rec.unet_table.utils_table_recover import match_ocr_cell
 from mineru.parser.base import ParseResult
@@ -110,6 +111,46 @@ def test_identical_object_payloads_are_not_deduplicated(atomic_content: str) -> 
     assert all(actual is expected for actual, expected in zip(matched[1], tokens, strict=True))
 
 
+@pytest.mark.parametrize("backend", ["UNet", "LynxTSR"])
+def test_image_beside_multiline_text(backend: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """左右两格使用相同图片且输入逆序，真实框决定段落前后，不能把图片插在“稳定性”中间。"""
+    page = np.full((160, 400, 3), 255, np.uint8)
+    page[10:150, 5:55] = page[10:150, 345:395] = 55
+    table = {"type": BlockType.TABLE, "bbox": [0, 0, 400, 160]}
+    pictures = [{"type": BlockType.IMAGE, "bbox": [x, 10, x + 50, 150]} for x in (345, 5)]
+    words = [
+        [_quad((x, y, x + 110, y + 20)), (text, 0.95)]
+        for x in (220, 70)
+        for y, text in [(120, "定性。"), (70, "提高稳"), (20, "说明")]
+    ]
+    ocr = Mock()
+    ocr.ocr.return_value = [words]
+    quads = np.asarray([_quad((x, 0, x + 200, 160)) for x in (0, 200)])[:, [0, 3, 2, 1]]
+    monkeypatch.setattr(unet, "TSRUnet", Mock(return_value=Mock(return_value=(quads, quads.copy()))))
+    monkeypatch.setattr(selection, "first_choice", Mock(return_value=(backend, 0.0)))
+    lynx = object.__new__(LynxTSR)
+    lynx.ocr_engine = ocr
+    monkeypatch.setattr(lynx, "_grid", Mock(return_value=(np.zeros((1, 2), np.int64), [0, 160], [0, 200, 400])))
+    ctx = SimpleNamespace(
+        table_ocr_model=ocr, wired_table_model=unet.UnetTableModel(ocr, model_path="unused"), lynx_table_model=lynx
+    )
+    tables._apply_medium_table_recognition(ctx, [[table, *pictures]], [[]], [page])
+    left, right = BeautifulSoup(table["content"], "html.parser").find_all("td")
+    assert left.contents[0] is left.img and right.contents[-1] is right.img
+    assert left.img["src"] == right.img["src"]
+    assert left.get_text() == right.get_text() == "说明提高稳定性。"
+    ocr.ocr.assert_called_once()
+
+
+def test_ambiguous_inline_objects_keep_reading_order() -> None:
+    """行内图、图文交叠、公式和多个原子对象保留普通行排序。"""
+    boxes = [(10, 30, 20, 40), (40, 10, 130, 30), (40, 45, 130, 65)]
+    assert side_image(boxes, {0: (5, 25, 25, 45)}) is None
+    assert side_image(boxes, {0: (5, 0, 75, 70)}) is None
+    assert side_image(boxes, {0: None}) is None
+    assert side_image(boxes, {0: (5, 0, 25, 70), 1: None}) is None
+
+
 @pytest.mark.parametrize("text", ["123 456", "1,234.56 7,890.12", "2026-01-01 2026-02-02"])
 def test_plain_text_keeps_cross_cell_splitting(text: str) -> None:
     """未标记文字继续按普通规则拆分，标记行为由索引而非 HTML 内容决定。"""
@@ -154,8 +195,9 @@ def _result_for_table(markup: str) -> ParseResult:
 
 
 @pytest.mark.parametrize(("angle", "image_cell", "formula_cell"), [(0, 1, 3), (90, 2, 3), (180, 3, 1), (270, 3, 2)])
+@pytest.mark.parametrize("backend", ["UNet", "LynxTSR"])
 def test_atomic_objects_survive_table_pipeline_and_exports(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, angle: int, image_cell: int, formula_cell: int
+    backend: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, angle: int, image_cell: int, formula_cell: int
 ) -> None:
     """只替换模型预测，真实执行对象构建、旋转、有线匹配、HTML 拼接及两种导出。"""
     page = np.full((100, 200, 3), 255, dtype=np.uint8)
@@ -175,7 +217,7 @@ def test_atomic_objects_survive_table_pipeline_and_exports(
     structure = Mock(return_value=(polygons[:, [0, 3, 2, 1]].copy(), polygons[:, [0, 3, 2, 1]].copy()))
     monkeypatch.setattr(unet, "TSRUnet", Mock(return_value=structure))
 
-    def recognize(image: np.ndarray | list[np.ndarray], *, det: bool = True) -> list[Any]:
+    def recognize(image: np.ndarray | list[np.ndarray], *, det: bool = True, tqdm_enable: bool = False) -> list[Any]:
         """构造故意乱序的普通 OCR 结果，空格补识别返回空文本。"""
         if not det:
             return [[("", 0.0) for _ in image]]
@@ -189,26 +231,29 @@ def test_atomic_objects_survive_table_pipeline_and_exports(
     ocr = SimpleNamespace(ocr=Mock(side_effect=recognize))
     captured: list[dict[str, Any]] = []
 
-    def classify(tasks: list[dict[str, Any]]) -> None:
-        """固定选择有线路径，同时检查模型输入未被新增结构遮罩改变。"""
-        for task in tasks:
-            task["table_res"].update(cls_label=AtomicModelName.WiredTable, cls_score=1.0)
-            assert np.any(task["wired_table_img"] != 255)
-            np.testing.assert_array_equal(task["wired_table_img"], task["table_img"])
+    prepare = tables._prepare_medium_table_ocr_results
 
-    def wireless_predict(tasks: list[dict[str, Any]]) -> None:
-        """用真实无线输入适配器验证三元组契约，并保留有线识别的验收输入。"""
+    def capture(context: Any, tasks: list[dict[str, Any]]) -> None:
+        """记录真实共享输入，确认两路模型只收到一个未遮罩的 RGB 裁图。"""
+        prepare(context, tasks)
         for task in tasks:
-            dt_boxes, rec_res = PaddleTable.get_boxes_recs(None, task["ocr_result"], height, width)
-            assert len(dt_boxes) == len(rec_res) == 4
+            assert np.any(task["table_img"] != 255)
+            assert len(task["ocr_result"]) == 4
             assert all(len(token) == 3 for token in task["ocr_result"])
-            captured.append(task)
-            task["table_res"]["html"] = ""
+        captured.extend(tasks)
 
+    monkeypatch.setattr(tables, "_prepare_medium_table_ocr_results", capture)
+    monkeypatch.setattr(selection, "first_choice", Mock(return_value=(backend, 0.0)))
+    monkeypatch.setattr(selection, "unet_quality", Mock(return_value=(1.0, 0.0)))
+    monkeypatch.setattr(selection, "should_compare", Mock(return_value=False))
+    lynx = object.__new__(LynxTSR)
+    lynx.ocr_engine = ocr
+    monkeypatch.setattr(
+        lynx, "_grid", Mock(return_value=(np.zeros((2, 2), np.int64), [0, height / 2, height], [0, width / 2, width]))
+    )
     context = SimpleNamespace(
-        get_ocr_model=Mock(return_value=ocr),
-        table_cls_model=SimpleNamespace(batch_predict=classify),
-        wireless_table_model=SimpleNamespace(batch_predict=wireless_predict),
+        table_ocr_model=ocr,
+        lynx_table_model=lynx,
         wired_table_model=unet.UnetTableModel(ocr, model_path="unused"),
     )
     tables._apply_medium_table_recognition(context, blocks, formulas, [page])
@@ -223,7 +268,8 @@ def test_atomic_objects_survive_table_pipeline_and_exports(
     for inline_object in task["inline_objects"]:
         x0, y0, x1, y1 = map(int, inline_object["mask_bbox"])
         assert np.all(ocr.ocr.call_args_list[0].args[0][y0:y1, x0:x1] == 255)
-    assert "atomic_token_indices" not in structure.call_args.kwargs
+    assert structure.call_count == int(backend == "UNet")
+    assert lynx._grid.call_count == int(backend == "LynxTSR")
 
     markup = table["content"]
     soup = BeautifulSoup(markup, "html.parser")

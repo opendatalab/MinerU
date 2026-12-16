@@ -151,7 +151,7 @@ def test_linux_routes_only_five_models(monkeypatch: pytest.MonkeyPatch) -> None:
         onnx.ort_session("test.onnx", model_kind=kind)
         assert factory.call_args.kwargs["adapter"] == device()
     assert select.call_count == 1
-    for kind in ("", "seal_det", "table", "slanet_plus", "mfr_tail_cpu"):
+    for kind in ("", "seal_det", "table", "lynxtsr", "mfr_tail_cpu"):
         onnx.ort_session("test.onnx", model_kind=kind)
         assert factory.call_args.kwargs["adapter"] is None
     assert select.call_count == 1

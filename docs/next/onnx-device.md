@@ -164,7 +164,7 @@ GPU 开放全部四档；CPU 至少 12 核开放到 Standard，至少 4 核开�
 |---|---|---|
 | layout / OCR rec / MFR / UNet | GPU | GPU |
 | 普通 OCR det | CPU | GPU |
-| 印章检测 / 表格分类 / SLANet Plus | CPU | CPU |
+| 印章检测 / LynxTSR | CPU | CPU |
 
 普通文字检测和印章检测在模型入口通过 `ocr_det` / `seal_det` 明确区分。
 UNet 与其他模型共享 `RuntimeDevice` 中的 ONNX 选型，不单独测速；ONNX 栈的 UNet 不受旧 `MINERU_TABLE_DEVICE` 覆盖。

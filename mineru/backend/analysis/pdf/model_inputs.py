@@ -6,7 +6,7 @@ from __future__ import annotations
 from typing import Any
 
 from docvortex.geometry import bbox_center as _table_bbox_center
-from docvortex.geometry import convert_bbox
+from docvortex.geometry import convert_bbox, normalize_to_int_bbox
 
 from ....types import BBox
 
@@ -21,6 +21,12 @@ def _bbox_to_pixel_bbox(bbox: BBox | None, page_size: tuple[int, int]) -> BBox |
         return None
     space = "unit" if all(0.0 <= value <= 1.0 for value in coordinates) else "pixel"
     return convert_bbox(coordinates, source_space=space, target_space="pixel", page_size=page_size)
+
+
+def _table_crop_bbox(bbox: BBox | None, page_size: tuple[int, int]) -> tuple[int, int, int, int] | None:
+    """方向判断和表内 OCR 共用同一套坐标还原、取整及页边缘裁剪。"""
+    width, height = page_size
+    return normalize_to_int_bbox(_bbox_to_pixel_bbox(bbox, page_size), image_size=(height, width))
 
 
 def _normalize_layout_bbox_to_unit(bbox: BBox | None, page_size: tuple[int, int]) -> list[float] | None:

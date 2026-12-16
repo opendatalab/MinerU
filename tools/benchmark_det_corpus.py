@@ -379,7 +379,7 @@ def worker(args: argparse.Namespace) -> None:
             totals["postprocess"] += time.perf_counter() - started
             return result
 
-    model_path = MINERU_4_MODELS_TORCH.pytorch_paddle.path("ch_PP-OCRv6_tiny_det_infer.safetensors").ensure()
+    model_path = MINERU_4_MODELS_TORCH.ocr_det.ensure()
     models: dict[tuple[float, float], MeasuredDetector] = {}
     model_loads = []
     records = []

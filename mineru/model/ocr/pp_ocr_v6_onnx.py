@@ -418,6 +418,8 @@ class PPOCRv6ONNX:
         tqdm_enable: bool = False,
         tqdm_desc: str = "OCR-rec Predict",
         tqdm_progress_bar: Optional[Any] = None,
+        *,
+        det_boxes: np.ndarray | None = None,
     ) -> List[Optional[List]]:
         """保持统一 OCR 调用协议，并按模式执行检测、裁剪和识别。"""
         assert isinstance(img, (np.ndarray, list, str, bytes))
@@ -436,7 +438,7 @@ class PPOCRv6ONNX:
                 ocr_res: List[Optional[List]] = []
                 for img in imgs:
                     img = preprocess_image(img)
-                    dt_boxes, rec_res = self._det_rec(img, mfd_res)
+                    dt_boxes, rec_res = self._det_rec(img, mfd_res, det_boxes=det_boxes)
                     if (dt_boxes is None or len(dt_boxes) == 0) and not rec_res:
                         ocr_res.append(None)
                         continue
@@ -484,10 +486,14 @@ class PPOCRv6ONNX:
         self,
         img: np.ndarray,
         mfd_res: Optional[List[dict]] = None,
+        *,
+        det_boxes: np.ndarray | None = None,
     ) -> tuple[DetectionBoxes, list[tuple[str, float]]]:
-        """det + crop + rec 的完整流程。"""
+        """复用同一裁图的检测框时仍统一执行排序、裁剪、识别与置信度过滤。"""
         ori_im = img
-        dt_boxes, _elapse = self.text_detector(img)
+        dt_boxes = det_boxes
+        if dt_boxes is None:
+            dt_boxes, _elapse = self.text_detector(img)
         if dt_boxes is None or len(dt_boxes) == 0:
             return np.array([]), []
 

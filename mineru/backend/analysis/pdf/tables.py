@@ -18,13 +18,12 @@ from docvortex.assets import rotate_image_to_upright as _rotate_visual_block_ima
 from docvortex.document.pdf import PDFPage, PDFPageTextGeometry, PDFPageVectorGeometry, get_lines_from_chars
 from docvortex.geometry import bbox_center as _table_bbox_center
 from docvortex.geometry import bbox_to_quad as _medium_bbox_to_quad
-from docvortex.geometry import calculate_overlap_area_in_bbox1_area_ratio, normalize_to_int_bbox
+from docvortex.geometry import calculate_overlap_area_in_bbox1_area_ratio
 from docvortex.geometry import normalize_quarter_turn_angle as _normalize_visual_block_angle
 from docvortex.geometry import rotate_bbox as _rotate_medium_table_bbox
 from loguru import logger
 
 from ....model.ocr.image import mask_formula_regions_for_ocr_det, rgb_to_bgr
-from ....model.runtime.contracts import AtomicModelName
 from ....types import RAW_ALGORITHM, RAW_FORMULA_NUMBER, RAW_PHONETIC, BBox, BlockType
 from .snapshots import PageSnapshotCache, get_page_snapshot_entry
 from .constants import (
@@ -40,10 +39,15 @@ from .model_inputs import (
     _get_medium_table_virtual_image_bbox,
     _normalize_medium_content,
     _sidecar_bbox_to_page_bbox,
+    _table_crop_bbox,
 )
 
 if TYPE_CHECKING:
     from ....model.runtime.hybrid import HybridLocalModelContext
+
+
+# 只在同一渲染窗口内按页、原图像素裁框和最终角度复用，不持有页图或写入输出块。
+TableDetections = dict[tuple[int, tuple[int, int, int, int], int], np.ndarray]
 
 
 _NATIVE_TABLE_ALWAYS_COMPLEX_BLOCK_TYPES = {
@@ -568,8 +572,8 @@ def _apply_table_orientations(
     page_text_geometries: list[PDFPageTextGeometry | None] | None = None,
     *,
     page_snapshots: PageSnapshotCache | None = None,
-) -> None:
-    """按解析模式写回表格角度，文本证据不足时批量调用视觉方向模型。"""
+) -> TableDetections:
+    """写回表格角度，保留视觉方向判断得到的转正后检测框。"""
     if parse_mode == "txt":
         fallback_table_items = _resolve_txt_table_orientations(
             table_items,
@@ -584,14 +588,21 @@ def _apply_table_orientations(
         raise ValueError(f"Unsupported parse mode: {parse_mode}")
 
     if not fallback_table_items:
-        return
+        return {}
 
+    detected_boxes: dict[int, np.ndarray] = {}
     rotate_labels = hybrid_model.table_orientation_cls_model.batch_predict(
         fallback_table_items,
         det_batch_size=BATCH_RATIO * OCR_DET_BASE_BATCH_SIZE,
         tqdm_enable=True,
+        detected_boxes=detected_boxes,
     )
     _apply_table_rotate_labels(fallback_table_items, rotate_labels)
+    detections: TableDetections = {}
+    for index, boxes in detected_boxes.items():
+        item = fallback_table_items[index]
+        detections[item["page_idx"], item["table_bbox"], item["layout_item"]["angle"]] = boxes
+    return detections
 
 
 def _table_bbox_intersection(bbox1: BBox, bbox2: BBox) -> BBox | None:
@@ -670,10 +681,18 @@ def _build_table_external_mfr_inputs(
     return mfr_inputs
 
 
+def _pending_medium_table_bbox(block: dict[str, Any], page_size: tuple[int, int]) -> tuple[int, int, int, int] | None:
+    """公式筛选和表格 OCR 共用同一组待识别表格及其实际裁图范围。"""
+    if block.get("type") != BlockType.TABLE or _has_non_empty_table_content(block):
+        return None
+    return _table_crop_bbox(block.get("bbox"), page_size)
+
+
 def _collect_medium_table_tasks(
     model_list: list[list[dict[str, Any]]],
     inline_formula_list: list[list[dict[str, Any]]],
     np_images: list[np.ndarray],
+    table_detections: TableDetections | None = None,
 ) -> list[dict[str, Any]]:
     """从当前窗口 model_list 收集表格任务，并提前消费表内图片和行内公式。"""
     table_tasks: list[dict[str, Any]] = []
@@ -684,10 +703,7 @@ def _collect_medium_table_tasks(
         page_size = (image_w, image_h)
         table_entries: list[dict[str, Any]] = []
         for block in page_model_list:
-            if block.get("type") != BlockType.TABLE or _has_non_empty_table_content(block):
-                continue
-            pixel_bbox = _bbox_to_pixel_bbox(block.get("bbox"), page_size)
-            table_bbox = normalize_to_int_bbox(pixel_bbox, image_size=(image_h, image_w))
+            table_bbox = _pending_medium_table_bbox(block, page_size)
             if table_bbox is None:
                 continue
             x0, y0, x1, y1 = table_bbox
@@ -795,27 +811,41 @@ def _collect_medium_table_tasks(
                     "table_bbox": table_bbox,
                     "angle": angle,
                     "table_img": rotated_crop,
-                    "wired_table_img": rotated_crop,
+                    # 方向检测使用原图，有图片或公式遮罩时必须在遮罩后重新检测。
+                    "det_boxes": table_detections.get((page_idx, table_bbox, angle))
+                    if table_detections and not prepared_objects
+                    else None,
                     "ocr_result": [],
                     "atomic_token_indices": frozenset(),
-                    "table_res": {},
                     "inline_objects": prepared_objects,
                 }
             )
     return table_tasks
 
 
-def _sort_medium_table_ocr_result(ocr_result: list[list[Any]], token_kinds: list[str]) -> frozenset[int]:
-    """同步排序 OCR token 和对象类型，返回不可拆分对象在三元组列表中的索引。"""
+def _sort_medium_table_ocr_result(
+    ocr_result: list[list[Any]], objects: dict[int, dict[str, Any]]
+) -> tuple[frozenset[int], dict[int, BBox]]:
+    """按排序后的索引关联原子对象和图片真实框，归格继续使用三元组中的中心小框。"""
 
-    def sort_key(item: tuple[list[Any], str]) -> tuple[float, float]:
+    def sort_key(index: int) -> tuple[float, float]:
         """提取四点框的最小 y/x，兼容普通列表和 numpy 数组。"""
-        box = np.asarray(item[0][0], dtype=np.float32).reshape(-1, 2)
+        box = np.asarray(ocr_result[index][0], dtype=np.float32).reshape(-1, 2)
         return float(np.min(box[:, 1])), float(np.min(box[:, 0]))
 
-    sorted_items = sorted(zip(ocr_result, token_kinds, strict=True), key=sort_key)
-    ocr_result[:] = [token for token, _ in sorted_items]
-    return frozenset(index for index, (_, kind) in enumerate(sorted_items) if kind in {"image", "formula"})
+    order = sorted(range(len(ocr_result)), key=sort_key)
+    ocr_result[:] = [ocr_result[i] for i in order]
+    ordered = {index: objects[i] for index, i in enumerate(order) if i in objects}
+    return frozenset(ordered), {i: obj["mask_bbox"] for i, obj in ordered.items() if obj["kind"] == "image"}
+
+
+def _run_table_ocr(model: Any, image: np.ndarray, det_boxes: np.ndarray | None) -> list[Any] | None:
+    """Basic 与 Flash 共用表内识别入口，未命中方向框时执行完整 OCR。"""
+    from ....model.runtime.hybrid import run_ocr_inference
+
+    if det_boxes is None:
+        return run_ocr_inference(model.ocr, image)
+    return run_ocr_inference(model.ocr, image, det_boxes=det_boxes)
 
 
 def _prepare_medium_table_ocr_results(
@@ -823,28 +853,22 @@ def _prepare_medium_table_ocr_results(
     table_tasks: list[dict[str, Any]],
 ) -> None:
     """遮盖表内图片和公式后逐表执行 OCR，并合并内联对象 token。"""
-    from ....model.runtime.hybrid import run_ocr_inference
-
     table_ocr_model = None
     try:
-        table_ocr_model = local_model_context.get_ocr_model(
-            det_db_box_thresh=0.5,
-            det_db_unclip_ratio=1.6,
-            enable_merge_det_boxes=False,
-        )
+        table_ocr_model = local_model_context.table_ocr_model
     except Exception as exc:
         logger.warning(f"Hybrid medium table OCR model initialization failed: {exc}")
 
     for table_task in table_tasks:
         ocr_result: list[list[Any]] = []
-        token_kinds: list[str] = []
+        objects: dict[int, dict[str, Any]] = {}
         bgr_image = rgb_to_bgr(table_task["table_img"])
         mask_boxes = [{"bbox": item["mask_bbox"]} for item in table_task["inline_objects"]]
         masked_image = mask_formula_regions_for_ocr_det(bgr_image, mask_boxes)
 
         if table_ocr_model is not None:
             try:
-                page_ocr_results = run_ocr_inference(table_ocr_model.ocr, masked_image)
+                page_ocr_results = _run_table_ocr(table_ocr_model, masked_image, table_task["det_boxes"])
                 raw_ocr_result = page_ocr_results[0] if page_ocr_results else None
                 for raw_item in raw_ocr_result or []:
                     if not raw_item or len(raw_item) < 2:
@@ -863,13 +887,13 @@ def _prepare_medium_table_ocr_results(
                             float(score or 0.0),
                         ]
                     )
-                    token_kinds.append("text")
             except Exception as exc:
                 logger.warning(f"Hybrid medium table OCR failed: page_idx={table_task['page_idx']}, error={exc}")
 
         for inline_object in table_task["inline_objects"]:
             if not inline_object["content"]:
                 continue
+            objects[len(ocr_result)] = inline_object
             ocr_result.append(
                 [
                     _medium_bbox_to_quad(inline_object["token_bbox"]),
@@ -877,8 +901,7 @@ def _prepare_medium_table_ocr_results(
                     inline_object["score"],
                 ]
             )
-            token_kinds.append(inline_object["kind"])
-        table_task["atomic_token_indices"] = _sort_medium_table_ocr_result(ocr_result, token_kinds)
+        table_task["atomic_token_indices"], table_task["image_boxes"] = _sort_medium_table_ocr_result(ocr_result, objects)
         table_task["ocr_result"] = ocr_result
 
 
@@ -900,51 +923,27 @@ def _apply_medium_table_recognition(
     model_list: list[list[dict[str, Any]]],
     inline_formula_list: list[list[dict[str, Any]]],
     np_images: list[np.ndarray],
+    table_detections: TableDetections | None = None,
 ) -> None:
-    """基于 model_list 执行 medium 表格解析，采用分类 batch、无线 batch、有线单表调度。"""
-    table_tasks = _collect_medium_table_tasks(model_list, inline_formula_list, np_images)
+    """基于共享 OCR 和物理格证据选择 UNet 或 LynxTSR，只有不确定的表格才双跑。"""
+    table_tasks = _collect_medium_table_tasks(model_list, inline_formula_list, np_images, table_detections)
     if not table_tasks:
         return
 
     _prepare_medium_table_ocr_results(local_model_context, table_tasks)
 
-    try:
-        local_model_context.table_cls_model.batch_predict(table_tasks)
-    except Exception as exc:
-        # 分类失败不阻断无线模型，未获得分类结果的表格按 wireless-only 处理。
-        logger.warning(f"Hybrid medium table classification failed: {exc}")
+    from ....model.table.selection import recognize_table
 
-    try:
-        local_model_context.wireless_table_model.batch_predict(table_tasks)
-    except Exception as exc:
-        logger.warning(f"Hybrid medium wireless table recognition failed: {exc}")
-
-    for table_task in table_tasks:
-        cls_label = table_task["table_res"].get("cls_label")
-        try:
-            cls_score = float(table_task["table_res"].get("cls_score", 0.0) or 0.0)
-        except (TypeError, ValueError):
-            cls_score = 0.0
-        use_wired_model = cls_label == AtomicModelName.WiredTable or (
-            cls_label == AtomicModelName.WirelessTable and cls_score < 0.9
+    for task in table_tasks:
+        html_code = recognize_table(
+            local_model_context,
+            task["table_img"],
+            task["ocr_result"],
+            task["atomic_token_indices"],
+            image_boxes=task["image_boxes"],
         )
-        if use_wired_model:
-            try:
-                wireless_html = table_task["table_res"].get("html", "") or ""
-                wired_html = local_model_context.wired_table_model.predict(
-                    table_task["wired_table_img"],
-                    table_task["ocr_result"],
-                    wireless_html,
-                    atomic_token_indices=table_task["atomic_token_indices"],
-                )
-                if wired_html is not None:
-                    table_task["table_res"]["html"] = wired_html
-            except Exception as exc:
-                logger.warning(f"Hybrid medium wired table recognition failed: page_idx={table_task['page_idx']}, error={exc}")
-
-        html_code = _trim_medium_table_html(table_task["table_res"].get("html", ""))
         if html_code:
-            table_task["table_block"]["content"] = html_code
+            task["table_block"]["content"] = _trim_medium_table_html(html_code)
 
 
 def _remove_flash_ocr_table_inner_blocks(
@@ -985,10 +984,9 @@ def _fill_flash_ocr_table_contents(
     images_list: list[dict[str, Any]],
     model_list: list[list[dict[str, Any]]],
     local_model_context: HybridLocalModelContext,
+    table_detections: TableDetections | None = None,
 ) -> None:
     """为 Flash OCR 表格回填 OCR 空间投影文本。"""
-    from ....model.runtime.hybrid import run_ocr_inference
-
     table_entries: list[dict[str, Any]] = []
     for page_idx, page_model_list in enumerate(model_list):
         table_idx = 0
@@ -1012,11 +1010,7 @@ def _fill_flash_ocr_table_contents(
     _remove_flash_ocr_table_inner_blocks(images_list, model_list)
 
     try:
-        table_ocr_model = local_model_context.get_ocr_model(
-            det_db_box_thresh=0.5,
-            det_db_unclip_ratio=1.6,
-            enable_merge_det_boxes=False,
-        )
+        table_ocr_model = local_model_context.table_ocr_model
     except Exception as exc:
         for table_entry in table_entries:
             logger.warning(
@@ -1038,14 +1032,7 @@ def _fill_flash_ocr_table_contents(
                 page_image_cache[page_idx] = np.asarray(images_list[page_idx]["img_pil"]).copy()
             np_image = page_image_cache[page_idx]
             image_height, image_width = np_image.shape[:2]
-            pixel_bbox = _bbox_to_pixel_bbox(
-                table_block.get("bbox"),
-                (image_width, image_height),
-            )
-            table_bbox = normalize_to_int_bbox(
-                pixel_bbox,
-                image_size=(image_height, image_width),
-            )
+            table_bbox = _table_crop_bbox(table_block.get("bbox"), (image_width, image_height))
             if table_bbox is None:
                 raise ValueError("invalid table bbox")
             x0, y0, x1, y1 = table_bbox
@@ -1056,7 +1043,8 @@ def _fill_flash_ocr_table_contents(
             angle = _normalize_visual_block_angle(table_block.get("angle", 0))
             rotated_crop = _rotate_visual_block_image_to_upright(table_crop, angle)
             bgr_crop = rgb_to_bgr(rotated_crop)
-            page_ocr_results = run_ocr_inference(table_ocr_model.ocr, bgr_crop)
+            boxes = table_detections.get((page_idx, table_bbox, angle)) if table_detections else None
+            page_ocr_results = _run_table_ocr(table_ocr_model, bgr_crop, boxes)
             raw_ocr_result = page_ocr_results[0] if page_ocr_results else None
             rotated_height, rotated_width = rotated_crop.shape[:2]
             table_block["content"] = project_ocr_table_text(

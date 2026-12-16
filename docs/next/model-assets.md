@@ -56,12 +56,12 @@ server 的 `--offline` 同样约束 ONNX 校准模型读取，缺少本地模型
 两个资源包均使用 `Layout/`、`OCR/paddleocr/`、`MFR/pp_formulanet_plus_m/`、`Table/`。
 
 - 所有本地版面检测统一使用 PP-DocLayoutV4。Torch 仓库的 `Layout/PP-DocLayoutV4/` 存放 `model.safetensors`、`config.json`、`preprocessor_config.json` 和 `inference.yml`。ONNX 仓库同路径存放 `inference.onnx` 与 `inference.yml`。两者均按四角外接矩形和双头阅读顺序解码，升级时旧版布局权重不会被列入下载清单。
-- OCR：PP-OCRv6 Tiny Det + Small Rec。OCR TXT 字符表位于 `mineru/model/ocr/data/ppocrv6_dict.txt`，Torch/ONNX 共用。
+- 正文使用 PP-OCRv6 Tiny Det，表格方向判断和表内 OCR 使用 Small Det，文字识别统一使用 Small Rec。OCR 权重逐文件登记，已有目录也会检查新增的 Small Det。OCR TXT 字符表位于 `mineru/model/ocr/data/ppocrv6_dict.txt`，Torch/ONNX 共用。
 - Seal：PP-OCRv4 mobile detector，使用多边形后处理、弯曲文字裁剪和共享 Small Rec。没有普通 OCR 替代 seal 的隐式降级。
 - MFR：PP-FormulaNet plus-M，共用预处理、tokenizer 和公式修复；ONNX 自回归循环包含在图中；CPU 按原图面积排序，以最多 8 张一次合批推理，并恢复原顺序。
-- Table：SlanetPlus、Unet 和 PP-LCNet 表格分类文件在两仓库中逐字节一致。
+- Table 使用两仓库相同的 `Table/unet.onnx`、`Table/LynxTSR/eyes_splitter.onnx` 和 `Table/LynxTSR/head.onnx`。Basic 的表格方向判断、表内检测和结构模型补读使用同一份表格 OCR 实例。两路结构共享转正后的 Small Det 和 Small Rec 结果，按表线和文字归属选择结构。只有需要复核时才运行另一候选，选定后再拆分跨格文字和补读。Flash 的表格文字投影也使用 Small Det。
 
-OCR YAML 保留上游配置，`MinerU` 字段另外记录普通 OCR 的实际阈值、宽度边界和字典位置。调用方传入的表格专用检测参数仍显式覆盖默认值。
+ONNX OCR YAML 保留上游配置，`MinerU` 字段另外记录运行时阈值、宽度边界和字典位置。表格检测采用 0.5 的框置信度阈值和 1.6 的扩张系数，关闭检测框合并。
 
 ## 可重复准备与验证
 
@@ -80,6 +80,8 @@ uv pip install --python .venv1/bin/python 'onnx>=1.17,<2'
 组件验证示例：
 
 ```bash
+.venv1/bin/python -m scripts.validate_onnx_models table-ocr table.png \
+  --output-dir output/model-migration/validation/table-ocr
 .venv1/bin/python -m scripts.validate_onnx_models seal seal.png \
   --output-dir output/model-migration/validation/seal
 .venv1/bin/python -m scripts.validate_onnx_models layout page1.png page2.png \
