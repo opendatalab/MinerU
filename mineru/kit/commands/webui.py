@@ -47,10 +47,10 @@ def _require_gradio_dependencies() -> None:
     """检查用户是否手动跳过或覆盖了 WebUI 的 Gradio 版本约束。"""
     if importlib.util.find_spec("gradio") is None:
         exit_with_message("dependency_missing", t("Gradio is missing. Run 'pip install \"mineru[webui]\"'."))
-    if version("gradio") not in SpecifierSet(">=6.21,<7"):
+    if version("gradio") not in SpecifierSet(">=6.32,<7"):
         exit_with_message(
             "dependency_incompatible",
-            t("Gradio >=6.21,<7 is required. Run 'pip install --upgrade \"mineru[webui]\"'."),
+            t("Gradio >=6.32,<7 is required. Run 'pip install --upgrade \"mineru[webui]\"'."),
         )
 
 

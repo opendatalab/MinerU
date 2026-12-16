@@ -463,8 +463,8 @@ ZH_MESSAGES: dict[str, str] = {
         "当前 mineru-webui {installed} 与核心包版本不匹配。请运行 pip install \"mineru[webui]=={version}\"。"
     ),
     "Gradio is missing. Run 'pip install \"mineru[webui]\"'.": "缺少 Gradio，请运行 pip install \"mineru[webui]\"。",
-    "Gradio >=6.21,<7 is required. Run 'pip install --upgrade \"mineru[webui]\"'.": (
-        "需要 Gradio >=6.21,<7，请运行 pip install --upgrade \"mineru[webui]\"。"
+    "Gradio >=6.32,<7 is required. Run 'pip install --upgrade \"mineru[webui]\"'.": (
+        "需要 Gradio >=6.32,<7，请运行 pip install --upgrade \"mineru[webui]\"。"
     ),
     "Unsupported API server tier '{tier}'. Supported tiers: {tiers}": "不支持的 API server 档位 '{tier}'。支持的档位: {tiers}",
     "{name} must be greater than zero": "{name} 必须大于零",

@@ -6,7 +6,7 @@
 
 ## PDF 预览与版本要求
 
-Gradio 界面要求 `gradio>=6.21,<7`，使用 6.21 修复后的纯前端事件链式触发，不再需要安装 `gradio-pdf`。
+WebUI 要求 `gradio>=6.32,<7`，以兼容 MinerU 和 DocVortex 要求的 `pillow>=13.0.0`。PDF 预览无需安装 `gradio-pdf`。
 PDF 预览使用独立 iframe 和随 `mineru-webui` 分发的 PDF.js 6.3.289，支持连续阅读、翻页、页码跳转、缩放和适应宽度。
 核心模块、worker、CMap、标准字体及解码资源均从当前 Gradio 站点加载，预览无需外部 CDN 或 npm。
 
@@ -17,7 +17,7 @@ PDF 预览使用独立 iframe 和随 `mineru-webui` 分发的 PDF.js 6.3.289，�
 需要密码或损坏的 PDF 会显示预览错误。文字搜索、编辑、打印和缩略图不在当前预览功能范围内。
 原文阅读器与上传文件沿用 Gradio 的认证与文件路由，支持反向代理子路径；自定义挂载仍需传入自己的结果目录 `allowed_paths`。
 
-Gradio 6.21 要求 `starlette>=1.0.1,<2` 和 `huggingface-hub>=1.16,<2`，与当前 MinerU 的 Transformers 5 依赖范围兼容。
+Gradio 6.32.0 要求 `starlette>=1.0.1,<2` 和 `huggingface-hub>=1.16,<3`，与当前 MinerU 的 Transformers 5 依赖范围兼容。
 安装时让依赖解析器同时处理 MinerU 和推理后端，无需为 WebUI 单独提高 Transformers、vLLM 或 LMDeploy 的下限。
 UI 也可安装在独立环境，通过 `--api-url` 连接推理服务。
 
