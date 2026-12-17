@@ -1901,7 +1901,7 @@ def _start_force_exit_timer(
 
 def create_app(
     *,
-    upload_dir: str = "",
+    upload_dir: str | None = None,
     tiers: Collection[Tier] | None = None,
     concurrency: int = 1,
     url_timeout: int = 60,
@@ -1920,7 +1920,8 @@ def create_app(
     Parameters
     ----------
     upload_dir:
-        Directory for uploaded files and parse artifacts.
+        Directory for uploaded files and parse artifacts. If omitted, the server
+        creates a temporary directory and removes it on shutdown.
     tiers:
         Exact non-empty set of PDF/image request tiers. ``None`` recommends
         a capability ceiling from the effective small-model backend and hardware.
@@ -1952,7 +1953,6 @@ def create_app(
     """
     task_timeout_seconds = validate_timeout(task_timeout_seconds, "task_timeout_seconds")
     retention_seconds = resolve_retention_seconds(retention_seconds)
-    upload_dir = upload_dir or ""
     vlm_config = (vlm_config if vlm_config is not None else get_config().model.vlm).model_copy(deep=True)
     server_tiers = resolve_server_tiers(tiers, vlm_config=vlm_config)
     model_tier = model_tier_for_server_tiers(server_tiers)
@@ -2231,7 +2231,7 @@ def _build_server_log_config(log_level: str) -> dict[str, Any]:
 )
 @click.option(
     "--upload-dir",
-    default="",
+    default=None,
     help="Upload directory (default: auto-created temp dir)",
     type=click.Path(file_okay=False, writable=True, resolve_path=True),
 )
@@ -2294,7 +2294,7 @@ def _build_server_log_config(log_level: str) -> dict[str, Any]:
 def main(
     host: str,
     port: int,
-    upload_dir: str,
+    upload_dir: str | None,
     tier: str,
     concurrency: int,
     url_timeout: int,

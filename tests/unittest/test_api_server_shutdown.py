@@ -15,9 +15,28 @@ from unittest.mock import MagicMock
 import pytest
 import httpx
 from click.testing import CliRunner
+from fastapi.testclient import TestClient
 
 from mineru.parser import api_server
 from mineru.parser.process_control import CONTROL_ENV
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_api_server_upload_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, explicit: bool) -> None:
+    """默认上传目录应在退出时清理，显式指定的目录应保留。"""
+    monkeypatch.chdir(tmp_path)
+    args = ["--upload-dir", "uploads"] if explicit else []
+    with api_server.main.make_context("mineru-api", args) as ctx:
+        app = api_server.create_app(upload_dir=ctx.params["upload_dir"], tiers=("flash",))
+
+    with TestClient(app):
+        root = app.state.upload_dir
+        assert root != tmp_path
+        assert (root / "blobs").is_dir()
+        if explicit:
+            assert root == tmp_path / "uploads"
+
+    assert root.exists() is explicit
 
 
 @pytest.mark.parametrize("error", [None, KeyboardInterrupt(), RuntimeError("server failed")])
