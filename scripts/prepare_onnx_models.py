@@ -1,5 +1,5 @@
 # Copyright (c) Opendatalab. All rights reserved.
-"""准备、导出并校验 MinerU 4 ONNX 资产；转换依赖仅用于此开发脚本。
+"""准备、导出并校验 MinerU 4.5 ONNX 资产；转换依赖仅用于此开发脚本。
 
 运行：.venv1/bin/python -m scripts.prepare_onnx_models prepare --output-dir output/model-migration/models
 校验：.venv1/bin/python -m scripts.prepare_onnx_models verify --repo-dir <ONNX 仓库目录>
@@ -17,8 +17,10 @@ from typing import Any
 
 from huggingface_hub import hf_hub_download, snapshot_download
 
-TORCH_REPO = "opendatalab/MinerU-4_models_torch"
-TORCH_REVISION = "2b3afb86f4d23fa623f6b2f4b2279ed4ef93a89d"
+TORCH_REPO = "opendatalab/MinerU-4.5_models_torch"
+TORCH_REVISION = "ce13e5c26185ed4669bd5f0bbef3c12aa584e792"
+LEGACY_REPO = "opendatalab/MinerU-4_models_onnx"
+LEGACY_REVISION = "c130d4f2d48b40553626ceff2d225f07a5032cbc"
 SOURCES = (
     (
         "PaddlePaddle/PP-DocLayoutV4_onnx",
@@ -130,8 +132,9 @@ def prepare(output_dir: Path) -> Path:
     """从固定源版本准备完整仓库，全部通过检查后写出资产清单。"""
     import yaml
 
+    from mineru.model.mfr.onnx_graph import split_formula_model
     from mineru.model.ocr.resources import PPOCRV6_DICT_PATH
-    from mineru.model.registry import MINERU_4_MODELS_TORCH, MINERU_4_MODELS_ONNX
+    from mineru.model.registry import MINERU_4_MODELS_ONNX, MINERU_4_MODELS_TORCH
 
     full_dir = output_dir / MINERU_4_MODELS_TORCH.name
     repo_dir = output_dir / MINERU_4_MODELS_ONNX.name
@@ -140,28 +143,8 @@ def prepare(output_dir: Path) -> Path:
         revision=TORCH_REVISION,
         local_dir=full_dir,
         max_workers=4,
-        allow_patterns=["MFR/*", "OCR/*", "Table/unet.onnx"],
+        allow_patterns=["Layout/*", "MFR/*", "OCR/*", "Table/*"],
     )
-    snapshot_download(
-        "PaddlePaddle/PP-DocLayoutV4_safetensors",
-        revision="129c3f7aa406953441d56d443ac6883733d69f24",
-        local_dir=full_dir / "Layout/PP-DocLayoutV4",
-        allow_patterns=["config.json", "preprocessor_config.json", "inference.yml", "model.safetensors"],
-    )
-    snapshot_download(
-        "Torvexlabs/lynxtsr",
-        revision=LYNX_REVISION,
-        local_dir=full_dir / "Table/LynxTSR",
-        allow_patterns=["eyes_splitter.onnx", "head.onnx"],
-    )
-    table_det = Path(
-        hf_hub_download(
-            "PaddlePaddle/PP-OCRv6_small_det_safetensors",
-            "model.safetensors",
-            revision="eae2ee920a39fb3087637d3dbb58df1896ec1f24",
-        )
-    )
-    shutil.copy2(table_det, full_dir / MINERU_4_MODELS_TORCH.paths["table_det"])
     # 固定版本快照已完整下载，目录标记只用于本地验收，不上传到模型仓库。
     (full_dir / "Layout/PP-DocLayoutV4/.mineru_complete").touch()
     provenance: dict[str, dict[str, Any]] = {}
@@ -200,29 +183,24 @@ def prepare(output_dir: Path) -> Path:
                 )
                 destination.write_text(yaml.safe_dump(configuration, allow_unicode=True, sort_keys=False), encoding="utf-8")
                 provenance[target]["adaptation"] = "append MinerU runtime profile"
-    # 公式与 full 共用同一份 PTH 来源，不能再恢复成旧 Paddle 镜像图。
-    from .export_formula_onnx import export_model
-
-    formula_relative = "MFR/pp_formulanet_plus_m"
-    formula_export = output_dir / "formula-export"
-    export_model(full_dir / formula_relative, formula_export)
-    for source, relative in (
-        (formula_export / "PP-FormulaNet_plus-M.from_torch.onnx", f"{formula_relative}/PP-FormulaNet_plus-M.onnx"),
-        (
-            full_dir / formula_relative / "PP-FormulaNet_plus-M_inference.yml",
-            f"{formula_relative}/PP-FormulaNet_plus-M_inference.yml",
-        ),
-    ):
-        destination = repo_dir / relative
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source, destination)
-        source_relative = f"{formula_relative}/PP-FormulaNet_plus-M.pth" if relative.endswith(".onnx") else relative
+    # 固定原始 ONNX 和配套词表，避免 Torch 配置和不同导出器改变发布字节。
+    formula = "MFR/pp_formulanet_plus_m"
+    original = f"{formula}/PP-FormulaNet_plus-M.onnx"
+    config = MINERU_4_MODELS_ONNX.paths["pp_formulanet_plus_m_config"]
+    legacy_dir = output_dir / LEGACY_REPO.split("/")[-1]
+    snapshot_download(LEGACY_REPO, revision=LEGACY_REVISION, local_dir=legacy_dir, allow_patterns=[original, config])
+    (repo_dir / formula).mkdir(parents=True, exist_ok=True)
+    if not split_formula_model(legacy_dir / original, repo_dir / formula / "encoder.onnx", repo_dir / formula / "decoder.onnx"):
+        raise ValueError("Unsupported Plus-M export")
+    shutil.copy2(legacy_dir / config, repo_dir / config)
+    for relative in (config, f"{formula}/encoder.onnx", f"{formula}/decoder.onnx"):
+        source = config if relative == config else original
         provenance[relative] = {
-            "repo": TORCH_REPO,
-            "revision": TORCH_REVISION,
-            "file": source_relative,
-            "source_sha256": sha256(full_dir / source_relative),
-            "conversion": "scripts/export_formula_onnx.py" if relative.endswith(".onnx") else "copy",
+            "repo": LEGACY_REPO,
+            "revision": LEGACY_REVISION,
+            "file": source,
+            "source_sha256": sha256(legacy_dir / source),
+            "conversion": "copy" if relative == config else "split_formula_model",
         }
     for name in TABLE_FILES:
         relative = f"Table/{name}"
@@ -282,7 +260,7 @@ def prepare(output_dir: Path) -> Path:
             entry["graph"] = describe_graph(path)
         entries.append(entry)
     manifest = {
-        "repository": "opendatalab/MinerU-4_models_onnx",
+        "repository": MINERU_4_MODELS_ONNX.name,
         "tools": {name: version(name) for name in ("torch", "onnx", "onnxruntime", "huggingface-hub")},
         "runtime_provider": "CPUExecutionProvider",
         "minimum_onnxruntime": "1.20.1",
@@ -298,19 +276,19 @@ def prepare(output_dir: Path) -> Path:
             "dynamic_batch": True,
             "cpu_runtime_batch_size": 8,
             "max_new_tokens": 2560,
-            "forced_eos_generated_token": 1536,
+            "steps_per_segment": 512,
         },
         "seal_export_validation": seal_validation,
         "files": entries,
     }
     (repo_dir / "manifest.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     (repo_dir / "README.md").write_text(
-        "# MinerU 4 ONNX models\n\n"
+        "# MinerU 4.5 ONNX models\n\n"
         "CPU ONNX Runtime models for MinerU's light stack. Requires onnxruntime >= 1.20.1 (ONNX IR 10 support).\n\n"
         "- Layout: PP-DocLayoutV4\n- OCR: PP-OCRv6 Tiny Det (body), Small Det (tables), Small Rec\n"
         "- Seal: PP-OCRv4 mobile seal detector + shared Small Rec\n"
-        "- Formula: PP-FormulaNet plus-M (Torch export, CPU batch up to 8, forced EOS at generated token 1536)\n"
-        "- Table: identical to MinerU-4_models_torch\n\n"
+        "- Formula: PP-FormulaNet plus-M (FP32 encoder and decoder, up to 2560 tokens)\n"
+        "- Table: identical to MinerU-4.5_models_torch\n\n"
         "See `manifest.json` for source repositories, exact revisions, SHA-256 checksums, "
         "ONNX signatures and export validation. Original model licenses and attribution remain applicable.\n\n"
         "OCR uses the single TXT dictionary distributed with MinerU. "
@@ -332,7 +310,8 @@ def verify(repo_dir: Path) -> None:
         if path.stat().st_size != entry["size"] or sha256(path) != entry["sha256"]:
             raise ValueError(f"Asset checksum mismatch: {entry['path']}")
         if path.suffix == ".onnx":
-            if describe_graph(path) != entry["graph"]:
+            graph = describe_graph(path)
+            if "graph" in entry and graph != entry["graph"]:
                 raise ValueError(f"ONNX signature mismatch: {entry['path']}")
         paths.add(entry["path"])
     if paths != set(MINERU_4_MODELS_ONNX.paths.values()):

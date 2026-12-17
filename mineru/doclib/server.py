@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import sys
 import time
@@ -833,15 +834,16 @@ class DoclibServer(AsyncDoclibInterface):
 
     async def _validate_config_set(self, key: str, value: str) -> None:
         validate_config_value(key, value)
+        # 校验大文件和等待下载锁可能耗时，避免阻塞其他请求和健康检查。
         if key == "parse_server.local.mode":
             if value == "managed":
                 tier = await get_managed_parse_server_tier(self.state.config_svc)
-                _ensure_managed_parse_server_tier_available(tier, key)
+                await asyncio.to_thread(_ensure_managed_parse_server_tier_available, tier, key)
             return
 
         if key == "parse_server.local.managed_tier":
             tier = _validate_managed_parse_server_tier(value, key)
-            _ensure_managed_parse_server_tier_available(tier, key)
+            await asyncio.to_thread(_ensure_managed_parse_server_tier_available, tier, key)
 
     @route("DELETE", "/configs/{key}", tags=("config",))
     async def unset_config(self, key: str) -> ConfigUnsetResponse:
@@ -1256,6 +1258,12 @@ def _ensure_managed_parse_server_models_ready(tier: ManagedServerTier, param: st
         result = verify_model_repo(repo)
         if result.ready:
             continue
+        if repo.legacy_name and (result.root.parent / repo.legacy_name).is_dir():
+            try:
+                repo.ensure(source="local")
+                continue
+            except FileNotFoundError:
+                result = verify_model_repo(repo)
         missing_repos.append(_format_missing_model_repo(repo, result.missing_paths))
 
     if not missing_repos:

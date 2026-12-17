@@ -1,6 +1,6 @@
 # 模型下载与配置
 
-MinerU 4.0 独立配置小模型后端和 VLM 引擎。配置文件默认位于 `$MINERU_HOME/config.yaml`（`MINERU_HOME` 默认 `~/.mineru`），可通过 `MINERU_CONFIG` 指定其他文件。
+MinerU 4.5 独立配置小模型后端和 VLM 引擎。配置文件默认位于 `$MINERU_HOME/config.yaml`（`MINERU_HOME` 默认 `~/.mineru`），可通过 `MINERU_CONFIG` 指定其他文件。
 
 ```yaml
 model:
@@ -26,7 +26,7 @@ Windows PowerShell：
 $env:MINERU_MODEL_SOURCE = "modelscope"
 ```
 
-小模型包 `MinerU-4_models_torch` 和 `MinerU-4_models_onnx` 在 Hugging Face 与 ModelScope 均已登记；VLM 原始权重与 llama.cpp 的 GGUF/mmproj 使用不同模型仓库，由所选引擎决定。Basic 需要对应小模型包，Standard 还需要 VLM 模型，并同时支持 Advanced 请求。
+小模型包 `MinerU-4.5_models_torch` 和 `MinerU-4.5_models_onnx` 在 Hugging Face 与 ModelScope 均已登记；VLM 原始权重与 llama.cpp 的 GGUF/mmproj 使用不同模型仓库，由所选引擎决定。Basic 需要对应小模型包，Standard 还需要 VLM 模型，并同时支持 Advanced 请求。
 
 ## 下载、检查和离线使用 {#offline-models}
 
@@ -63,7 +63,13 @@ export MINERU_MODEL_SOURCE=local
 mineru-kit parse document.pdf -o document.md --tier standard
 ```
 
-只需 Basic 时将下载档位改为 `basic`；Advanced 不使用独立下载档位。`model.base_dir` 控制模型根目录，下载前设置；完成标记和必需文件共同决定模型是否就绪。重复下载会利用 provider 缓存；不应手动创建完成标记。
+只需 Basic 时将下载档位改为 `basic`；Advanced 不使用独立下载档位。`model.base_dir` 控制模型根目录，请在下载前设置。
+
+### 从 4 升级到 4.5
+
+保留当前模型根目录，直接运行上面的下载命令。MinerU 在新的 4.5 目录中复用同后端 4 代目录里校验一致的文件。已知的 ONNX 公式单图可在本地重建为 FP32 编码器和解码器，Torch 公式权重不变。完整的 4.4.6 缓存只需补齐 PP-DocLayoutV4、Small Det 和 LynxTSR。旧目录保持原样。
+
+推理在离线模式下也能复用旧文件。缺失项会列在错误信息中。`models verify` 和 `models show` 只检查现有文件。GPU 按需生成的 FP16 公式模型存放在 `model.base_dir` 下的 `.derived/mfr/`，无需下载。
 
 `local` 模式只使用就绪的本地模型，缺失时报错，不自动下载。显式执行 `models download` 是下载操作，即使配置为 `local`，该命令也会临时采用自动远端模型源。
 

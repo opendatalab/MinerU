@@ -60,7 +60,9 @@ def _prepare_model_repo(repo: ModelRepo, *, legacy: bool = False) -> None:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(b"x")
         else:
-            _prepare_model_directory(target, ["model.bin"], legacy=legacy)
+            _prepare_model_directory(
+                target, ["model.safetensors", "config.json", "inference.yml", "preprocessor_config.json"], legacy=legacy
+            )
 
 
 def test_kit_main_configures_standard_streams_before_running_app(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -295,7 +297,7 @@ def test_standalone_api_matches_kit_arguments_and_exit_code(
 @pytest.mark.parametrize(
     "args",
     [
-        ["MinerU-4_models_torch", "--source", "modelscope", "--verbose"],
+        ["MinerU-4.5_models_torch", "--source", "modelscope", "--verbose"],
         ["--tier", "standard", "--small-backend", "torch", "--vlm-engine", "vllm", "--source", "huggingface"],
     ],
 )
@@ -573,7 +575,7 @@ def test_models_download_tier_basic(monkeypatch: Any) -> None:
     result = runner.invoke(app, ["models", "download", "--tier", "basic"])
 
     assert result.exit_code == 0
-    assert captured == ["MinerU-4_models_torch"]
+    assert captured == ["MinerU-4.5_models_torch"]
     assert "Downloaded models for tier basic" in result.output
 
 
@@ -591,7 +593,7 @@ def test_models_download_tier_standard(monkeypatch: Any) -> None:
     result = runner.invoke(app, ["models", "download", "--tier", "standard"])
 
     assert result.exit_code == 0
-    assert captured == ["MinerU-4_models_torch", "MinerU2.5-Pro-2605-1.2B"]
+    assert captured == ["MinerU-4.5_models_torch", "MinerU2.5-Pro-2605-1.2B"]
     assert "Downloaded models for tier standard" in result.output
 
 
@@ -621,17 +623,18 @@ def test_models_download_repo_uses_explicit_source(monkeypatch: Any) -> None:
 
     monkeypatch.setattr(models, "download_model_repo", fake_download_model_repo)
 
-    result = runner.invoke(app, ["models", "download", "MinerU-4_models_torch", "--source", "auto"])
+    result = runner.invoke(app, ["models", "download", "MinerU-4.5_models_torch", "--source", "auto"])
 
     assert result.exit_code == 0
     assert captured == {
-        "repo": "MinerU-4_models_torch",
+        "repo": "MinerU-4.5_models_torch",
         "source": "auto",
         "local_as_auto": True,
     }
-    assert "Downloaded models for MinerU-4_models_torch" in result.output
+    assert "Downloaded models for MinerU-4.5_models_torch" in result.output
 
 
+@pytest.mark.usefixtures("tiny_model_release")
 def test_models_show_and_verify(tmp_path: Path, monkeypatch: Any) -> None:
     base_dir = tmp_path / "models"
     monkeypatch.setattr(models.get_config().model, "base_dir", str(base_dir))
@@ -645,7 +648,7 @@ def test_models_show_and_verify(tmp_path: Path, monkeypatch: Any) -> None:
 
     assert show_result.exit_code == 0
     assert "Config exists:" in show_result.output
-    assert "MinerU-4_models_torch: ready" in show_result.output
+    assert "MinerU-4.5_models_torch: ready" in show_result.output
     assert "MinerU2.5-Pro-2605-1.2B: ready" in show_result.output
     assert "Model tiers:" in show_result.output
     assert "  basic:" in show_result.output
@@ -653,10 +656,11 @@ def test_models_show_and_verify(tmp_path: Path, monkeypatch: Any) -> None:
     assert "  flash:" not in show_result.output
     assert "  advanced:" not in show_result.output
     assert verify_result.exit_code == 0
-    assert "MinerU-4_models_torch: ok" in verify_result.output
+    assert "MinerU-4.5_models_torch: ok" in verify_result.output
     assert "MinerU2.5-Pro-2605-1.2B: ok" in verify_result.output
 
 
+@pytest.mark.usefixtures("tiny_model_release")
 def test_models_commands_accept_complete_legacy_markers_offline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """原有模型的旧空标记可通过查看、校验和 Doclib 托管能力检查，且无需联网迁移。"""
     from mineru.doclib import server
@@ -681,10 +685,10 @@ def test_models_commands_accept_complete_legacy_markers_offline(tmp_path: Path, 
     server._ensure_managed_parse_server_models_ready("standard", "parse_server.local.managed_tier")
 
     assert show.exit_code == 0
-    assert "MinerU-4_models_torch: ready" in show.output
+    assert "MinerU-4.5_models_torch: ready" in show.output
     assert "MinerU2.5-Pro-2605-1.2B: ready" in show.output
     assert verify.exit_code == 0
-    assert "MinerU-4_models_torch: ok" in verify.output
+    assert "MinerU-4.5_models_torch: ok" in verify.output
     assert "MinerU2.5-Pro-2605-1.2B: ok" in verify.output
     for repo in models.MODEL_REPOS:
         assert all(marker.read_bytes() == b"" for marker in repo.local_dir().rglob(MODEL_COMPLETE_MARKER))
@@ -1323,7 +1327,7 @@ def test_models_download_tier_basic_onnx(monkeypatch: Any) -> None:
 
     assert result.exit_code == 0
     assert captured == [
-        "MinerU-4_models_onnx",
+        "MinerU-4.5_models_onnx",
     ]
     assert "Downloaded models for tier basic" in result.output
 
@@ -1343,7 +1347,7 @@ def test_models_download_tier_standard_onnx(monkeypatch: Any) -> None:
 
     assert result.exit_code == 0
     assert captured == [
-        "MinerU-4_models_onnx",
+        "MinerU-4.5_models_onnx",
         "MinerU2.5-Pro-2605-1.2B-GGUF",
     ]
 
@@ -1366,12 +1370,12 @@ def test_models_download_repo_ignores_backend_options(monkeypatch: Any) -> None:
     monkeypatch.setattr(models, "download_model_repo", fake_download_model_repo)
 
     result = runner.invoke(
-        app, ["models", "download", "MinerU-4_models_onnx", "--small-backend", "torch", "--vlm-engine", "vllm"]
+        app, ["models", "download", "MinerU-4.5_models_onnx", "--small-backend", "torch", "--vlm-engine", "vllm"]
     )
 
     assert result.exit_code == 0
-    assert captured["repo"] == "MinerU-4_models_onnx"
-    assert "Downloaded models for MinerU-4_models_onnx" in result.output
+    assert captured["repo"] == "MinerU-4.5_models_onnx"
+    assert "Downloaded models for MinerU-4.5_models_onnx" in result.output
 
 
 def test_models_show_displays_backend_fields(tmp_path: Path, monkeypatch: Any) -> None:
@@ -1400,8 +1404,8 @@ def test_models_show_with_onnx_backend_filter(tmp_path: Path, monkeypatch: Any) 
 
     assert result.exit_code == 0
     assert "Effective small backend: onnx" in result.output
-    assert "MinerU-4_models_onnx: " in result.output
-    assert "MinerU-4_models_torch: " in result.output
+    assert "MinerU-4.5_models_onnx: " in result.output
+    assert "MinerU-4.5_models_torch: " in result.output
 
 
 def test_models_show_rejects_invalid_small_backend() -> None:
@@ -1411,6 +1415,7 @@ def test_models_show_rejects_invalid_small_backend() -> None:
     assert "Unsupported small backend 'invalid'" in " ".join(result.output.split())
 
 
+@pytest.mark.usefixtures("tiny_model_release")
 def test_models_verify_filters_by_effective_backends(tmp_path: Path, monkeypatch: Any) -> None:
     """默认校验只检查当前 Torch 与 VLM 引擎实际需要的仓库。"""
     base_dir = tmp_path / "models"
@@ -1426,9 +1431,9 @@ def test_models_verify_filters_by_effective_backends(tmp_path: Path, monkeypatch
     result = runner.invoke(app, ["models", "verify"])
 
     assert result.exit_code == 0
-    assert "MinerU-4_models_torch: ok" in result.output
+    assert "MinerU-4.5_models_torch: ok" in result.output
     assert "MinerU2.5-Pro-2605-1.2B: ok" in result.output
-    assert "MinerU-4_models_onnx" not in result.output
+    assert "MinerU-4.5_models_onnx" not in result.output
 
 
 def test_models_verify_with_onnx_backend(tmp_path: Path, monkeypatch: Any) -> None:
@@ -1439,28 +1444,29 @@ def test_models_verify_with_onnx_backend(tmp_path: Path, monkeypatch: Any) -> No
     result = runner.invoke(app, ["models", "verify", "--small-backend", "onnx", "--vlm-engine", "llama-cpp"])
 
     assert result.exit_code == 1  # light repos 未准备，应失败
-    assert "MinerU-4_models_onnx: missing key paths" in " ".join(result.output.split())
-    assert "MinerU-4_models_torch" not in result.output
+    assert "MinerU-4.5_models_onnx: missing key paths" in " ".join(result.output.split())
+    assert "MinerU-4.5_models_torch" not in result.output
 
 
+@pytest.mark.usefixtures("tiny_model_release")
 def test_models_verify_repo_ignores_backend_options(tmp_path: Path, monkeypatch: Any) -> None:
     """传具体 repo 名时后端选项被忽略。"""
     base_dir = tmp_path / "models"
     monkeypatch.setattr(models.get_config().model, "base_dir", str(base_dir))
 
     # 聚合 ONNX 仓库必须具有每个必需文件，根目录标记不能替代文件检查。
-    repo = next(r for r in models.MODEL_REPOS if r.name == "MinerU-4_models_onnx")
+    repo = next(r for r in models.MODEL_REPOS if r.name == "MinerU-4.5_models_onnx")
     for path in repo.required_paths():
         target = path.local_path()
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(b"model")
+        target.write_bytes(b"x")
 
     result = runner.invoke(
-        app, ["models", "verify", "MinerU-4_models_onnx", "--small-backend", "torch", "--vlm-engine", "vllm"]
+        app, ["models", "verify", "MinerU-4.5_models_onnx", "--small-backend", "torch", "--vlm-engine", "vllm"]
     )
 
     assert result.exit_code == 0
-    assert "MinerU-4_models_onnx: ok" in result.output
+    assert "MinerU-4.5_models_onnx: ok" in result.output
 
 
 def test_models_verify_rejects_invalid_small_backend() -> None:

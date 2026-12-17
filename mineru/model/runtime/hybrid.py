@@ -277,11 +277,18 @@ def _create_atom_model(model_name: str, **kwargs: Any) -> Any:
             )
     elif model_name == AtomicModelName.MFR:
         if small_backend == "onnx":
+            from ..download import download_model_files
             from ..mfr.pp_formulanet_plus_m_onnx import PPFormulaNetPlusMONNX
 
+            repo = MINERU_4_MODELS_ONNX
+            encoder = repo.pp_formulanet_plus_m_encoder
+            decoder = repo.pp_formulanet_plus_m_decoder
+            config = repo.pp_formulanet_plus_m_config
+            download_model_files(repo, [encoder, decoder, config], reuse_ready=True)
             atom_model = PPFormulaNetPlusMONNX(
-                model_path=str(MINERU_4_MODELS_ONNX.pp_formulanet_plus_m_weights.ensure()),
-                config_path=str(MINERU_4_MODELS_ONNX.pp_formulanet_plus_m_config.ensure()),
+                model_path=str(encoder.local_path()),
+                decoder_path=str(decoder.local_path()),
+                config_path=str(config.local_path()),
                 device=kwargs.get("device"),
             )
         else:

@@ -1,6 +1,6 @@
 # Model Downloads and Configuration
 
-MinerU 4.0 configures small-model backends independently from VLM engines. Configuration defaults to `$MINERU_HOME/config.yaml` (`MINERU_HOME` defaults to `~/.mineru`); `MINERU_CONFIG` selects another file.
+MinerU 4.5 configures small-model backends independently from VLM engines. Configuration defaults to `$MINERU_HOME/config.yaml` (`MINERU_HOME` defaults to `~/.mineru`); `MINERU_CONFIG` selects another file.
 
 ```yaml
 model:
@@ -26,7 +26,7 @@ Windows PowerShell:
 $env:MINERU_MODEL_SOURCE = "modelscope"
 ```
 
-The small-model bundles `MinerU-4_models_torch` and `MinerU-4_models_onnx` are registered for both Hugging Face and ModelScope. Original VLM weights and llama.cpp GGUF/mmproj use different repositories selected by the engine. Basic needs the selected small-model bundle; Standard also needs VLM models and serves Advanced requests.
+The small-model bundles `MinerU-4.5_models_torch` and `MinerU-4.5_models_onnx` are registered for both Hugging Face and ModelScope. Original VLM weights and llama.cpp GGUF/mmproj use different repositories selected by the engine. Basic needs the selected small-model bundle; Standard also needs VLM models and serves Advanced requests.
 
 ## Download, verify, and run offline {#offline-models}
 
@@ -63,7 +63,13 @@ export MINERU_MODEL_SOURCE=local
 mineru-kit parse document.pdf -o document.md --tier standard
 ```
 
-Use `basic` as the download tier when no VLM is needed. Advanced has no separate deployment download tier. Set `model.base_dir` before downloading to change the model root. Completion markers and required files determine readiness. Repeated downloads reuse provider caches; do not create completion markers manually.
+Use `basic` as the download tier when no VLM is needed. Advanced has no separate deployment download tier. Set `model.base_dir` before downloading to change the model root.
+
+### Upgrading from 4 to 4.5
+
+Keep the same model root and run the download command above. MinerU copies verified files from the matching 4.x backend into its own 4.5 directory and leaves the original directory intact. A recognized ONNX formula model provides the weights for the new FP32 encoder and decoder. Torch formula weights are unchanged. With a complete 4.4.6 cache, only PP-DocLayoutV4, Small Det and LynxTSR need downloading.
+
+Offline inference also reuses local files and reports any missing ones. `models verify` and `models show` are read-only. Supported GPUs generate FP16 formula models on demand under `.derived/mfr/` in the model root.
 
 `local` uses ready local models and fails on missing assets without downloading. An explicit `models download` is a download operation: even with `local` configured, it temporarily resolves a remote source automatically.
 

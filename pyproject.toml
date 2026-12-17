@@ -139,6 +139,7 @@ include = ["mineru", "mineru.*"]
 namespaces = false
 
 [tool.setuptools.package-data]
+"mineru.model" = ["data/*.json", "data/plus_m.zip"]
 "mineru" = ["resources/**"]
 "mineru.doclib.migrations" = ["*.sql"]
 "mineru.model._internal.pytorchocr.utils" = ["resources/**"]

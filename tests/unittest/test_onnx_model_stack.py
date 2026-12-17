@@ -18,10 +18,10 @@ from mineru.model.ocr.resources import PPOCRV6_DICT_PATH
 @pytest.mark.parametrize(
     ("small_backend", "vlm_engine", "tier", "names"),
     [
-        ("torch", "vllm", "basic", ["MinerU-4_models_torch"]),
-        ("torch", "vllm", "standard", ["MinerU-4_models_torch", "MinerU2.5-Pro-2605-1.2B"]),
-        ("onnx", "llama-cpp", "basic", ["MinerU-4_models_onnx"]),
-        ("onnx", "llama-cpp", "standard", ["MinerU-4_models_onnx", "MinerU2.5-Pro-2605-1.2B-GGUF"]),
+        ("torch", "vllm", "basic", ["MinerU-4.5_models_torch"]),
+        ("torch", "vllm", "standard", ["MinerU-4.5_models_torch", "MinerU2.5-Pro-2605-1.2B"]),
+        ("onnx", "llama-cpp", "basic", ["MinerU-4.5_models_onnx"]),
+        ("onnx", "llama-cpp", "standard", ["MinerU-4.5_models_onnx", "MinerU2.5-Pro-2605-1.2B-GGUF"]),
     ],
 )
 def test_tier_resource_ownership(small_backend: str, vlm_engine: str, tier: str, names: list[str]) -> None:
@@ -69,6 +69,7 @@ def test_unpublished_source_does_not_invalidate_existing_payload(
     remote.assert_not_called()
 
 
+@pytest.mark.usefixtures("tiny_model_release")
 def test_onnx_required_paths_cannot_be_satisfied_by_legacy_cache(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """旧缓存与根标记均不能替代新 ONNX 仓库的实际文件。"""
     monkeypatch.setattr(download.get_config().model, "base_dir", str(tmp_path))
@@ -80,7 +81,7 @@ def test_onnx_required_paths_cannot_be_satisfied_by_legacy_cache(monkeypatch: py
     for resource in repo.required_paths():
         path = resource.local_path()
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(b"payload")
+        path.write_bytes(b"x")
     assert download.verify_model_repo(repo).ready
     repo.seal_det.local_path().unlink()
     assert download.verify_model_repo(repo).missing_paths == [repo.seal_det.relative_path]

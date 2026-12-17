@@ -4,6 +4,8 @@
 import os
 import time
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +29,12 @@ class _SerializedSession:
     def run(self, output_names: list[str] | None, input_feed: dict[str, Any], run_options: Any = None) -> list[Any]:
         with self._lock:
             return self._session.run(output_names, input_feed, run_options)
+
+    @contextmanager
+    def locked_session(self) -> Iterator[ort.InferenceSession]:
+        """原生 I/O 绑定的多步调用必须与普通推理共用同一把执行锁。"""
+        with self._lock:
+            yield self._session
 
     def get_inputs(self) -> list[Any]:
         return self._session.get_inputs()
@@ -119,7 +127,7 @@ def ort_providers(device: str | None = None) -> list[tuple[str, dict[str, object
 
 
 def create_ort_session(
-    model_path: str,
+    model_path: str | bytes,
     *,
     adapter: GpuAdapter | WebGPUDevice | None = None,
     model_kind: str = "",

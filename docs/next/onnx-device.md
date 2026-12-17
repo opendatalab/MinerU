@@ -162,12 +162,13 @@ GPU 开放全部四档；CPU 至少 12 核开放到 Standard，至少 4 核开�
 
 ## 模型预设 {#model-presets}
 
-Windows DirectML 和 Linux WebGPU 使用同一份模型列表。选中 GPU 后，各厂商的模型路由相同。
+Windows DirectML 和 Linux WebGPU 使用同一份模型列表。Plus-M 根据选中适配器的厂商决定解码设备。
 Linux 的 Intel 架构限制在选设备时生效，影响该设备上的全部 ONNX 模型。
 
 | 模型 | Windows DML | Linux WebGPU |
 |---|---|---|
-| layout / OCR rec / MFR / UNet | GPU | GPU |
+| layout / OCR rec / UNet | GPU | GPU |
+| MFR（Plus-M） | GPU 优先 FP16 编码，NVIDIA 优先 GPU 解码，其余 CPU 解码 | 同左，NVIDIA 需确认 Vulkan 设备绑定 |
 | 正文 OCR 检测（Tiny Det） | GPU | GPU |
 | 表格 OCR 检测（Small Det） | GPU | GPU |
 | LynxTSR 切分（`eyes_splitter.onnx`） | GPU | GPU |
@@ -189,8 +190,27 @@ Torch 栈中的表格仍使用其原有 CPU/CUDA 策略。旧实验引擎和实�
 
 厂商表中的开关只控制 DML 的 metacommands。关闭时传入 `disable_metacommands=true`，模型仍由 DML 加速。WebGPU 不使用这些预设。
 Intel layout 优先首轮响应；NVIDIA layout 采用后续补测结论。
-MFR 只有实际批量为 8 时使用 DML/WebGPU，1–7 张使用惰性创建、复用的 CPU 会话，不补齐。
-自定义批量小于 8 时全部使用 CPU；依据实际 EP 判断是否分流，GPU 初始化已回退 CPU 时不创建多余尾批会话。
+
+### Plus-M 公式识别
+
+对已验证的 [Plus-M 模型](model-assets.md#plus-m)，DirectML 和 WebGPU 优先用 FP16 编码。
+DirectML 按选中适配器的 DXGI 厂商 ID 判断。Linux WebGPU 在 Vulkan 设备绑定与所选适配器一致时启用 NVIDIA 路径。
+多卡机器只看本次选中的设备，其他模型的选型和用户的 CPU 设置保持不变。
+
+- NVIDIA（`0x10DE`）优先在同一 GPU 上用 FP16 解码。解码批宽固定为 8，预分配约 240 MiB 的自注意力缓存，
+  按有效长度复用。每批交叉注意力缓存经主机中转一次，逐步解码时只回读预测 ID。
+- AMD、Intel、其他厂商和未确认绑定的 WebGPU 设备使用 CPU FP32 分段解码。单线程 ONNX Cast
+  将 12 路有效交叉注意力缓存一次转为 FP32。GPU 解码器派生或初始化失败时也走这条路径。
+
+DirectML 尾批编码补零至指定批宽（默认 8），WebGPU 和 CPU 编码按实际行数执行。
+只返回真实行的预测。未拆分的旧图沿用原策略，使用 GPU 时 1–7 张的尾批复用惰性创建的 CPU 会话。
+
+编码器未匹配或半精度编码器初始化失败时使用 FP32 编码器。半精度执行失败或交叉注意力特征含非有限值时，
+该批用原始输入重试一次，后续保持 FP32 编码、CPU 分段解码。FP32 编码器仍优先使用选中的 GPU，
+初始化失败时回退 CPU。CPU 解码异常直接上报。
+
+### 会话执行与回退
+
 每个 DML 会话的 `run` 都串行化，不依赖宿主是否打开全局推理锁。
 WebGPU 的所有会话创建和 `run` 共用进程内锁，因为多个会话共享 Dawn 状态；CPU 会话不使用此锁。
 参见 [上游并发问题](https://github.com/microsoft/onnxruntime/issues/32561)。

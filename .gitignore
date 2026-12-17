@@ -1,6 +1,7 @@
 *.tar
 *.tar.gz
 *.zip
+!mineru/model/data/plus_m.zip
 venv*/
 envs/
 slurm_logs/

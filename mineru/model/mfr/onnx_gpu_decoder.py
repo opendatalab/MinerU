@@ -1,0 +1,121 @@
+# Copyright (c) Opendatalab. All rights reserved.
+"""Plus-M 固定批宽的 FP16 单步推理，常驻 GPU 的缓存仅在本次解码的有效位置参与计算。"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+from onnx import TensorProto as T, helper
+import onnxruntime as ort
+
+from ..runtime.onnx import DirectMLSession, WebGPUSession, create_ort_session
+from ..runtime.webgpu import WebGPUDevice
+from ..runtime.windows_gpu import GpuAdapter
+
+__all__ = ["FP16Decoder"]
+
+_BATCH = 8
+_LIMIT = 2560
+
+
+class FP16Decoder:
+    """在同一适配器上复用 12 块自注意力缓存，按真实行数返回结果。"""
+
+    def __init__(self, path: Path, adapter: GpuAdapter | WebGPUDevice) -> None:
+        """沿用编码器选中的设备，避免多卡机器的缓存被分配到默认适配器。"""
+        self.ep = "dml" if isinstance(adapter, GpuAdapter) else "webgpu"
+        self.session = create_ort_session(str(path), adapter=adapter, model_kind="mfr")
+        if not isinstance(self.session, (DirectMLSession, WebGPUSession)):
+            raise RuntimeError("Expected a GPU session for FP16 decoding")
+        self.buffers: dict[str, ort.OrtValue] = {}
+        self.names = [f"{i}_{j}" for i in range(6) for j in range(2)]
+        self.upload = {}
+        if isinstance(adapter, GpuAdapter) and adapter.index != 0:
+            self.upload = {rank: self._create_upload_session(adapter, rank) for rank in (3, 4)}
+
+    @staticmethod
+    def _create_upload_session(adapter: GpuAdapter, rank: int) -> DirectMLSession:
+        """非默认 DirectML 设备由绑定同一 DXGI 索引的 Identity 会话分配输出。"""
+        x = helper.make_tensor_value_info("x", T.FLOAT16, [None] * rank)
+        y = helper.make_tensor_value_info("y", T.FLOAT16, [None] * rank)
+        model = helper.make_model(
+            helper.make_graph([helper.make_node("Identity", ["x"], ["y"])], "upload", [x], [y]),
+            opset_imports=[helper.make_opsetid("", 17)],
+            ir_version=8,
+        )
+        session = create_ort_session(model.SerializeToString(), adapter=adapter, model_kind="mfr")
+        if not isinstance(session, DirectMLSession):
+            raise RuntimeError("Expected a DirectML upload session")
+        return session
+
+    def _device(self, a: np.ndarray) -> ort.OrtValue:
+        """交叉 KV 每批只上传一次，自注意力 KV 仅在首批初始化。"""
+        if not self.upload:
+            return ort.OrtValue.ortvalue_from_numpy(a, self.ep, 0)
+        with self.upload[a.ndim].locked_session() as session:
+            binding = session.io_binding()
+            binding.bind_cpu_input("x", a)
+            binding.bind_output("y", "dml", 0)
+            session.run_with_iobinding(binding)
+            binding.synchronize_outputs()
+            result = binding.get_outputs()[0]
+            if result.device_name().lower() != "dml":
+                raise RuntimeError("DirectML transfer failed")
+            return result
+
+    def decode(self, feeds: dict[str, np.ndarray]) -> np.ndarray:
+        """从绑定到生成结束持有会话锁，防止并发覆盖缓存。"""
+        with self.session.locked_session() as session:
+            return self._generate(session, feeds)
+
+    def _generate(self, session: ort.InferenceSession, feeds: dict[str, np.ndarray]) -> np.ndarray:
+        """用每行有效长度隔离旧缓存。只上传一次交叉注意力输入，每步回读预测。"""
+        count = len(feeds["encoder/cross_0_0"])
+        if not 1 <= count <= _BATCH:
+            raise ValueError("Expected one to eight formulas")
+        binding = session.io_binding()
+        result = np.empty((_BATCH, 1), np.int64)
+        binding.bind_output("ids", "cpu", 0, np.int64, result.shape, result.ctypes.data)
+        # 在整个 I/O 绑定期间保持设备内存的引用。
+        memory = []
+        for suffix in self.names:
+            name = "encoder/cross_" + suffix
+            a = np.zeros([_BATCH, 144, 512], np.float16)
+            a[:count] = feeds[name].transpose(0, 2, 1, 3).reshape(count, 144, 512)
+            if not np.isfinite(a).all():
+                raise ArithmeticError("Nonfinite KV")
+            memory.append(self._device(a))
+            binding.bind_ortvalue_input(name + "_mem", memory[-1])
+            if suffix not in self.buffers:
+                self.buffers[suffix] = self._device(np.zeros((_BATCH, 16, _LIMIT, 32), np.float16))
+            binding.bind_ortvalue_input("past_" + suffix, self.buffers[suffix])
+            binding.bind_ortvalue_output("decoder/present_" + suffix, self.buffers[suffix])
+        active = np.ones(count, bool)
+        ids = np.ones((count, _LIMIT + 1), np.int64)
+        ids[:, 0] = 0
+        tok = np.ones((_BATCH, 1), np.int64)
+        pos = np.empty((1, 1), np.int64)
+        lens = np.empty(_BATCH, np.int32)
+        total = np.empty(1, np.int32)
+        for step in range(1, _LIMIT + 1):
+            tok[:count, 0] = ids[:, step - 1]
+            pos.fill(step + 1)
+            lens.fill(step - 1)
+            total.fill(step)
+            for key, data in (("token", tok), ("pos", pos), ("lens", lens), ("total", total)):
+                binding.bind_cpu_input(key, data)
+            binding.synchronize_inputs()
+            session.run_with_iobinding(binding)
+            binding.synchronize_outputs()
+            ids[active, step] = result[:count, 0][active] if step < _LIMIT else 2
+            active &= ids[:, step] != 2
+            if step % 512 == 0:
+                for j in np.flatnonzero(active):
+                    seq = ids[j, step - 255 : step + 1]
+                    if any(np.array_equal(seq[p:], seq[:-p]) for p in range(1, 33)):
+                        ids[j, step] = 2
+                        active[j] = False
+            if not active.any():
+                return ids[:, : step + 1].copy()
+        raise RuntimeError("Decoder failed to stop")

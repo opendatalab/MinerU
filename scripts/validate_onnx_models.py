@@ -166,8 +166,9 @@ def formula_comparison(args: argparse.Namespace) -> dict[str, Any]:
             model = FormulaRecognizer(str(MINERU_4_MODELS_TORCH.pp_formulanet_plus_m_weights.local_path().parent), "cpu")
         else:
             model = PPFormulaNetPlusMONNX(
-                str(MINERU_4_MODELS_ONNX.pp_formulanet_plus_m_weights.local_path()),
+                str(MINERU_4_MODELS_ONNX.pp_formulanet_plus_m_encoder.local_path()),
                 str(MINERU_4_MODELS_ONNX.pp_formulanet_plus_m_config.local_path()),
+                decoder_path=str(MINERU_4_MODELS_ONNX.pp_formulanet_plus_m_decoder.local_path()),
                 intra_op_num_threads=2,
             )
         timings[f"{stack}_initialization"] = time.perf_counter() - started

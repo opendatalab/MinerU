@@ -583,8 +583,8 @@ ZH_MESSAGES: dict[str, str] = {
     "Repos:": "仓库:",
     "Model tiers:": "模型档位:",
     "(none)": "(无)",
-    "Model repo: MinerU-4_models_torch, MinerU-4_models_onnx, or a VLM repo": (
-        "模型仓库: MinerU-4_models_torch、MinerU-4_models_onnx 或 VLM 仓库"
+    "Model repo: MinerU-4.5_models_torch, MinerU-4.5_models_onnx, or a VLM repo": (
+        "模型仓库: MinerU-4.5_models_torch、MinerU-4.5_models_onnx 或 VLM 仓库"
     ),
     "Model tier to prepare: basic or standard": "要准备的模型档位: basic 或 standard",
     "Small model backend: auto, onnx, torch. Ignored when REPO is given.": "小模型后端: auto、onnx、torch。指定 REPO 时忽略。",

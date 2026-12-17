@@ -16,6 +16,7 @@ from huggingface_hub.utils import filter_repo_objects
 from loguru import logger
 
 from ..config import get_config, get_config_source, update_config_file
+from . import _release
 from ._download_manifest import (
     MODEL_COMPLETE_MARKER,
     MODEL_FILES_MANIFEST,
@@ -83,6 +84,7 @@ class ModelRepo:
     local_name: str = ""
     paths: dict[str, str] = field(default_factory=dict)
     download_mode: DownloadMode = "full"
+    legacy_name: str | None = None
 
     def __post_init__(self) -> None:
         """缺少本地名称时使用稳定仓库名。"""
@@ -281,10 +283,12 @@ def _source_repo_id(repo: ModelRepo, model_source: str) -> str:
     return repo.repos[model_source]
 
 
-def _snapshot_download(model_source: ResolvedRemoteModelSource, repo: ModelRepo, patterns: list[str] | None) -> dict[str, int]:
+def _snapshot_download(
+    model_source: ResolvedRemoteModelSource, repo: ModelRepo, patterns: list[str] | None, *, local_dir: Path | None = None
+) -> dict[str, int]:
     """按远程预期清单下载并校验快照，返回可用于本地复用检查的文件及大小。"""
     repo_id = _source_repo_id(repo, model_source)
-    local_dir = repo.local_dir()
+    local_dir = local_dir or repo.local_dir()
     local_dir.parent.mkdir(parents=True, exist_ok=True)
     if model_source == "huggingface":
         info = HfApi().model_info(repo_id, files_metadata=True)
@@ -356,6 +360,12 @@ def _model_path_missing(path: ModelPath) -> list[str]:
     """验证请求范围内的完成清单，目录继承祖先清单时也必须包含自身文件。"""
     local_path = path.local_path()
     repo_root = path.repo.local_dir()
+    if path.repo.legacy_name:
+        try:
+            expected = _release.requested_files(path.repo.name, [path.relative_path])
+        except ValueError:
+            return [path.relative_path]
+        return [name for name, spec in expected.items() if not _release.matches(repo_root / name, spec)]
     try:
         local_path.relative_to(repo_root)
     except ValueError:
@@ -443,6 +453,8 @@ def _repo_completion_paths(repo: ModelRepo) -> list[ModelPath]:
 
 def _schedule_legacy_upgrade(repo: ModelRepo, paths: Sequence[ModelPath]) -> None:
     """使用后捕获旧标记范围，在下载锁外安排元数据迁移，不影响当前模型加载。"""
+    if repo.legacy_name:
+        return
     try:
         root = repo.local_dir().absolute()
         markers: set[Path] = set()
@@ -579,6 +591,8 @@ def download_model_repo(
 ) -> Path:
     """在仓库锁内验证或补齐请求资源，成功后发布可离线验证的完成清单。"""
     completion_paths = _repo_completion_paths(repo)
+    if repo.legacy_name:
+        return download_model_files(repo, completion_paths, source=source, local_as_auto=local_as_auto)
     relative_paths = [path.relative_path for path in completion_paths] if repo.download_mode == "required_paths" else None
     lock_path = repo.lock_path()
     lock_path.parent.mkdir(parents=True, exist_ok=True)
@@ -607,6 +621,32 @@ def download_model_repo(
         return downloaded_result.root
 
 
+def _prepare_release(repo: ModelRepo, paths: list[str], source: str | None, local_as_auto: bool) -> Path:
+    """在仓库锁内先补齐可离线迁移的资源，仅对剩余缺口解析下载来源。"""
+    assert repo.legacy_name
+    root = repo.local_dir()
+    expected = _release.requested_files(repo.name, paths)
+    missing = {name: spec for name, spec in expected.items() if not _release.matches(root / name, spec)}
+    if not missing:
+        return root
+    # 暂存目录在仓库锁内跨请求复用，允许 SDK 续传；未校验的数据不会被模型加载。
+    staging = root.parent / ".downloads" / repo.local_name
+    pending = _release.reuse_local(root.parent / repo.legacy_name, root, staging, missing)
+    if not pending:
+        return root
+    remote = "local" if source == "local" else resolve_model_source(source, allow_auto=True, local_as_auto=local_as_auto)
+    if remote == "local":
+        _raise_not_ready(repo, ModelReadyResult(ready=False, root=root, missing_paths=pending))
+    else:
+        _snapshot_download(remote, repo, pending, local_dir=staging)
+        for name in pending:
+            if not _release.matches(staging / name, missing[name]):
+                raise ValueError(f"Invalid {repo.name} release file from {remote}: {name}")
+        for name in pending:
+            _release.publish(staging / name, root / name)
+    return root
+
+
 def download_model_files(
     repo: ModelRepo,
     paths: Sequence[str | ModelPath],
@@ -624,6 +664,8 @@ def download_model_files(
     lock_path = repo.lock_path()
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with FileLock(str(lock_path)):
+        if repo.legacy_name:
+            return _prepare_release(repo, relative_paths, source, local_as_auto)
         if reuse_ready:
             ready_result = _verify_paths(repo, model_paths)
             if ready_result.ready:

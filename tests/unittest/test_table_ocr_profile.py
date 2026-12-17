@@ -81,6 +81,7 @@ def test_torch_table_ocr_weight_selection(monkeypatch: pytest.MonkeyPatch, tmp_p
         assert names == [detector, "ocr_rec"]
 
 
+@pytest.mark.usefixtures("tiny_model_release")
 def test_old_ocr_directory_does_not_cover_missing_small_det(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """旧 OCR 目录即便已有完备标记，也必须单独确认新增的 Small Det 文件。"""
     repo = registry.MINERU_4_MODELS_TORCH

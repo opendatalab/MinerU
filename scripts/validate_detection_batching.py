@@ -58,7 +58,7 @@ def components(args: argparse.Namespace) -> dict[str, Any]:
     from mineru.model.ocr.pp_ocr_v6_onnx import TextDetectorONNX
     from mineru.model.registry import MINERU_4_MODELS_ONNX
 
-    repo = args.models_dir / "MinerU-4_models_onnx"
+    repo = args.models_dir / "MinerU-4.5_models_onnx"
     pages = [
         Image.open(args.samples_dir / name).convert("RGB") for name in ("demo1-page1.png", "demo2-page3.png", "seal-page.png")
     ]

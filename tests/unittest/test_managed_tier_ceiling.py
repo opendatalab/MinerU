@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
+from threading import get_ident
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from doclib_test_utils import create_doclib_server
 
 from mineru.doclib import server
 from mineru.doclib.background.parse_server_health import api_server_args_for_tier
@@ -46,9 +49,28 @@ def test_managed_model_preparation_uses_shared_profile(
     models.assert_called_once_with(model_tier)
 
 
+@pytest.mark.parametrize(("setting", "value"), [("mode", "managed"), ("managed_tier", "basic")])
+def test_managed_model_preflight_runs_off_event_loop(setting: str, value: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """模式和档位切换都须在事件循环外等待模型锁并校验权重。"""
+    key = f"parse_server.local.{setting}"
+    host = create_doclib_server(SimpleNamespace(config_svc=SimpleNamespace(get=AsyncMock(return_value="basic"))))
+    loop_thread = get_ident()
+
+    def check(tier: str, param: str) -> None:
+        """验证同步预检已移至工作线程，错误仍由当前配置请求接收。"""
+        assert get_ident() != loop_thread
+        assert (tier, param) == ("basic", key)
+        raise InvalidRequestError("parse_server_model_not_ready", "missing weights", param)
+
+    monkeypatch.setattr(server, "_ensure_managed_parse_server_tier_available", check)
+    with pytest.raises(InvalidRequestError, match="missing weights"):
+        asyncio.run(host._validate_config_set(key, value))
+
+
 def test_advanced_missing_models_suggests_standard_download(monkeypatch: pytest.MonkeyPatch) -> None:
     """模型下载入口只有模型配置档位，Advanced 缺文件时不能提示不存在的参数。"""
-    monkeypatch.setattr(server, "model_repos_for_tier", Mock(return_value=[SimpleNamespace(name="shared-vlm")]))
+    repo = server.ModelRepo(name="shared-vlm", repos={})
+    monkeypatch.setattr(server, "model_repos_for_tier", Mock(return_value=[repo]))
     monkeypatch.setattr(server, "verify_model_repo", Mock(return_value=SimpleNamespace(ready=False, missing_paths=["weights"])))
     with pytest.raises(InvalidRequestError) as error:
         server._ensure_managed_parse_server_models_ready("advanced", "tier")

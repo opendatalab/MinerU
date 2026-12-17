@@ -159,13 +159,13 @@ def _operation(args: argparse.Namespace, manifest: dict[str, Any]) -> Callable[[
     if args.kind == "layout":
         from mineru.model.layout.pp_doclayout_v4 import PPDocLayoutV4LayoutModel
 
-        model = PPDocLayoutV4LayoutModel(str(model_root / "MinerU-4_models_torch/Layout/PP-DocLayoutV4"), args.device)
+        model = PPDocLayoutV4LayoutModel(str(model_root / "MinerU-4.5_models_torch/Layout/PP-DocLayoutV4"), args.device)
         images = [Image.open(item["image"]).convert("RGB") for item in manifest["pages"]]
         return lambda: model.batch_predict(images, batch_size=2)
     if args.kind == "mfr":
         from mineru.model.mfr.pp_formulanet.predict_formula import FormulaRecognizer
 
-        model = FormulaRecognizer(str(model_root / "MinerU-4_models_torch/MFR/pp_formulanet_plus_m"), args.device)
+        model = FormulaRecognizer(str(model_root / "MinerU-4.5_models_torch/MFR/pp_formulanet_plus_m"), args.device)
         images = [np.asarray(Image.open(path).convert("RGB")) for path in manifest["formulas"]]
         if not images:
             raise ValueError("The manifest must contain at least one formula crop")

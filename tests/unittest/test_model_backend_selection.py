@@ -69,7 +69,7 @@ def test_explicit_cross_backend_downloads_without_installed_engines(
     monkeypatch.setattr(device, "get_device", unavailable)
     monkeypatch.setattr(selector, "get_device", unavailable)
     repos = registry.model_repos_for_tier("standard", small_backend=small, vlm_engine=vlm)
-    assert repos[0].name == f"MinerU-4_models_{small}"
+    assert repos[0].name == f"MinerU-4.5_models_{small}"
     assert repos[1].name.endswith("-GGUF") == (vlm == "llama-cpp")
     assert registry.model_repos_for_tier("basic", small_backend=small, vlm_engine=vlm) == repos[:1]
 

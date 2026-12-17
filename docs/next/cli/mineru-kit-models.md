@@ -43,8 +43,8 @@ ARM Mac 自动选择 Torch MPS + llama；Linux/Windows 自动选择可用加速�
 
 `model.base_dir` 下使用以下稳定目录，不按安装 extra 划分：
 
-- `MinerU-4_models_torch`
-- `MinerU-4_models_onnx`
+- `MinerU-4.5_models_torch`
+- `MinerU-4.5_models_onnx`
 - `MinerU2.5-Pro-2605-1.2B`
 - `MinerU2.5-Pro-2605-1.2B-GGUF`
 
@@ -88,18 +88,19 @@ mineru-kit models download --tier <basic|standard> [flags]
 - `--tier` 只接受 `basic` 和 `standard`；Flash 原生文本解析不需要推理模型，但 Flash OCR 仍使用小模型资源；Advanced 复用 Standard
 - `--source` 不支持 `local`
 - 如果当前配置为 `model.source: local`，显式 download 会临时按 `auto` 解析远端源，不改写配置
-- 下载目标固定为 `config.model.base_dir` 下的 repo local dir
+- 下载目标位于 `model.base_dir` 下的独立仓库目录
+- 4.5 小模型先校验已有文件，再从同后端 4 代目录复制相同文件或从已知公式单图重建 FP32 双图，只联网补齐缺口。旧目录保持原样
 - ModelScope 使用 `modelscope>=1.39.1`；先把默认分支解析为固定 commit，再按同一 commit 查询清单和下载，避免分支更新导致清单与文件版本不一致
 
 支持的 repo 名:
 
-- `MinerU-4_models_torch`
-- `MinerU-4_models_onnx`
+- `MinerU-4.5_models_torch`
+- `MinerU-4.5_models_onnx`
 - `MinerU2.5-Pro-2605-1.2B`
 - `MinerU2.5-Pro-2605-1.2B-GGUF`
 
 模型 tier 到 repo 的映射按两个后端组合：basic 使用小模型资源包；standard 追加实际引擎的 VLM 权重。
-例如 Torch + llama 需要 `MinerU-4_models_torch` 和 `MinerU2.5-Pro-2605-1.2B-GGUF`。
+例如 Torch + llama 需要 `MinerU-4.5_models_torch` 和 `MinerU2.5-Pro-2605-1.2B-GGUF`。
 
 模型命令没有 flash 下载档位；离线运行 Flash OCR 可准备所选后端的 Basic 小模型资源。Advanced 使用 Standard 模型集。
 
@@ -108,7 +109,7 @@ mineru-kit models download --tier <basic|standard> [flags]
 ```bash
 mineru-kit models download --tier basic
 mineru-kit models download --tier standard --source huggingface
-mineru-kit models download MinerU-4_models_torch
+mineru-kit models download MinerU-4.5_models_torch
 mineru-kit models download MinerU2.5-Pro-2605-1.2B --source huggingface
 ```
 
@@ -158,7 +159,10 @@ mineru-kit models verify --small-backend <auto|onnx|torch> --vlm-engine <auto|ll
 - 默认校验当前后端组合下的全部 repo
 - repo 位置参数与 `--tier` 互斥
 - `--tier` 只接受 `basic` 和 `standard`；按 `--tier` 校验时使用独立后端选项解析出的资源组合
-- 不是单纯目录存在性检查，还会检查 registry 中声明的关键路径
+- 4.5 小模型按随包发布的清单检查大小和 SHA-256。检查不会触发旧模型迁移或半精度派生
+
+VLM 仓库继续使用下载记录和完成标记。
+
 - 整仓和目录资源会读取 `.mineru_complete` 文件清单，检查预期文件是否存在、是否为有效文件，以及大小是否一致；正常校验无需联网，不读取大权重计算 hash
 - 单文件下载把预期大小保存到仓库根目录的 `.mineru_files.json`，后续复用同样检查缺失、截断和失效链接；这份局部记录不会把父目录或整仓标为已完成
 - 完整目录重新下载后，由目录清单接管该范围的旧文件记录；文件记录损坏时需执行 `mineru-kit models download <repo>` 重建，不能只确认一个文件就丢弃其他文件的校验约束
