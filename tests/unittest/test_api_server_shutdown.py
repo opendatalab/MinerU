@@ -12,12 +12,80 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import click
 import pytest
 import httpx
 from click.testing import CliRunner
+from fastapi.testclient import TestClient
 
 from mineru.parser import api_server
 from mineru.parser.process_control import CONTROL_ENV
+
+
+@pytest.mark.parametrize("value", [None, "", "uploads", "."], ids=["omitted", "empty", "relative", "cwd"])
+def test_api_server_upload_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str | None) -> None:
+    """省略或传空值时清理临时目录，显式指定的目录（包括当前目录）应保留。"""
+    monkeypatch.chdir(tmp_path)
+    args = [] if value is None else ["--upload-dir", value]
+    with api_server.main.make_context("mineru-api", args) as ctx:
+        if not value:
+            assert ctx.params["upload_dir"] is None
+        app = api_server.create_app(upload_dir=ctx.params["upload_dir"], tiers=("flash",))
+
+    with TestClient(app):
+        root = app.state.upload_dir
+        assert (root / "blobs").is_dir()
+        if value:
+            assert root == tmp_path.resolve() / value
+        else:
+            assert root != tmp_path.resolve()
+            assert list(tmp_path.iterdir()) == []
+
+    assert root.exists() is bool(value)
+
+
+def test_api_server_upload_directory_rejects_file(tmp_path: Path) -> None:
+    """上传目录参数仍须拒绝已有文件。"""
+    file_path = tmp_path / "file"
+    file_path.touch()
+    with pytest.raises(click.BadParameter):
+        api_server.main.make_context("mineru-api", ["--upload-dir", str(file_path)])
+
+
+def test_invalid_max_url_bytes_skips_temp_directory(monkeypatch: pytest.MonkeyPatch) -> None:
+    """无效的下载大小限制应在创建临时上传目录之前被拒绝。"""
+    mkdtemp = MagicMock(side_effect=AssertionError("unexpected temporary directory"))
+    monkeypatch.setattr(api_server.tempfile, "mkdtemp", mkdtemp)
+    with pytest.raises(ValueError, match="max_url_bytes must be non-negative"):
+        api_server.create_app(max_url_bytes=-1, tiers=("flash",))
+    mkdtemp.assert_not_called()
+
+
+@pytest.mark.parametrize("explicit", [False, True], ids=["temporary", "explicit"])
+def test_server_config_failure_cleans_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, explicit: bool
+) -> None:
+    """配置失败时应关闭托管控制通道，且只清理自动创建的上传目录。"""
+    watcher = MagicMock()
+    error = ValueError("invalid WEB_CONCURRENCY")
+    config = MagicMock(side_effect=error)
+    monkeypatch.setattr(api_server.ManagedProcessControlWatcher, "from_environment", lambda callback: watcher)
+    monkeypatch.setattr(api_server.uvicorn, "Config", config)
+    args = ["--tier", "flash"]
+    if explicit:
+        args.extend(["--upload-dir", str(tmp_path / "uploads")])
+
+    result = CliRunner().invoke(api_server.main, args)
+
+    assert result.exception is error
+    root = config.call_args.args[0].state.upload_dir
+    if explicit:
+        assert root == tmp_path.resolve() / "uploads"
+        assert (root / "blobs").is_dir()
+    else:
+        assert not root.exists()
+    watcher.start.assert_called_once_with()
+    watcher.close.assert_called_once_with()
 
 
 @pytest.mark.parametrize("error", [None, KeyboardInterrupt(), RuntimeError("server failed")])
