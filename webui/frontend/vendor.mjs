@@ -16,14 +16,11 @@ function copy(source, target = source) {
 }
 
 for (const file of ["startup.js", "core.js", "input/tex.js", "input/mml.js", "input/tex/extensions",
-    "output/chtml.js", "output/svg.js", "ui/safe.js"]) {
+    "output/svg.js", "ui/safe.js"]) {
     copy("mathjax/" + file);
 }
-for (const [name, output] of [["newcm", "chtml"], ["stix2", "svg"]]) {
-    const font = "mathjax-" + name + "-font";
-    for (const suffix of [output, output + ".js"]) {
-        copy("@mathjax/" + font + "/" + suffix, "fonts/" + font + "/" + suffix);
-    }
+for (const file of ["svg", "svg.js"]) {
+    copy("@mathjax/mathjax-newcm-font/" + file, "fonts/mathjax-newcm-font/" + file);
 }
 for (const file of readdirSync("node_modules/prismjs/components")) {
     if (file.endsWith(".min.js")) copy("prismjs/components/" + file);

@@ -1,12 +1,12 @@
 const root = location.origin + location.pathname.split("/gradio_api/file=")[0] + "/_mineru/render/";
 let ready;
 
-// 只在出现 Office 公式时加载 MathML 和 SVG 组件，使用可直接绘制到画布的 STIX2 路径。
+// 只在出现 Office 公式时加载 MathML 和 SVG 组件，使用可直接绘制到画布的 NewCM 路径。
 async function createEngine() {
     window.MathJax = {
         startup: { typeset: false, input: ["mml"] },
         loader: { paths: { fonts: root + "fonts" }, load: ["input/mml", "output/svg", "ui/safe"] },
-        output: { font: "mathjax-stix2" },
+        output: { font: "mathjax-newcm" },
         svg: { fontCache: "none", displayOverflow: "overflow", linebreaks: { inline: false } },
         options: { safeOptions: { allow: { URLs: "none", classes: "none", cssIDs: "none", styles: "none" } } },
     };

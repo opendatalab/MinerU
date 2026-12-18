@@ -36,8 +36,8 @@ npm run build
 ~~~
 
 The build uses the locked exav and OOXML packages, React, MathJax, Prism and Mermaid.
-MathJax uses NewCM with CHTML for Markdown and STIX2 with SVG for Office.
-The two font packages are distributed by the MathJax Consortium under Apache-2.0.
+Both Markdown and Office previews use MathJax to render formulas as SVG with NewCM.
+The MathJax Consortium distributes `@mathjax/mathjax-newcm-font` under Apache-2.0.
 The MathJax license and runtime versions are in the render directory. PDF.js is maintained separately
 by scripts/vendor_pdfjs.py.
 
