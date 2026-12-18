@@ -5,6 +5,7 @@ from __future__ import annotations
 
 
 import math
+import re
 from statistics import median
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -114,6 +115,30 @@ def _build_pdf_text_line_spans(pdf_page: PDFPage) -> list[_AnalyzeSpan]:
             )
         )
     return page_spans
+
+
+def _normalize_basic_inline_formula(formula: dict[str, Any]) -> dict[str, Any]:
+    """将 Basic 行内 MFR 自带的单美元公式交给混排路径，避免外层再包裹后形成双美元定界符。"""
+    latex = str(formula.get("latex") or "").strip()
+    if not (latex.startswith("$") or latex.endswith("$")) or formula.get("content_format") == "text_with_inline_math":
+        return formula
+    if any(token in latex for token in ("$$", r"\$", r"\(", r"\)", r"\[", r"\]", "\n", "\r")):
+        return formula
+
+    parts = latex.split("$")
+    # 只处理平铺的完整公式对。正文中存在宏或分组时，不猜测嵌套边界。
+    if len(parts) % 2 == 0 or any(re.search(r"[\\{}]", text) for text in parts[::2]):
+        return formula
+    for i in range(1, len(parts), 2):
+        expr = parts[i].strip()
+        if not expr or expr.count("{") != expr.count("}") or parts[i + 1].lstrip()[:1].isdigit():
+            return formula
+        # 只认明确的数学片段，避免把两个价格之间的正文当成公式，例如 $19.99 and $29.99。
+        single_symbol = len(expr) == 1 and expr.isalnum()
+        if not single_symbol and not re.search(r"\\[a-zA-Z]|[=<>^_]|[a-zA-Z]\s*[-+*/]\s*\w", expr):
+            return formula
+        parts[i] = rf"\({expr}\)"
+    return {**formula, "content": "".join(parts), "content_format": "text_with_inline_math"}
 
 
 def _build_page_text_formula_spans(
@@ -597,6 +622,8 @@ def _fill_window_block_content_and_lines(
         page_pil_image = image_dict["img_pil"]
         render_scale = float(image_dict["scale"])
         page_size = (float(pdf_page.size[0]), float(pdf_page.size[1]))
+        if effort == "medium":
+            page_inline_formula_list = [_normalize_basic_inline_formula(formula) for formula in page_inline_formula_list]
         page_spans = _build_page_text_formula_spans(
             page_inline_formula_list,
             page_ocr_res_list,
