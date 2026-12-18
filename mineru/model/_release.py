@@ -34,9 +34,20 @@ def requested_files(repo_name: str, paths: Sequence[str]) -> dict[str, FileSpec]
     return selected
 
 
-def matches(path: Path, spec: FileSpec) -> bool:
-    """先检查文件类型与大小，再排除同尺寸损坏或同名不同版本的文件。"""
-    return path.is_file() and path.stat().st_size == spec[0] and digest(path) == spec[1]
+def matches(path: Path, spec: FileSpec, *, verify_hash: bool = True) -> bool:
+    """已发布文件日常复用只检查类型和大小，迁移、下载及显式校验仍核对摘要。"""
+    return path.is_file() and path.stat().st_size == spec[0] and (not verify_hash or digest(path) == spec[1])
+
+
+def installed_onnx_sha(path: Path) -> str | None:
+    """只对安装在当前发布目录且大小正确的 ONNX 文件复用清单摘要，外部输入仍按实际内容识别。"""
+    from .registry import MINERU_4_MODELS_ONNX
+
+    root = MINERU_4_MODELS_ONNX.local_dir()
+    if not path.is_relative_to(root):
+        return None
+    spec = manifest(MINERU_4_MODELS_ONNX.name).get(path.relative_to(root).as_posix())
+    return spec[1] if spec is not None and matches(path, spec, verify_hash=False) else None
 
 
 def publish(candidate: Path, target: Path) -> None:

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from docvortex.geometry import bbox_center as _table_bbox_center
@@ -58,6 +59,29 @@ def _normalize_medium_content(value: Any) -> str:
     if isinstance(value, str):
         return value.strip()
     return ""
+
+
+def _basic_inline_math_parts(latex: str) -> list[str] | None:
+    """保守识别 Basic 单美元混排，奇数位置是公式，偶数位置是原文。"""
+    if not (latex.startswith("$") or latex.endswith("$")):
+        return None
+    if any(token in latex for token in ("$$", r"\$", r"\(", r"\)", r"\[", r"\]", "\n", "\r")):
+        return None
+
+    parts = latex.split("$")
+    # 只处理平铺的完整公式对。正文中存在宏或分组时，不猜测嵌套边界。
+    if len(parts) % 2 == 0 or any(re.search(r"[\\{}]", text) for text in parts[::2]):
+        return None
+    for i in range(1, len(parts), 2):
+        expr = parts[i].strip()
+        if not expr or expr.count("{") != expr.count("}") or parts[i + 1].lstrip()[:1].isdigit():
+            return None
+        # 只认明确的数学片段，避免把两个价格之间的正文当成公式，例如 $19.99 and $29.99。
+        single_symbol = len(expr) == 1 and expr.isalnum()
+        if not single_symbol and not re.search(r"\\[a-zA-Z]|[=<>^_]|[a-zA-Z]\s*[-+*/]\s*\w", expr):
+            return None
+        parts[i] = expr
+    return parts
 
 
 def _get_medium_table_virtual_image_bbox(

@@ -119,6 +119,19 @@ def test_cuda_selection_and_other_onnx_models_stay_cpu(monkeypatch: pytest.Monke
     assert factory.call_args.kwargs["providers"] == onnx.ort_providers()
 
 
+@pytest.mark.parametrize(("device", "index"), [("cuda:1", 1), ("cuda", 0), ("cpu", 0)])
+@pytest.mark.parametrize("kind", ["unet", "lynxtsr_splitter", "lynxtsr_head"])
+def test_table_cuda_follows_model_device(monkeypatch: pytest.MonkeyPatch, device: str, index: int, kind: str) -> None:
+    """三个 CUDA 会话都使用当前模型的逻辑卡号，其他设备不改变默认卡号。"""
+    monkeypatch.setattr(onnx.ort, "get_available_providers", lambda: ["CUDAExecutionProvider"])
+    factory = Mock(return_value=SimpleNamespace(get_providers=lambda: ["CUDAExecutionProvider"]))
+    monkeypatch.setattr(onnx.ort, "InferenceSession", factory)
+    with device_state.model_device_scope(RuntimeDevice(TorchDeviceSelection(device))):
+        onnx.table_ort_session("table.onnx", small_backend="torch", model_kind=kind)
+    provider, options = factory.call_args.kwargs["providers"][0]
+    assert provider == "CUDAExecutionProvider" and options["device_id"] == index
+
+
 @pytest.mark.parametrize("backend", ["torch", "onnx"])
 @pytest.mark.parametrize("kind", ["unet", "lynxtsr_splitter", "lynxtsr_head"])
 def test_explicit_cpu_overrides_available_cuda_provider(monkeypatch: pytest.MonkeyPatch, backend: str, kind: str) -> None:

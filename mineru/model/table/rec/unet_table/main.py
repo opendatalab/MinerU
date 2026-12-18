@@ -92,11 +92,8 @@ class WiredTableRecognition:
 
         try:
             table_res, logi_points = self.table_recover(rotated_polygons, row_threshold, col_threshold)
-            # 将坐标由逆时针转为顺时针方向，后续处理与无线表格对齐
-            polygons[:, 1, :], polygons[:, 3, :] = (
-                polygons[:, 3, :].copy(),
-                polygons[:, 1, :].copy(),
-            )
+            # 通过高级索引生成顺时针副本，保留预计算结构的原始顶点顺序。
+            polygons = polygons[:, [0, 3, 2, 1], :]
             if not need_ocr:
                 sorted_polygons, idx_list = sorted_ocr_boxes([box_4_2_poly_to_box_4_1(box) for box in polygons])
                 return WiredTableOutput(

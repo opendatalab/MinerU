@@ -270,6 +270,44 @@ def test_plain_text_keeps_cross_cell_splitting(text: str) -> None:
     assert list(atomic_matched) == [1] and atomic_matched[1][0] is token
 
 
+def test_unet_render_preserves_precomputed_structure(monkeypatch: pytest.MonkeyPatch) -> None:
+    """重复渲染同一份预计算结构，原始框与旋转框的顺序都不能变化。"""
+    monkeypatch.setattr(unet, "TSRUnet", Mock())
+    model = unet.UnetTableModel(None, model_path="unused")
+    original = np.asarray([_quad(rect) for rect in FOUR_CELLS], dtype=float)[:, [0, 3, 2, 1]]
+    structure = original.copy(), original.copy()
+    image = np.full((100, 200, 3), 255, np.uint8)
+    tokens = [[_quad(rect), str(i), 1.0] for i, rect in enumerate(FOUR_CELLS)]
+    for _ in range(2):
+        assert "<td>0</td>" in model.render(image, structure, tokens, frozenset())
+        for polygons in structure:
+            np.testing.assert_array_equal(polygons, original)
+
+
+@pytest.mark.parametrize(
+    ("latex", "expected"),
+    [
+        ("$x$", "x"),
+        ("$ x<y $", "x<y"),
+        ("$19.99 and $29.99", "$19.99 and $29.99"),
+        ("$$x$$", "$$x$$"),
+        ("$x$ and $y$", "$x$ and $y$"),
+        (r"$x+\$5$", r"$x+\$5$"),
+        ("$x", "$x"),
+    ],
+)
+def test_table_only_unwraps_one_inline_formula(latex: str, expected: str) -> None:
+    """表格只剥离纯单个公式的外层美元符，价格、混排和歧义输入保持原样。"""
+    blocks = [[{"type": BlockType.TABLE, "bbox": [0, 0, 1, 1]}]]
+    formulas = [[{"bbox": [0.2, 0.2, 0.5, 0.5], "latex": latex}]]
+    task = tables._collect_medium_table_tasks(blocks, formulas, [np.zeros((100, 200, 3), np.uint8)])[0]
+    token = task["inline_objects"][0]["content"]
+    assert token == f"<eq>{html.escape(expected)}</eq>"
+    if latex == "$x$":
+        result = _result_for_table(f"<table><tr><td>{token}</td></tr></table>")
+        assert "| $x$ |" in result.markdown()
+
+
 def _result_for_table(markup: str) -> ParseResult:
     """构造包含正常页和实际表格 HTML 的两页结果，贯通完整文件导出。"""
     pages = []
@@ -311,7 +349,7 @@ def test_atomic_objects_survive_table_pipeline_and_exports(
     page[10:40, 80:120] = [200, 30, 30]
     table = {"type": BlockType.TABLE, "bbox": [0.0, 0.0, 1.0, 1.0], "angle": angle}
     blocks = [[table, {"type": BlockType.IMAGE, "bbox": [0.4, 0.1, 0.6, 0.4]}]]
-    formulas = [[{"bbox": [0.3, 0.6, 0.7, 0.8], "latex": LATEX, "score": 0.93}]]
+    formulas = [[{"bbox": [0.3, 0.6, 0.7, 0.8], "latex": f"${LATEX}$" if angle == 0 else LATEX, "score": 0.93}]]
     height, width = (200, 100) if angle in (90, 270) else (100, 200)
     polygons = np.asarray(
         [

@@ -146,8 +146,7 @@ def test_real_page_and_table_rotations_preserve_structure(
             model.table_orientation_cls_model.batch_predict.assert_not_called()
             if cache is not None:
                 assert cache[0] is not None
-                # 仅整页快照支持可见文字的旧版在方向阶段就需要保留整页证据。
-                assert (cache[0].full_snapshot is None) == snapshots._supports_visible_only(page.get_text_snapshot)
+                assert cache[0].full_snapshot is None
                 assert geometries == [None]
 
             table = {"type": "table", "bbox": [value / 400 for value in layout["bbox"]], "angle": layout["angle"]}

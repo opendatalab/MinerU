@@ -5,7 +5,6 @@ from __future__ import annotations
 
 
 import math
-import re
 from statistics import median
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -24,10 +23,9 @@ from ..constants import (
     LINE_METADATA_BLOCK_TYPES,
     TITLE_BLOCK_TYPES,
 )
-from ..model_inputs import _bbox_to_pixel_bbox, _sidecar_bbox_to_page_bbox
+from ..model_inputs import _basic_inline_math_parts, _bbox_to_pixel_bbox, _sidecar_bbox_to_page_bbox
 from ..snapshots import (
     PageSnapshotCache,
-    get_legacy_visible_snapshot,
     get_page_snapshot_entry,
     get_page_unicode_map_errors,
     get_visible_chars,
@@ -120,24 +118,13 @@ def _build_pdf_text_line_spans(pdf_page: PDFPage) -> list[_AnalyzeSpan]:
 def _normalize_basic_inline_formula(formula: dict[str, Any]) -> dict[str, Any]:
     """将 Basic 行内 MFR 自带的单美元公式交给混排路径，避免外层再包裹后形成双美元定界符。"""
     latex = str(formula.get("latex") or "").strip()
-    if not (latex.startswith("$") or latex.endswith("$")) or formula.get("content_format") == "text_with_inline_math":
+    if formula.get("content_format") == "text_with_inline_math":
         return formula
-    if any(token in latex for token in ("$$", r"\$", r"\(", r"\)", r"\[", r"\]", "\n", "\r")):
-        return formula
-
-    parts = latex.split("$")
-    # 只处理平铺的完整公式对。正文中存在宏或分组时，不猜测嵌套边界。
-    if len(parts) % 2 == 0 or any(re.search(r"[\\{}]", text) for text in parts[::2]):
+    parts = _basic_inline_math_parts(latex)
+    if parts is None:
         return formula
     for i in range(1, len(parts), 2):
-        expr = parts[i].strip()
-        if not expr or expr.count("{") != expr.count("}") or parts[i + 1].lstrip()[:1].isdigit():
-            return formula
-        # 只认明确的数学片段，避免把两个价格之间的正文当成公式，例如 $19.99 and $29.99。
-        single_symbol = len(expr) == 1 and expr.isalnum()
-        if not single_symbol and not re.search(r"\\[a-zA-Z]|[=<>^_]|[a-zA-Z]\s*[-+*/]\s*\w", expr):
-            return formula
-        parts[i] = rf"\({expr}\)"
+        parts[i] = rf"\({parts[i]}\)"
     return {**formula, "content": "".join(parts), "content_format": "text_with_inline_math"}
 
 
@@ -664,17 +651,10 @@ def _fill_window_block_content_and_lines(
                     vector_geometry=vector_geometry,
                 )
                 if snapshot_entry is not None:
-                    if callable(getattr(snapshot_entry.text_owner, "assign_spans", None)) and callable(
-                        getattr(snapshot_entry.text_owner, "supports_span_matching", None)
-                    ):
-                        native_text_owner = snapshot_entry.text_owner
-                    snapshot = snapshot_entry.get_full_snapshot(pdf_page)
-                else:
-                    snapshot = get_legacy_visible_snapshot(pdf_page, page_text_geometry, vector_geometry)
-                if snapshot is not None:
+                    native_text_owner = snapshot_entry.text_owner
                     evidence = prepare_text_evidence(
                         pdf_page,
-                        snapshot=snapshot,
+                        snapshot=snapshot_entry.get_full_snapshot(pdf_page),
                         excluded_script_regions=inline_math_regions,
                         table_regions=table_regions,
                     )
@@ -698,10 +678,7 @@ def _fill_window_block_content_and_lines(
                         evidence.geometry,
                         page_snapshots[page_idx] if page_snapshots is not None else None,
                         supplied_geometry=supplied_geometry,
-                        snapshot=snapshot,
                     )
-                # 避免局部变量在窗口条目释放后仍持有上一页的完整快照。
-                del snapshot
                 page_text_geometry = evidence.geometry
                 if page_text_geometries is not None:
                     page_text_geometries[page_idx] = page_text_geometry

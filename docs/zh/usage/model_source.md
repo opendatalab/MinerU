@@ -69,7 +69,9 @@ mineru-kit parse document.pdf -o document.md --tier standard
 
 保留当前模型根目录，直接运行上面的下载命令。MinerU 在新的 4.5 目录中复用同后端 4 代目录里校验一致的文件。已知的 ONNX 公式单图可在本地重建为 FP32 编码器和解码器，Torch 公式权重不变。完整的 4.4.6 缓存只需补齐 PP-DocLayoutV4、Small Det 和 LynxTSR。旧目录保持原样。
 
-推理在离线模式下也能复用旧文件。缺失项会列在错误信息中。`models verify` 和 `models show` 只检查现有文件。GPU 按需生成的 FP16 公式模型存放在 `model.base_dir` 下的 `.derived/mfr/`，无需下载。
+离线推理也能复用旧文件，缺失项会列在错误信息中。启动和 `models show` 只检查 4.5 小模型文件的类型和大小。若怀疑权重损坏，用 `models verify` 核对 SHA-256，再用 `models download` 修复。
+
+GPU 按需生成的 FP16 公式模型存放在 `model.base_dir` 下的 `.derived/mfr/`，无需下载。仓库校验不包含派生缓存。若怀疑缓存损坏，可移除对应的派生文件，下一次使用时会在本地重建。
 
 `local` 模式只使用就绪的本地模型，缺失时报错，不自动下载。显式执行 `models download` 是下载操作，即使配置为 `local`，该命令也会临时采用自动远端模型源。
 

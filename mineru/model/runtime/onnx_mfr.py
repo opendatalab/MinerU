@@ -13,6 +13,7 @@ from loguru import logger
 
 from ...config import get_config
 from .._mfr_templates import GraphTemplate, digest
+from .._release import installed_onnx_sha
 
 if TYPE_CHECKING:
     import onnxruntime as ort
@@ -28,15 +29,20 @@ def _prepare_fp16_graph(source: Path) -> Path | None:
     """仅从已知 FP32 权重派生，校验通过后再原子发布到独立的版本缓存。"""
     name = source.with_suffix(".fp16.onnx").name
     template = GraphTemplate.load(name)
-    if digest(source) != template.source_sha:
+    # 未登记的输入按实际内容识别，未知图不能创建或命中官方模型缓存。
+    installed_sha = installed_onnx_sha(source)
+    if (installed_sha or digest(source)) != template.source_sha:
         return None
     key = f"plus-m-v2-{template.source_sha[:16]}-{template.target_sha[:16]}"
     folder = Path(get_config().model.base_dir).expanduser() / ".derived" / "mfr" / key
     folder.mkdir(parents=True, exist_ok=True)
     target = folder / name
     with FileLock(str(folder / "build.lock"), timeout=180):
-        if target.is_file() and digest(target) == template.target_sha:
+        # 版本目录已绑定源和目标摘要，命中发布模型时无需再通读两份权重。
+        if target.is_file() and target.stat().st_size == template.target_size:
             return target
+        if installed_sha is not None and digest(source) != template.source_sha:
+            return None
         with TemporaryDirectory(dir=folder) as temp:
             candidate = Path(temp) / name
             template.write(source, candidate)

@@ -249,8 +249,11 @@ def _preload_table_cuda() -> None:
 def _cuda_table_session(model_path: str, opts: ort.SessionOptions) -> ort.InferenceSession:
     """三个表格结构模型共用 CUDA 配置，关闭 TF32 以减少单元格边界变化。"""
     _preload_table_cuda()
+    current = current_model_device()
+    # 使用当前模型的逻辑卡号，进程仅暴露单卡或未指定编号时沿用 0。
+    device = current.model_device if current is not None else ""
     options = {
-        "device_id": 0,
+        "device_id": int(device.removeprefix("cuda:")) if device.startswith("cuda:") else 0,
         "use_tf32": 0,
         "cudnn_conv_algo_search": "HEURISTIC",
         "do_copy_in_default_stream": True,

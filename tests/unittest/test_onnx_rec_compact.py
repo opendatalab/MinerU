@@ -73,6 +73,26 @@ def test_cache_reuse_invalidation_and_corruption_repair(tmp_path: Path, monkeypa
     assert target.is_file()
 
 
+def test_installed_rec_reuses_graph_without_reading_weights(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """官方模型的派生图命中只读取元数据，截断后重新校验源文件并生成。"""
+    from mineru.config import get_config
+    from mineru.model import _release, registry
+
+    monkeypatch.setattr(get_config().model, "base_dir", str(tmp_path))
+    rec = registry.MINERU_4_MODELS_ONNX.ocr_rec
+    rec.local_path().parent.mkdir(parents=True)
+    source = make_model(rec.local_path())
+    spec = (source.stat().st_size, hashlib.sha256(source.read_bytes()).hexdigest())
+    monkeypatch.setattr(_release, "manifest", lambda _: {rec.relative_path: spec})
+    compact = prepare_rec_model(str(source))
+    with monkeypatch.context() as ctx:
+        ctx.setattr(Path, "read_bytes", lambda _: pytest.fail("不应读取 OCR 权重"))
+        assert prepare_rec_model(str(source)) == compact
+    Path(compact.path).write_bytes(b"broken")
+    assert prepare_rec_model(str(source)) == compact
+    onnx.checker.check_model(compact.path)
+
+
 def test_concurrent_preparation_publishes_one_complete_model(tmp_path: Path) -> None:
     source = make_model(tmp_path / "original.onnx")
     cache = tmp_path / "cache"

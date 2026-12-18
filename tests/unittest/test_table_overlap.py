@@ -5,7 +5,7 @@ from __future__ import annotations
 import threading
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import Mock, PropertyMock
 
 import numpy as np
 import pytest
@@ -53,6 +53,41 @@ def test_serial_table_path(monkeypatch: pytest.MonkeyPatch, enabled: bool, count
     )
     assert order == ["ocr"] * sum(counts) + ["render"] * sum(counts)
     pool.assert_not_called()
+
+
+def test_table_ocr_init_failure_stops_before_structure(monkeypatch: pytest.MonkeyPatch) -> None:
+    """共享 OCR 初始化失败时原样抛出，不进入会再次请求该模型的结构识别。"""
+    ctx = Mock(enable_table_overlap=True)
+    error = RuntimeError("TableOCR 初始化失败")
+    getter = PropertyMock(side_effect=error)
+    type(ctx).table_ocr_model = getter
+    render = Mock()
+    monkeypatch.setattr(selection, "recognize_table", render)
+    with pytest.raises(RuntimeError) as failure:
+        tables._apply_medium_table_recognition(ctx, [_blocks(2)], [[]], [np.zeros((50, 120, 3), np.uint8)])
+    assert failure.value is error
+    getter.assert_called_once()
+    render.assert_not_called()
+
+
+def test_table_overlap_keeps_primary_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """后台结构和下一张表的准备同时失败时，退出线程池后保留准备阶段的主异常。"""
+    ctx = SimpleNamespace(enable_table_overlap=True, table_ocr_model=Mock())
+    workers = []
+    error = ValueError("下一张表准备失败")
+
+    def fail(*args: Any, **kwargs: Any) -> str:
+        """记录工作线程并模拟后台结构异常。"""
+        workers.append(threading.current_thread())
+        raise RuntimeError("结构异常")
+
+    monkeypatch.setattr(selection, "recognize_table", fail)
+    monkeypatch.setattr(tables, "mask_formula_regions_for_ocr_det", Mock(side_effect=[np.zeros((1, 1, 3)), error]))
+    ctx.table_ocr_model.ocr.return_value = [None]
+    with pytest.raises(ValueError) as failure:
+        tables._apply_medium_table_recognition(ctx, [_blocks(2)], [[]], [np.zeros((50, 120, 3), np.uint8)])
+    assert failure.value is error
+    assert len(workers) == 1 and not workers[0].is_alive()
 
 
 def test_adjacent_tables_keep_masks_and_document_scope(monkeypatch: pytest.MonkeyPatch) -> None:

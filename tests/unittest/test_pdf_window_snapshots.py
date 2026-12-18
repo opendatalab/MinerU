@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import replace
-from inspect import signature
 from io import BytesIO
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, create_autospec
@@ -19,8 +17,6 @@ from mineru.backend.analysis.pdf import snapshots, tables, window
 from mineru.backend.analysis.pdf.text import content, native
 from mineru.backend.analysis.pdf.text.models import _AnalyzeSpan
 from mineru.types import BlockType, ContentType
-
-_has_visible_owner = "visible_only" in signature(PDFPage.get_text_snapshot).parameters
 
 
 def _pdf() -> bytes:
@@ -71,63 +67,21 @@ def test_native_table_excludes_clipped_overflow_and_orders_wrapped_cell(mode: st
         assert summary.accepted == 1
         assert "<td>Left</td><td>Right</td>" in table["content"]
         assert "SPILL" not in table["content"]
-        if _has_visible_owner:
-            # 旧版 DocVortex 尚不支持把被邻列金额桥接的单字续行拆回正确位置。
-            assert "<td>Plan A</td><td>12,345.78</td>" in table["content"]
+        assert "<td>Plan A</td><td>12,345.78</td>" in table["content"]
 
 
 @pytest.mark.parametrize("enabled", [True, False])
-def test_legacy_visible_snapshot_reused_for_tables_and_unicode_ocr(enabled: bool, monkeypatch: pytest.MonkeyPatch) -> None:
-    """旧版窗口跨阶段共用整页快照；无缓存时表格、正文各自只读取一次。"""
-
-    def unsupported(self: PDFPage) -> None:
-        """模拟旧接口，禁止读取未过滤的文字或另行提取路径和链接。"""
-        raise AssertionError("duplicate or unfiltered page extraction")
-
-    for name in (
-        "get_text_snapshot",
-        "get_chars_with_geometry",
-        "get_chars",
-        "get_vector_geometry",
-        "get_drawing_lines",
-        "get_link_annotations",
-    ):
-        monkeypatch.setattr(PDFPage, name, unsupported)
-
+def test_visible_snapshot_fallback_for_unicode_ocr(enabled: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    """紧凑文字不可用时，从可见整页快照读取映射错误，只修复受影响的正文。"""
     with PDFDocument(_clipped_table_pdf()) as doc, doc.render_page(0, scale=1).pil_image as image:
         page = doc[0]
-        original = page.get_snapshot
-
-        def read_snapshot(*, visible_only: bool) -> PDFPageSnapshot:
-            """保留实际过滤结果，模拟无紧凑文字的整页快照并标记表格外正文的映射错误。"""
-            full = original(visible_only=visible_only)
-            geometry = full.text_geometry
-            errors = frozenset(c["char_idx"] for c in geometry.chars if c["char"] == "X")
-            return replace(full, _geometry=geometry, _native_text=None, _unicode_map_error_indices=errors)
-
-        getter = MagicMock(side_effect=read_snapshot)
+        monkeypatch.setattr(page, "get_text_snapshot", MagicMock(return_value=None))
+        errors = frozenset(c["char_idx"] for c in page.get_chars(visible_only=True) if c["char"] == "X")
+        monkeypatch.setattr(PDFPageSnapshot, "unicode_map_error_indices", property(lambda _: errors))
+        getter = MagicMock(wraps=page.get_snapshot)
         monkeypatch.setattr(page, "get_snapshot", getter)
         images = [{"img_pil": image, "scale": 1}]
         cache = snapshots.create_page_snapshot_cache([page], enabled=enabled)
-        assert cache == ([None] if enabled else None)
-        getter.assert_not_called()
-        if enabled:
-            layout = {"label": "table", "bbox": [20, 40, 180, 160]}
-            items = [{"page_idx": 0, "layout_item": layout}]
-            assert tables._resolve_txt_table_orientations(items, [page], images, page_snapshots=cache) == []
-            assert layout["angle"] == 0
-            getter.assert_called_once_with(visible_only=True)
-
-        table = {"type": "table", "bbox": [0.1, 0.2, 0.9, 0.8]}
-        summary = tables._apply_native_txt_table_priority(
-            [[table]], [[]], [page], images, effort="medium", page_snapshots=cache
-        )
-        assert summary.accepted == 1 and "<td>Left</td><td>Right</td>" in table["content"]
-        assert "SPILL" not in table["content"]
-        getter.assert_called_once_with(visible_only=True)
-        if not enabled:
-            getter.reset_mock()
-
         box = (18, 174, 45, 189)
         model = [[{"type": "text", "bbox": [v / 200 for v in box]}]]
         ctx = MagicMock()
@@ -179,9 +133,7 @@ def test_standalone_txt_readers_exclude_clipped_overflow() -> None:
 
 def _require_owned(page: PDFPage) -> Any:
     """参考后端跳过真实扩展断言，Rust 模式必须具备 owned 入口。"""
-    owner = (
-        snapshots.get_visible_text_snapshot(page) if _has_visible_owner else page.get_snapshot(visible_only=True)._native_text
-    )
+    owner = page.get_text_snapshot(visible_only=True)
     if owner is None:
         pytest.skip("owned text snapshot unavailable in reference backend")
     return owner
@@ -272,7 +224,7 @@ def test_non_table_window_does_not_eagerly_materialize_snapshots(effort: str, mo
 
 
 def test_direction_table_and_body_share_owner_without_legacy_repacking(monkeypatch: pytest.MonkeyPatch) -> None:
-    """方向优先读取轻量粗行，旧版提前取得整页快照，表格与正文复用同一份证据。"""
+    """方向只读取轻量粗行，表格与正文复用同一份证据。"""
     with PDFDocument(_pdf()) as document, Image.new("RGB", (200, 200)) as image:
         page = document[0]
         owner = _require_owned(page)
@@ -298,12 +250,8 @@ def test_direction_table_and_body_share_owner_without_legacy_repacking(monkeypat
             == []
         )
         assert cache[0].text_owner is owner
-        if _has_visible_owner:
-            assert cache[0].full_snapshot is None
-            full_getter.assert_not_called()
-        else:
-            assert cache[0].full_snapshot is not None
-            full_getter.assert_called_once_with(visible_only=True)
+        assert cache[0].full_snapshot is None
+        full_getter.assert_not_called()
         assert geometries == [None]
         legacy_getter.assert_not_called()
         monkeypatch.setattr(tables, "recover_table_region", lambda *_args, **_kwargs: None)
@@ -358,10 +306,7 @@ def test_direction_table_and_body_share_owner_without_legacy_repacking(monkeypat
         )
         assert geometries[0] is captured[0]
         assert cache == [None]
-        if _has_visible_owner:
-            owner_getter.assert_called_once_with(visible_only=True)
-        else:
-            owner_getter.assert_not_called()
+        owner_getter.assert_called_once_with(visible_only=True)
         full_getter.assert_called_once_with(visible_only=True)
         legacy_getter.assert_not_called()
 

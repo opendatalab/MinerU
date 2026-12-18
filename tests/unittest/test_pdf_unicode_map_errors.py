@@ -10,7 +10,7 @@ from unittest.mock import MagicMock, Mock
 
 import numpy as np
 import pytest
-from docvortex.document.pdf import Char, PDFDocument, PDFPageSnapshot, PDFPageTextGeometry
+from docvortex.document.pdf import Char, PDFDocument, PDFPageTextGeometry
 from PIL import Image
 from reportlab.pdfgen.canvas import Canvas
 
@@ -22,34 +22,17 @@ from mineru.types import ContentType
 
 @pytest.mark.parametrize(
     "source",
-    ["snapshot", "full_snapshot", "table_geometry", "page_geometry", "external_geometry", "older_snapshot", "older_docvortex"],
+    ["snapshot", "full_snapshot", "table_geometry", "page_geometry", "external_geometry"],
 )
 def test_real_window_only_routes_the_affected_line(source: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    """从窗口入口检查同字体族的相邻行、表格缓存复用以及兼容路径的最终输出。"""
+    """从窗口入口检查同字体族的相邻行、表格缓存复用以及不同几何来源的最终输出。"""
     sample = Path(__file__).resolve().parents[3] / "docvortex/demo/pdfs/mixed_elements_pages_07_10.pdf"
     if not sample.is_file():
         pytest.skip("需要相邻的 DocVortex 仓库提供跨项目回归样本")
     payload = sample.read_bytes()
     with PDFDocument(payload) as document:
         page = document[1]
-        has_text_errors = hasattr(page.get_text_snapshot(), "unicode_map_error_indices")
-        if source == "snapshot" and not has_text_errors:
-            pytest.skip("该 DocVortex 版本的文本快照未提供映射错误索引")
-        reader = getattr(page, "_get_unicode_map_error_indices", None)
-        has_snapshot_errors = hasattr(PDFPageSnapshot, "unicode_map_error_indices")
-        routed = source in {"snapshot", "full_snapshot", "table_geometry", "older_snapshot"}
-        needs_private_reader = source == "older_snapshot" or (
-            source in {"full_snapshot", "table_geometry"} and not has_snapshot_errors
-        )
-        if source == "page_geometry":
-            # 无窗口缓存时按页读取证据，旧版三个来源均缺失时应保留原文。
-            routed = has_text_errors or has_snapshot_errors or reader is not None
-            needs_private_reader = routed and not (has_text_errors or has_snapshot_errors)
-        if reader is None and needs_private_reader:
-            pytest.skip("该 DocVortex 版本未提供映射错误证据")
-        probe = Mock(wraps=reader) if reader is not None else None
-        if probe is not None:
-            monkeypatch.setattr(page, "_get_unicode_map_error_indices", None if source == "older_docvortex" else probe)
+        routed = source != "external_geometry"
         if source == "table_geometry":
             monkeypatch.setattr(page, "get_text_snapshot", lambda **_: None)
         monkeypatch.setattr(window, "_get_window_pdf_pages", lambda *_: [page])
@@ -76,15 +59,11 @@ def test_real_window_only_routes_the_affected_line(source: str, monkeypatch: pyt
                 assert entry.table_geometry is state.page_text_geometries[0] and entry.table_geometry is not None
             else:
                 assert entry.full_snapshot is not None
-            if source in {"older_snapshot", "older_docvortex"}:
-                monkeypatch.delattr(type(entry.full_snapshot), "unicode_map_error_indices", raising=False)
-            if source in {"full_snapshot", "older_snapshot", "older_docvortex"}:
-                entry.text_owner = object()  # 模拟没有错误索引属性的旧版快照。
+            if source == "full_snapshot":
+                entry.text_owner = None
             elif source == "snapshot":
                 assert entry.text_owner is not None
                 assert {1412, 1419} <= set(entry.text_owner.unicode_map_error_indices)
-            if probe is not None:
-                probe.assert_not_called()
             geometries: list[PDFPageTextGeometry | None] | None = (
                 [page.get_chars_with_geometry()] if source == "external_geometry" else state.page_text_geometries
             )
@@ -112,8 +91,6 @@ def test_real_window_only_routes_the_affected_line(source: str, monkeypatch: pyt
                 "for each node n in O do",
                 "S = S ∪ StaticSlice(P, n)" if routed else "S = S 䴔 StaticSlice(P, n)",
             ]
-            if probe is not None:
-                assert probe.call_count == int(needs_private_reader)
             assert ctx.ocr_model.ocr.call_count == int(routed)
             if routed:
                 assert len(ctx.ocr_model.ocr.call_args.args[0]) == 2
@@ -136,10 +113,7 @@ def test_standalone_window_only_crops_and_replaces_bad_line(monkeypatch: pytest.
     with PDFDocument(stream.getvalue()) as document, document.render_page(0, scale=1).pil_image as image:
         page = document[0]
         errors = frozenset(c["char_idx"] for c in page.get_chars() if c["char"] == "X")
-        if snapshots._supports_visible_only(page.get_chars_with_geometry):
-            monkeypatch.setattr(page, "get_text_snapshot", lambda **_: SimpleNamespace(unicode_map_error_indices=errors))
-        else:
-            monkeypatch.setattr(PDFPageSnapshot, "unicode_map_error_indices", property(lambda _: errors))
+        monkeypatch.setattr(page, "get_text_snapshot", lambda **_: SimpleNamespace(unicode_map_error_indices=errors))
         content._fill_window_block_content_and_lines(
             [{"img_pil": image, "scale": 1}],
             [page],
@@ -190,7 +164,7 @@ def test_only_zero_errors_use_cached_rust_texts(single_error: bool, monkeypatch:
         expected = frozenset({geometry.chars[0]["char_idx"]}) if single_error else frozenset()
         entry.text_owner = SimpleNamespace(unicode_map_error_indices=tuple(expected))
         probe = Mock(side_effect=AssertionError("快照已有错误索引"))
-        monkeypatch.setattr(page, "_get_unicode_map_error_indices", probe, raising=False)
+        monkeypatch.setattr(page, "get_snapshot", probe)
         errors = snapshots.get_page_unicode_map_errors(page, geometry, entry)
         assert errors == expected and snapshots.get_page_unicode_map_errors(page, geometry, entry) is errors
         probe.assert_not_called()

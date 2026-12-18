@@ -19,12 +19,13 @@ ARM Mac 默认 Torch MPS + llama；Linux/Windows 基础包默认 ONNX + llama，
 
 保留原来的 `model.base_dir`。显式下载和推理首次加载时，MinerU 先检查 4.5 目录，再从同一根目录下对应的
 `MinerU-4_models_onnx` 或 `MinerU-4_models_torch` 复用文件，最后只下载仍然缺失的部分。
-4.5 按客户端内置清单核对文件大小和 SHA-256，独立复制内容一致的文件。原有目录、完成标记和旧版客户端不受影响。
+迁移或下载时，4.5 按客户端内置清单核对文件大小和 SHA-256，再将验证通过的文件独立写入新目录。原有目录、完成标记和旧版客户端不受影响。
 4.4.6 完整缓存只需补齐 PP-DocLayoutV4、Small Det 和 LynxTSR。两个后端分别使用各自的公式配置。
 
 在 `model.source=local` 下，推理也可以离线复用和派生，资源不足会列出具体缺口。
-显式执行 `mineru-kit models download` 允许联网补齐。`models show` 和 `models verify` 只读检查 4.5 目录。
-派生的半精度缓存不影响仓库就绪状态。
+推理加载、托管服务预检和 `models show` 只检查已发布文件的类型和大小。怀疑文件内容损坏时，
+用 `mineru-kit models verify` 只读校验仓库文件的 SHA-256，再用 `mineru-kit models download` 修复，必要时联网补齐。
+两条命令都不检查本地派生缓存，派生缓存不影响仓库就绪状态。
 
 ## 下载与离线运行
 
@@ -172,7 +173,8 @@ python -m scripts.prepare_mfr_templates \
 选中 DirectML 或 WebGPU 后，客户端在模型根目录的 `.derived/mfr/` 下按转换版本和输入、输出摘要隔离缓存，
 按需生成 `encoder.fp16.onnx`（约 140 MiB）。
 [选中 NVIDIA 并满足设备绑定条件](onnx-device.md#model-presets)时，还会派生 `decoder.fp16.onnx`（约 142 MiB）。
-首次生成和后续加载均核对 SHA-256，文件损坏时在本地重建。原有 FP32 文件保留用于回退。
+生成时核对 FP32 输入和 FP16 输出的 SHA-256。后续加载已安装的发布模型时，按版本目录和模板推算的文件大小复用缓存，
+缺失或长度不符时在本地重建。若怀疑同尺寸的派生文件损坏，可移除对应的 FP16 文件，下一次使用时会重新生成。保留 FP32 文件用于回退。
 CPU 解码使用的缓存转型图在内存中创建。不同精度和设备的公式识别结果可能有差异。
 
 对已验证的 Plus-M 单步解码图，CPU 解码器直接按四维张量计算注意力，省去每个 token

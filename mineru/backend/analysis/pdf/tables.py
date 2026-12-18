@@ -36,6 +36,7 @@ from .constants import (
     TABLE_TEXT_ORIENTATION_MIN_VALID_LINES,
 )
 from .model_inputs import (
+    _basic_inline_math_parts,
     _bbox_to_pixel_bbox,
     _get_medium_table_virtual_image_bbox,
     _normalize_medium_content,
@@ -44,7 +45,6 @@ from .model_inputs import (
 )
 from .snapshots import (
     PageSnapshotCache,
-    get_legacy_visible_snapshot,
     get_page_snapshot_entry,
     get_visible_chars,
     get_visible_chars_with_geometry,
@@ -293,17 +293,11 @@ def _apply_native_txt_table_priority(
                 # 表格恢复仍消费其真实可变 geometry，但不提前把该兼容副本放进窗口正文缓存。
                 table_page = prepare_table_page(pdf_page, snapshot=snapshot_entry.get_full_snapshot(pdf_page))
             else:
-                snapshot = get_legacy_visible_snapshot(pdf_page, page_text_geometry, vector_geometry)
-                if snapshot is not None:
-                    table_page = prepare_table_page(pdf_page, snapshot=snapshot)
-                    if page_vector_geometries is not None:
-                        vector_geometry = snapshot.vector_geometry
-                else:
-                    if vector_geometry is None:
-                        vector_geometry = pdf_page.get_vector_geometry()
-                    if page_text_geometry is None:
-                        page_text_geometry = get_visible_chars_with_geometry(pdf_page)
-                    table_page = prepare_table_page(pdf_page, geometry=page_text_geometry, vector_geometry=vector_geometry)
+                if vector_geometry is None:
+                    vector_geometry = pdf_page.get_vector_geometry()
+                if page_text_geometry is None:
+                    page_text_geometry = get_visible_chars_with_geometry(pdf_page)
+                table_page = prepare_table_page(pdf_page, geometry=page_text_geometry, vector_geometry=vector_geometry)
                 page_text_geometry = table_page.geometry
                 if page_text_geometries is not None:
                     page_text_geometries[page_idx] = page_text_geometry
@@ -828,6 +822,10 @@ def _collect_medium_table_tasks(
                 rotated_bbox = _rotate_medium_table_bbox(relative_bbox, crop_w, crop_h, angle)
                 if inline_object["kind"] == "formula":
                     latex = inline_object["latex"]
+                    # 表格的 eq 标签只容纳单个公式，混排或有歧义的内容保留原样。
+                    parts = _basic_inline_math_parts(latex)
+                    if parts is not None and len(parts) == 3 and not parts[0] and not parts[2]:
+                        latex = parts[1]
                     content = f"<eq>{html.escape(latex)}</eq>" if latex else ""
                     token_bbox = rotated_bbox
                 else:
@@ -902,29 +900,28 @@ def _prepare_medium_table_ocr_results(
         mask_boxes = [{"bbox": item["mask_bbox"]} for item in table_task["inline_objects"]]
         masked_image = mask_formula_regions_for_ocr_det(bgr_image, mask_boxes)
 
-        if table_ocr_model is not None:
-            try:
-                page_ocr_results = _run_table_ocr(table_ocr_model, masked_image, table_task["det_boxes"])
-                raw_ocr_result = page_ocr_results[0] if page_ocr_results else None
-                for raw_item in raw_ocr_result or []:
-                    if not raw_item or len(raw_item) < 2:
-                        continue
-                    box, rec_result = raw_item[0], raw_item[1]
-                    if not rec_result or len(rec_result) < 2:
-                        continue
-                    text, score = rec_result[0], rec_result[1]
-                    normalized_text = _normalize_medium_content(text)
-                    if not normalized_text:
-                        continue
-                    ocr_result.append(
-                        [
-                            np.asarray(box, dtype=np.float32),
-                            html.escape(normalized_text),
-                            float(score or 0.0),
-                        ]
-                    )
-            except Exception as exc:
-                logger.warning(f"Hybrid medium table OCR failed: page_idx={table_task['page_idx']}, error={exc}")
+        try:
+            page_ocr_results = _run_table_ocr(table_ocr_model, masked_image, table_task["det_boxes"])
+            raw_ocr_result = page_ocr_results[0] if page_ocr_results else None
+            for raw_item in raw_ocr_result or []:
+                if not raw_item or len(raw_item) < 2:
+                    continue
+                box, rec_result = raw_item[0], raw_item[1]
+                if not rec_result or len(rec_result) < 2:
+                    continue
+                text, score = rec_result[0], rec_result[1]
+                normalized_text = _normalize_medium_content(text)
+                if not normalized_text:
+                    continue
+                ocr_result.append(
+                    [
+                        np.asarray(box, dtype=np.float32),
+                        html.escape(normalized_text),
+                        float(score or 0.0),
+                    ]
+                )
+        except Exception as exc:
+            logger.warning(f"Hybrid medium table OCR failed: page_idx={table_task['page_idx']}, error={exc}")
 
         for inline_object in table_task["inline_objects"]:
             if not inline_object["content"]:
@@ -974,11 +971,8 @@ def _recognize_medium_tables(
     """窗口内相邻表格交叠主 OCR 和结构识别，按原顺序完成回填。"""
     from ....model.table.selection import prepare_table_structure, recognize_table
 
-    try:
-        table_ocr_model = local_model_context.table_ocr_model
-    except Exception as exc:
-        logger.warning(f"Hybrid medium table OCR model initialization failed: {exc}")
-        table_ocr_model = None
+    # 两个结构模型也依赖同一个 TableOCR，初始化失败时直接传播原始异常。
+    table_ocr_model = local_model_context.table_ocr_model
 
     def render(task: dict[str, Any], prepared: PreparedTable | None = None) -> None:
         """每次只写入当前表格，补读仍由结构模型按原有顺序触发。"""
@@ -993,7 +987,7 @@ def _recognize_medium_tables(
         if html_code:
             task["table_block"]["content"] = _trim_medium_table_html(html_code)
 
-    if table_ocr_model is None or not getattr(local_model_context, "enable_table_overlap", False):
+    if not getattr(local_model_context, "enable_table_overlap", False):
         _prepare_medium_table_ocr_results(table_ocr_model, table_tasks)
         for task in table_tasks:
             render(task)
@@ -1012,10 +1006,9 @@ def _recognize_medium_tables(
         for following in table_tasks[1:]:
             # 传递模型租约和计时上下文。只提前处理下一张，不在持有 OCR 锁时等待结构任务。
             pending = worker.submit(copy_context().run, render, current)
-            try:
-                _prepare_medium_table_ocr_results(table_ocr_model, [following])
-            finally:
-                pending.result()
+            # 主线程失败时由线程池退出逻辑等待收尾，避免后台异常覆盖主异常。
+            _prepare_medium_table_ocr_results(table_ocr_model, [following])
+            pending.result()
             current = following
         render(current)
 

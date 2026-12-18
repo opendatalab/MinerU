@@ -133,6 +133,8 @@ mineru-kit models show --small-backend <auto|onnx|torch> --vlm-engine <auto|llam
 - 每个 repo 的 local dir 和 readiness
 - Basic 和 Standard 模型 tier 在当前后端组合下需要的 repo 集合
 
+4.5 小模型的就绪检查只读取文件类型和大小，与推理加载和托管服务启动预检一致。用 `models verify` 检查同尺寸文件的内容变化。
+
 第一阶段不支持 `--json`。
 
 ### 3.3 `mineru-kit models verify`
@@ -159,7 +161,7 @@ mineru-kit models verify --small-backend <auto|onnx|torch> --vlm-engine <auto|ll
 - 默认校验当前后端组合下的全部 repo
 - repo 位置参数与 `--tier` 互斥
 - `--tier` 只接受 `basic` 和 `standard`；按 `--tier` 校验时使用独立后端选项解析出的资源组合
-- 4.5 小模型按随包发布的清单检查大小和 SHA-256。检查不会触发旧模型迁移或半精度派生
+- 4.5 小模型按随包发布的清单检查大小和 SHA-256。校验失败后可执行 `models download` 修复。检查不包含本地派生缓存，也不会触发旧模型迁移
 
 VLM 仓库继续使用下载记录和完成标记。
 

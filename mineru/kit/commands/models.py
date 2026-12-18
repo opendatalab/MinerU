@@ -205,7 +205,7 @@ def verify_cmd(
 
     failures = 0
     for target_repo in repos:
-        result = verify_model_repo(target_repo)
+        result = verify_model_repo(target_repo, verify_hash=True)
         if result.ready:
             print_success(t("{repo}: ok", repo=target_repo.name))
             continue

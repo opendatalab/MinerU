@@ -229,6 +229,8 @@ def test_encoder_tail_decodes_only_valid_rows(
 
 def test_fp16_cache_only_accepts_verified_pair(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """只派生已知编码器，并发命中、损坏重建和生成失败均保留原始 FP32 文件。"""
+    from mineru.model import _release, registry
+
     source = tmp_path / "encoder.onnx"
     graph = h.make_graph(
         [h.make_node("Add", ["image", "bias"], ["output"])],
@@ -239,8 +241,9 @@ def test_fp16_cache_only_accepts_verified_pair(tmp_path: Path, monkeypatch: pyte
     )
     onnx.save(h.make_model(graph, opset_imports=[h.make_opsetid("", 17)], ir_version=9), source)
     original = source.read_bytes()
-    assert onnx_mfr._prepare_fp16_encoder(source) is None
     monkeypatch.setattr(onnx_mfr.get_config().model, "base_dir", str(tmp_path))
+    assert onnx_mfr._prepare_fp16_encoder(source) is None
+    assert not (tmp_path / ".derived").exists()
     expected = tmp_path / "expected.onnx"
     onnx_graph.convert_fp16_encoder(source, expected)
     half = onnx.load(expected).graph
@@ -273,6 +276,16 @@ def test_fp16_cache_only_accepts_verified_pair(tmp_path: Path, monkeypatch: pyte
     target = results[0]
     assert target and target.is_relative_to(tmp_path / ".derived/mfr") and results == [target] * 3
     assert convert.call_count == 1
+    installed = registry.MINERU_4_MODELS_ONNX.pp_formulanet_plus_m_encoder
+    installed.local_path().parent.mkdir(parents=True)
+    installed.local_path().write_bytes(original)
+    monkeypatch.setattr(_release, "manifest", lambda _: {installed.relative_path: (len(original), template.source_sha)})
+    with monkeypatch.context() as ctx:
+        ctx.setattr(onnx_mfr, "digest", Mock(side_effect=AssertionError("缓存命中不应读取 FP32 或 FP16 权重")))
+        assert onnx_mfr._prepare_fp16_encoder(installed.local_path()) == target
+    source.write_bytes(b"!" * len(original))
+    assert onnx_mfr._prepare_fp16_encoder(source) is None
+    source.write_bytes(original)
     target.write_bytes(b"broken")
     assert onnx_mfr._prepare_fp16_encoder(source) == target
     assert convert.call_count == 2 and target.read_bytes() == expected.read_bytes()

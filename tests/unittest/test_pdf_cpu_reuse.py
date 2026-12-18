@@ -11,7 +11,7 @@ from PIL import Image
 from reportlab.pdfgen.canvas import Canvas
 
 from docvortex.document.pdf import PDFDocument, PDFPageTextGeometry, PDFPageVectorGeometry
-from mineru.backend.analysis.pdf import snapshots, tables, window
+from mineru.backend.analysis.pdf import tables, window
 from mineru.model.ocr import results
 
 
@@ -31,7 +31,7 @@ def test_orientation_and_native_table_share_single_character_extraction(monkeypa
     monkeypatch.setattr(tables, "recover_table_region", lambda *_args, **_kwargs: None)
     with PDFDocument(_text_pdf()) as document, Image.new("RGB", (200, 200)) as image:
         page = document[0]
-        method = "get_chars_with_geometry" if snapshots._supports_visible_only(page.get_chars_with_geometry) else "get_snapshot"
+        method = "get_chars_with_geometry"
         extract = MagicMock(wraps=getattr(page, method))
         monkeypatch.setattr(page, method, extract)
         geometries: list[PDFPageTextGeometry | None] = [None]

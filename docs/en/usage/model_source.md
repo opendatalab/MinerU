@@ -69,7 +69,9 @@ Use `basic` as the download tier when no VLM is needed. Advanced has no separate
 
 Keep the same model root and run the download command above. MinerU copies verified files from the matching 4.x backend into its own 4.5 directory and leaves the original directory intact. A recognized ONNX formula model provides the weights for the new FP32 encoder and decoder. Torch formula weights are unchanged. With a complete 4.4.6 cache, only PP-DocLayoutV4, Small Det and LynxTSR need downloading.
 
-Offline inference also reuses local files and reports any missing ones. `models verify` and `models show` are read-only. Supported GPUs generate FP16 formula models on demand under `.derived/mfr/` in the model root.
+Offline inference also reuses local files and reports any missing ones. Startup and `models show` check file types and sizes for installed 4.5 small models. If you suspect corruption, run `models verify` to check SHA-256 hashes, then `models download` to repair the affected files.
+
+Supported GPUs generate FP16 formula models on demand under `.derived/mfr/` in the model root. Repository verification excludes derived files. If you suspect a damaged cache, remove the affected derived file. MinerU rebuilds it locally on the next use.
 
 `local` uses ready local models and fails on missing assets without downloading. An explicit `models download` is a download operation: even with `local` configured, it temporarily resolves a remote source automatically.
 

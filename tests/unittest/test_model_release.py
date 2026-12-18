@@ -75,11 +75,39 @@ def test_legacy_formula_migrates_once_and_repairs_one_member(legacy_pair: Path, 
     assert encoder.read_bytes() == decoder.read_bytes() == config.read_bytes() == b"x"
     assert not config.samefile(legacy_pair.with_name(config.name))
     unchanged = encoder.stat().st_mtime_ns
-    decoder.write_bytes(b"!")
+    decoder.write_bytes(b"")
     assert not download.model_path_exists(ONNX.pp_formulanet_plus_m_decoder)
     ONNX.pp_formulanet_plus_m_decoder.ensure()
     assert decoder.read_bytes() == b"x" and encoder.stat().st_mtime_ns == unchanged
     assert legacy_pair.read_bytes() == b"x-x" and not (ONNX.local_dir().parent / ".derived").exists()
+
+
+def test_release_reuse_skips_hash_and_explicit_download_repairs(legacy_pair: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """启动预检和首次加载只查大小，显式校验与修复能识别同尺寸损坏。"""
+    from typer.testing import CliRunner
+
+    from mineru.doclib import server
+    from mineru.kit.main import app
+
+    for name in _release.manifest(ONNX.name):
+        path = ONNX.local_dir() / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"x")
+    decoder = ONNX.pp_formulanet_plus_m_decoder
+    decoder.local_path().write_bytes(b"!")
+    runner = CliRunner()
+    monkeypatch.setattr(server, "model_repos_for_tier", Mock(return_value=[ONNX]))
+    with monkeypatch.context() as ctx:
+        ctx.setattr(_release, "digest", Mock(side_effect=AssertionError("缓存命中不应读取权重")))
+        server._ensure_managed_parse_server_models_ready("basic", "tier")
+        assert ONNX.ensure() == ONNX.local_dir()
+        assert download.model_path_exists(decoder) and decoder.ensure() == decoder.local_path()
+        assert f"{ONNX.name}: ready" in runner.invoke(app, ["models", "show"]).output
+    damaged = runner.invoke(app, ["models", "verify", ONNX.name])
+    assert damaged.exit_code == 1 and decoder.relative_path in damaged.output
+    download.download_model_repo(ONNX)
+    assert download.verify_model_repo(ONNX, verify_hash=True).ready
+    assert legacy_pair.read_bytes() == b"x-x"
 
 
 def test_unknown_monolith_only_fetches_missing_release_file(legacy_pair: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -104,10 +132,11 @@ def test_unknown_monolith_only_fetches_missing_release_file(legacy_pair: Path, m
 
     monkeypatch.setattr(download, "_snapshot_download", fetch)
     with pytest.raises(ValueError, match="encoder.onnx"):
-        encoder.ensure(source="huggingface")
+        download.download_model_files(ONNX, [encoder], source="huggingface")
     assert existing.read_bytes() == b"!"
     payload = b"x"
-    assert encoder.ensure(source="huggingface").read_bytes() == payload
+    download.download_model_files(ONNX, [encoder], source="huggingface")
+    assert encoder.ensure(source="local").read_bytes() == payload
     assert legacy_pair.read_bytes() == b"y-y"
 
 

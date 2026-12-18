@@ -29,6 +29,12 @@ class GraphTemplate:
     segments: list[tuple[int, int, int]]
     data: bytes
 
+    @property
+    def target_size(self) -> int:
+        """模板数据加上各权重段的输出长度，FP32 转 FP16 后权重字节数减半。"""
+        weight_bytes = sum(length for _, _, length in self.segments)
+        return len(self.data) + (weight_bytes // 2 if self.fp16 else weight_bytes)
+
     @classmethod
     def load(cls, name: str) -> GraphTemplate:
         """只读取安装包自带的模板，不从模型仓库获取转换指令。"""
