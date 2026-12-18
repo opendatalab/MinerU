@@ -19,6 +19,7 @@ from .pp_doclayout_v4_base import (
     DEFAULT_CLASS_THRESHOLDS,
     DEFAULT_IMAGE_SIZE,
     DEFAULT_RESCALE_FACTOR,
+    LayoutPagePrediction,
     PPDocLayoutV4PostProcessor,
     preprocess_layout_image,
 )
@@ -86,7 +87,9 @@ class PPDocLayoutV4LayoutModelONNX(PPDocLayoutV4PostProcessor):
         outputs = self.session.run(None, feed)
         if len(outputs) != 6:
             raise ValueError("PP-DocLayoutV4 ONNX must return six outputs")
-        boxes, counts, queries, relative, successor, _warp = outputs
+        boxes, counts, queries, relative, successor, warp = outputs
+        if warp.ndim != 2 or warp.shape != (batch, 5):
+            raise ValueError("Invalid PP-DocLayoutV4 warp_params")
         if boxes.ndim != 2 or boxes.shape[1] != 10:
             raise ValueError("Layout boxes must have shape [N, 10]")
         if counts.shape != (batch,) or counts.dtype.kind not in "iu":
@@ -111,17 +114,18 @@ class PPDocLayoutV4LayoutModelONNX(PPDocLayoutV4PostProcessor):
         offset = 0
         for page, count in enumerate(counts.tolist()):
             sample = boxes[offset : offset + count]
-            results.append(
-                decode_layout(
-                    sample[:, 0].astype(np.int64),
-                    sample[:, 1],
-                    sample[:, 2:].reshape(-1, 4, 2),
-                    queries[page, :count],
-                    relative[page],
-                    successor[page],
-                    DEFAULT_CLASS_THRESHOLDS,
-                )
+            prediction = decode_layout(
+                sample[:, 0].astype(np.int64),
+                sample[:, 1],
+                sample[:, 2:].reshape(-1, 4, 2),
+                queries[page, :count],
+                relative[page],
+                successor[page],
+                DEFAULT_CLASS_THRESHOLDS,
+                retain_candidates=True,
             )
+            prediction["warp_params"] = warp[page]
+            results.append(prediction)
             offset += count
         return results
 
@@ -143,6 +147,15 @@ class PPDocLayoutV4LayoutModelONNX(PPDocLayoutV4PostProcessor):
         batch_size: int = 1,
         use_paddlex_filter_boxes: Optional[bool] = None,
     ) -> List[List[Dict]]:
+        """保持批量接口只返回后处理后的版面框。"""
+        return [page.boxes for page in self.batch_predict_with_geometry(images, batch_size, use_paddlex_filter_boxes)]
+
+    def batch_predict_with_geometry(
+        self,
+        images: List[Union[np.ndarray, Image.Image]],
+        batch_size: int = 1,
+        use_paddlex_filter_boxes: Optional[bool] = None,
+    ) -> List[LayoutPagePrediction]:
         """按调用方批次合并固定尺寸张量，再逐页后处理并保留输入顺序。"""
         if batch_size < 1:
             raise ValueError("batch_size must be positive")
@@ -159,18 +172,15 @@ class PPDocLayoutV4LayoutModelONNX(PPDocLayoutV4PostProcessor):
             batch_size = 1
 
         use_filter = self.use_paddlex_filter_boxes if use_paddlex_filter_boxes is None else use_paddlex_filter_boxes
-        results: List[List[Dict]] = []
+        results: List[LayoutPagePrediction] = []
         with tqdm(total=len(images), desc="Layout Predict") as pbar:
             for start in range(0, len(images), batch_size):
                 prepared = [self._preprocess_single_image(image) for image in images[start : start + batch_size]]
                 pixels = np.stack([item[0] for item in prepared], axis=0)
                 sizes = [item[1] for item in prepared]
                 predictions = self._run_session(pixels, sizes)
-                for prediction, image_size in zip(predictions, sizes):
-                    layout_res = self._parse_prediction(prediction, image_size)
-                    results.append(
-                        self._apply_layout_post_process(layout_res, image_size=image_size, use_paddlex_filter_boxes=use_filter)
-                    )
+                for prediction, image_size in zip(predictions, sizes, strict=True):
+                    results.append(self._build_page_prediction(prediction, image_size, use_paddlex_filter_boxes=use_filter))
                 pbar.update(len(prepared))
         return results
 

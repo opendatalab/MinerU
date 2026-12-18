@@ -53,6 +53,9 @@ if TYPE_CHECKING:
     from .....model.runtime.hybrid import HybridLocalModelContext
 
 
+__all__ = ["_fill_window_block_content_and_lines", "_validate_text_formula_window_inputs"]
+
+
 def _validate_text_formula_window_inputs(
     images_list: list[dict[str, Any]],
     pdf_pages: list[PDFPage],
@@ -618,7 +621,12 @@ def _fill_window_block_content_and_lines(
     ):
         page_pil_image = image_dict["img_pil"]
         render_scale = float(image_dict["scale"])
-        page_size = (float(pdf_page.size[0]), float(pdf_page.size[1]))
+        logical_page_size = image_dict.get("logical_page_size")
+        page_size = (
+            (float(logical_page_size[0]), float(logical_page_size[1]))
+            if logical_page_size is not None
+            else (float(pdf_page.size[0]), float(pdf_page.size[1]))
+        )
         if effort == "medium":
             page_inline_formula_list = [_normalize_basic_inline_formula(formula) for formula in page_inline_formula_list]
         page_spans = _build_page_text_formula_spans(

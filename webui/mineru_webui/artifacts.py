@@ -349,6 +349,11 @@ def _render_html(artifacts: RunArtifacts, *, public_base_url: str, include_sourc
     if urlsplit(public_base_url).scheme not in {"http", "https"} or not urlsplit(public_base_url).netloc:
         raise ValueError("HTML rendering requires the current Gradio HTTP base URL")
     result = ParseResult.from_json(artifacts.middle_json_path.read_text(encoding="utf-8"))
+    if include_source_map:
+        from mineru.integrations.source_geometry import source_page
+
+        # 预览的 HTML 来源和布局层共用原文坐标，下载和持久化产物保持矫正版面。
+        result.middle_json.pages = [source_page(page, result.middle_json.extensions) for page in result.pages]
     asset_base_url = f"{public_base_url.rstrip('/')}/gradio_api/file={quote(artifacts.root.as_posix(), safe='/:')}"
     document = cast(
         str,

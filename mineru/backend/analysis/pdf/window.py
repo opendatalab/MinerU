@@ -5,7 +5,8 @@ from __future__ import annotations
 
 import asyncio
 import inspect
-from collections.abc import Callable
+import os
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -55,13 +56,14 @@ from .snapshots import PageSnapshotCache, clear_page_snapshot_cache, create_page
 from .visual_containers import supplement_missing_image_block_containers as _supplement_missing_image_block_containers
 
 if TYPE_CHECKING:
+    from ....model.layout.pp_doclayout_v4 import PPDocLayoutV4LayoutModel
+    from ....model.layout.pp_doclayout_v4_onnx import PPDocLayoutV4LayoutModelONNX
     from ....model.runtime.hybrid import HybridLocalModelContext
+    from .rectify import RectifiedGeometry
 
 
 def _configured_window_size(default: int = 64) -> int:
     """读取 PDF 分析窗口大小，非法配置回退到正整数默认值。"""
-    import os
-
     raw_value = os.getenv("MINERU_PROCESSING_WINDOW_SIZE")
     if raw_value is None:
         return default
@@ -218,7 +220,6 @@ def _process_text_and_formulas(
     from .tables import _apply_medium_table_recognition, _filter_small_table_formulas
     from .text.content import _fill_window_block_content_and_lines, _validate_text_formula_window_inputs
 
-
     _validate_text_formula_window_inputs(
         images_list,
         pdf_pages,
@@ -343,6 +344,11 @@ class _WindowInputs:
     inline_recognition: InlineRecognitionBatch | None = None
     inline_outputs: list[TextRecognitionResult] | None = None
     table_detections: TableDetections | None = None
+    joint_pages: frozenset[int] = frozenset()
+
+    def vlm_layout_pages(self) -> list[int]:
+        """返回 Advanced 中仍需整页 VLM 版面的窗口内页号。"""
+        return [i for i in range(len(self.images_pil_list)) if i not in self.joint_pages]
 
     def close(self) -> None:
         """推理及回填真正退出后关闭图片，仅清除本层拥有的容器。"""
@@ -367,6 +373,67 @@ class _WindowInputs:
             clear_page_snapshot_cache(self.page_snapshots)
 
 
+def _predict_window_layout_and_rectify(
+    layout_model: PPDocLayoutV4LayoutModel | PPDocLayoutV4LayoutModelONNX,
+    images_list: list[dict[str, Any]],
+    images_pil_list: list[Image],
+    np_images: list[np.ndarray],
+    *,
+    window: _ProcessingWindow,
+    parse_mode: Literal["txt", "ocr"],
+    rectified_pages: dict[int, RectifiedGeometry] | None = None,
+) -> list[list[dict[str, Any]]]:
+    """在裁图前同步矫正 OCR 页图和版面，复用一次推理的四角点。"""
+    batch_size = min(8, BATCH_RATIO * LAYOUT_BASE_BATCH_SIZE)
+    supports_geometry = callable(getattr(type(layout_model), "batch_predict_with_geometry", None))
+    if parse_mode != "ocr" or not supports_geometry or not get_config().model.page_rectification:
+        return layout_model.batch_predict(images_pil_list, batch_size=batch_size)
+
+    from .rectify import keystone_deg, plan_page_correction, project_raw_layout_prediction, rectify_page_image
+
+    predictions = layout_model.batch_predict_with_geometry(images_pil_list, batch_size=batch_size)
+    results = [page.boxes for page in predictions]
+    for offset, (page, image_dict) in enumerate(zip(predictions, images_list, strict=True)):
+        if page.warp_params is None:
+            continue
+        pixels = np_images[offset]
+        correction = plan_page_correction(pixels.shape, page.warp_params)
+        if correction is None:
+            continue
+        original = images_pil_list[offset]
+        rectified = rectify_page_image(
+            original, pixels, float(image_dict["scale"]), correction, page.raw_prediction.get("quads")
+        )
+        if rectified is None:
+            continue
+
+        page_idx = window.start + offset
+        old_size = original.size
+        _close_images([image_dict])
+        image_dict.update(img_pil=rectified.image_pil, scale=rectified.scale, logical_page_size=rectified.logical_page_size)
+        images_pil_list[offset] = rectified.image_pil
+        np_images[offset] = rectified.np_image
+        if rectified_pages is not None:
+            rectified_pages[page_idx] = rectified.geometry(old_size)
+        projected = project_raw_layout_prediction(page.raw_prediction, rectified.matrix)
+        results[offset] = layout_model.postprocess_prediction(projected, rectified.np_image.shape[:2])
+
+        roll, conf, shear, kx, ky = page.warp_params
+        logger.debug(
+            "Rectified page {}: {} roll={:.2f} shear={:.2f} keystone={:.2f} conf={:.3f} {} -> {}",
+            page_idx + 1,
+            "rot90" if correction.homography is None else "homography",
+            roll,
+            shear,
+            keystone_deg(pixels.shape, kx, ky),
+            conf,
+            old_size,
+            rectified.image_pil.size,
+        )
+
+    return results
+
+
 def _prepare_pdf_window(
     file_bytes: bytes,
     document: PDFDocument,
@@ -376,6 +443,7 @@ def _prepare_pdf_window(
     effort: AnalyzeEffort,
     parse_mode: Literal["txt", "ocr"],
     hybrid_model: HybridLocalModelContext,
+    rectified_pages: dict[int, RectifiedGeometry] | None = None,
 ) -> _WindowInputs:
     """渲染并准备布局、原生表格和 VLM 输入；失败时由本阶段关闭图片。"""
     from .tables import _apply_native_txt_table_priority, _apply_table_orientations, _split_native_high_table_blocks
@@ -412,14 +480,31 @@ def _prepare_pdf_window(
         if local_model_context is None:
             raise ValueError("Hybrid local model context is required outside Flash TXT mode")
         np_images = [np.asarray(pil_image).copy() for pil_image in images_pil_list]
+        if rectified_pages is None:
+            rectified_pages = {}
         with stage_timer("pdf.layout"):
-            images_layout_res = local_model_context.layout_model.batch_predict(
-                images_pil_list, batch_size=min(8, BATCH_RATIO * LAYOUT_BASE_BATCH_SIZE)
+            images_layout_res = _predict_window_layout_and_rectify(
+                local_model_context.layout_model,
+                images_list,
+                images_pil_list,
+                np_images,
+                window=window,
+                parse_mode=parse_mode,
+                rectified_pages=rectified_pages,
             )
 
-        # 使用小模型layout时对layout的表格做旋转检测
-        if effort in ["flash", "medium", "high"]:
-            table_items = _collect_table_items(images_layout_res, np_images, use_ocr_crop=effort in {"flash", "medium"})
+        # 只按实际成功的联合矫正分流，纯直角旋转和原图继续使用 Advanced 版面。
+        joint_pages = frozenset(
+            i
+            for i in range(len(images_list))
+            if (geometry := rectified_pages.get(window.start + i)) is not None and geometry.joint
+        )
+        if effort != "xhigh" or joint_pages:
+            # 保留窗口下标，避免表格方向写回其他页。
+            table_layout = images_layout_res
+            if effort == "xhigh":
+                table_layout = [page if i in joint_pages else [] for i, page in enumerate(images_layout_res)]
+            table_items = _collect_table_items(table_layout, np_images, use_ocr_crop=effort in {"flash", "medium"})
             if table_items:
                 with stage_timer("pdf.table_orientation"):
                     table_detections = _apply_table_orientations(
@@ -494,6 +579,7 @@ def _prepare_pdf_window(
             page_vector_geometries,
             page_snapshots=page_snapshots,
             table_detections=table_detections if effort in {"flash", "medium"} else None,
+            joint_pages=joint_pages,
         )
     except BaseException:
         try:
@@ -527,17 +613,16 @@ def _prepare_window_result(
         window_model_list = _restore_native_high_table_blocks(window_model_list, state.accepted_native_tables)
     if effort in {"high", "xhigh"}:
         window_model_list = _convert_vlm_results_to_model_list(window_model_list)
-    if effort == "xhigh":
-        _normalize_xhigh_vlm_blocks(window_model_list)
+    if effort == "xhigh" and (indices := state.vlm_layout_pages()):
+        pages = [window_model_list[i] for i in indices]
+        _normalize_xhigh_vlm_blocks(pages)
         _apply_layout_title_split(
-            window_model_list,
-            state.images_layout_res,
-            [_normalize_page_size(image) for image in state.images_pil_list],
+            pages,
+            [state.images_layout_res[i] for i in indices],
+            [_normalize_page_size(state.images_pil_list[i]) for i in indices],
         )
     if parse_mode == "txt" and effort in {"high", "xhigh"}:
-        state.inline_recognition = prepare_inline_recognition(
-            state.images_layout_res, window_model_list, state.images_pil_list
-        )
+        state.inline_recognition = prepare_inline_recognition(state.images_layout_res, window_model_list, state.images_pil_list)
         state.inline_outputs = []
     return window_model_list
 
@@ -601,13 +686,17 @@ def _finish_pdf_window(
             **inline_options,
         )
 
-    if effort in {"medium", "high"}:
-        with stage_timer("pdf.seals"):
-            _apply_seal_ocr(local_model_context, window_model_list, np_images)
-    elif effort == "xhigh":
+    if effort in {"medium", "high", "xhigh"}:
+        local_pages = sorted(state.joint_pages) if effort == "xhigh" else range(len(window_model_list))
+        if local_pages:
+            with stage_timer("pdf.seals"):
+                _apply_seal_ocr(
+                    local_model_context, [window_model_list[i] for i in local_pages], [np_images[i] for i in local_pages]
+                )
+    if effort == "xhigh" and (indices := state.vlm_layout_pages()):
         _supplement_missing_image_block_containers(
-            window_model_list,
-            vl_style_layout_blocks,
+            [window_model_list[i] for i in indices],
+            [vl_style_layout_blocks[i] for i in indices],
         )
 
     with stage_timer("pdf.image_assets"):
@@ -619,19 +708,29 @@ def _finish_pdf_window(
     return window_model_list
 
 
-def _inference_options(
+def _inference_batches(
     state: _WindowInputs,
     effort: AnalyzeEffort,
     parse_mode: Literal["txt", "ocr"],
     image_analysis: bool,
-) -> dict[str, Any]:
-    """生成同步、异步共同使用的抽取参数，保持 TXT 类型过滤与图片开关。"""
-    options = {"images": state.images_pil_list, "image_analysis": image_analysis if effort == "xhigh" else False}
+) -> Iterator[tuple[list[int], bool, dict[str, Any]]]:
+    """按版面来源分批，图片分析只跟随请求档位与调用参数，页号用于按原序回填。"""
     if effort == "high":
-        options["blocks_list"] = state.high_vlm_blocks
-    if parse_mode == "txt":
-        options["not_extract_list"] = NOT_EXTRACT_TYPES
-    return options
+        local_pages, vlm_pages = list(range(len(state.images_pil_list))), []
+    else:
+        local_pages, vlm_pages = sorted(state.joint_pages), state.vlm_layout_pages()
+    for indices, use_local in ((local_pages, True), (vlm_pages, False)):
+        if not indices:
+            continue
+        options: dict[str, Any] = {
+            "images": [state.images_pil_list[i] for i in indices],
+            "image_analysis": effort == "xhigh" and image_analysis,
+        }
+        if use_local:
+            options["blocks_list"] = [state.high_vlm_blocks[i] for i in indices]
+        if parse_mode == "txt":
+            options["not_extract_list"] = NOT_EXTRACT_TYPES
+        yield indices, use_local, options
 
 
 def _process_pdf_window(
@@ -645,6 +744,7 @@ def _process_pdf_window(
     image_analysis: bool,
     hybrid_model: HybridLocalModelContext | None,
     vlm_predictor: VlmPredictor | None,
+    rectified_pages: dict[int, RectifiedGeometry] | None = None,
 ) -> list[list[dict[str, Any]]]:
     """同步编排共享窗口阶段，在 VLM 等待期间释放本地模型执行锁。"""
     if hybrid_model is None:
@@ -657,6 +757,7 @@ def _process_pdf_window(
             page_count=page_count,
             effort=effort,
             parse_mode=parse_mode,
+            rectified_pages=rectified_pages,
             hybrid_model=hybrid_model,
         )
     try:
@@ -664,11 +765,14 @@ def _process_pdf_window(
         if effort in {"high", "xhigh"}:
             if vlm_predictor is None:
                 raise ValueError("VLM predictor is required for high/xhigh")
-            options = _inference_options(state, effort, parse_mode, image_analysis)
-            if effort == "high":
-                result = vlm_predictor.batch_extract_with_layout(**options)
-            else:
-                result = vlm_predictor.batch_two_step_extract(**options)
+            result = [[] for _ in state.images_pil_list]
+            for indices, use_local, options in _inference_batches(state, effort, parse_mode, image_analysis):
+                if use_local:
+                    pages = vlm_predictor.batch_extract_with_layout(**options)
+                else:
+                    pages = vlm_predictor.batch_two_step_extract(**options)
+                for index, page in zip(indices, pages, strict=True):
+                    result[index] = page
         result = _prepare_window_result(state, result, effort=effort, parse_mode=parse_mode)
         if state.inline_recognition is not None and state.inline_recognition.crops:
             with stage_timer("pdf.inline_vlm"):
@@ -688,6 +792,7 @@ def _prepare_locked_window(
     effort: AnalyzeEffort,
     parse_mode: Literal["txt", "ocr"],
     hybrid_model: HybridLocalModelContext,
+    rectified_pages: dict[int, RectifiedGeometry] | None = None,
 ) -> _WindowInputs:
     """在线程内取得和释放本地模型锁，避免事件循环线程等待同步锁。"""
     with local_model_stage(hybrid_model.device):
@@ -698,6 +803,7 @@ def _prepare_locked_window(
             page_count=page_count,
             effort=effort,
             parse_mode=parse_mode,
+            rectified_pages=rectified_pages,
             hybrid_model=hybrid_model,
         )
 
@@ -743,6 +849,7 @@ async def aio_process_pdf_windows(
     image_analysis: bool,
     hybrid_model: HybridLocalModelContext,
     vlm_predictor: VlmPredictor,
+    rectified_pages: dict[int, RectifiedGeometry] | None = None,
 ) -> list[list[dict[str, Any]]]:
     """逐窗口原生异步推理；仅不同文档可交错推进，保留单文档内存上界。"""
     page_count = document.page_count
@@ -767,6 +874,7 @@ async def aio_process_pdf_windows(
                         page_count=page_count,
                         effort=effort,
                         parse_mode=parse_mode,
+                        rectified_pages=rectified_pages,
                         hybrid_model=hybrid_model,
                     )
                 )
@@ -775,11 +883,14 @@ async def aio_process_pdf_windows(
                 await _run_window_prepare(prepare, render_session)
             finally:
                 state = holder[0] if holder else None
-            options = _inference_options(state, effort, parse_mode, image_analysis)
-            if effort == "high":
-                result = await vlm_predictor.aio_batch_extract_with_layout(**options)
-            else:
-                result = await vlm_predictor.aio_batch_two_step_extract(**options)
+            result = [[] for _ in state.images_pil_list]
+            for indices, use_local, options in _inference_batches(state, effort, parse_mode, image_analysis):
+                if use_local:
+                    pages = await vlm_predictor.aio_batch_extract_with_layout(**options)
+                else:
+                    pages = await vlm_predictor.aio_batch_two_step_extract(**options)
+                for index, page in zip(indices, pages, strict=True):
+                    result[index] = page
             result = await run_sync(_prepare_window_result, state, result, effort=effort, parse_mode=parse_mode)
             if state.inline_recognition is not None and state.inline_recognition.crops:
                 with stage_timer("pdf.inline_vlm"):
@@ -930,6 +1041,7 @@ def process_pdf_windows(
     flash_txt_mode: bool,
     hybrid_model: HybridLocalModelContext | None,
     vlm_predictor: VlmPredictor | None,
+    rectified_pages: dict[int, RectifiedGeometry] | None = None,
 ) -> list[list[dict[str, Any]]]:
     """按固定阶段处理全部 PDF 窗口并返回完整 model-list。"""
     page_count = document.page_count
@@ -952,6 +1064,7 @@ def process_pdf_windows(
                     effort=effort,
                     parse_mode=parse_mode,
                     image_analysis=image_analysis,
+                    rectified_pages=rectified_pages,
                     hybrid_model=hybrid_model,
                     vlm_predictor=vlm_predictor,
                 )

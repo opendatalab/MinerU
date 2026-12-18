@@ -621,6 +621,7 @@ class ModelConfig(BaseModel):
     source: str = "auto"
     small_backend: Literal["auto", "onnx", "torch"] = "auto"
     onnx_device: OnnxDevice = "auto"
+    page_rectification: bool = True
     vlm: VlmConfig = Field(default_factory=VlmConfig)
 
     @model_validator(mode="before")

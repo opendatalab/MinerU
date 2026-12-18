@@ -19,6 +19,7 @@ from .pp_doclayout_v4_base import (
     DEFAULT_IMAGE_SIZE,
     DEFAULT_RESCALE_FACTOR,
     PP_DOCLAYOUT_V4_LABELS,
+    LayoutPagePrediction,
     PPDocLayoutV4PostProcessor,
     load_preprocess_config,
     preprocess_layout_image,
@@ -110,7 +111,18 @@ class PPDocLayoutV4LayoutModel(PPDocLayoutV4PostProcessor):
         xy = xy * xy.new_tensor([(width, height) for height, width in target_sizes])[:, None, None, :]
         tensors = (labels, scores, xy, ids, outputs.relative_order_logits, outputs.successor_order_logits)
         arrays = [value.detach().cpu().numpy() for value in tensors]
-        return [decode_layout(*page, DEFAULT_CLASS_THRESHOLDS) for page in zip(*arrays, strict=True)]
+        raw_warp = getattr(outputs, "warp_params", None)
+        predictions = [
+            decode_layout(*page, DEFAULT_CLASS_THRESHOLDS, retain_candidates=raw_warp is not None)
+            for page in zip(*arrays, strict=True)
+        ]
+        if raw_warp is not None:
+            warp = raw_warp.detach().cpu().numpy()
+            if warp.shape != (batch, 5):
+                raise ValueError("Invalid PP-DocLayoutV4 warp_params")
+            for page, prediction in enumerate(predictions):
+                prediction["warp_params"] = warp[page]
+        return predictions
 
     def predict(
         self,
@@ -130,14 +142,21 @@ class PPDocLayoutV4LayoutModel(PPDocLayoutV4PostProcessor):
         batch_size: int = 1,
         use_paddlex_filter_boxes: Optional[bool] = None,
     ) -> List[List[Dict]]:
+        """保持批量接口只返回后处理后的版面框。"""
+        return [page.boxes for page in self.batch_predict_with_geometry(images, batch_size, use_paddlex_filter_boxes)]
+
+    def batch_predict_with_geometry(
+        self,
+        images: List[Union[np.ndarray, Image.Image]],
+        batch_size: int = 1,
+        use_paddlex_filter_boxes: Optional[bool] = None,
+    ) -> List[LayoutPagePrediction]:
         """按调用方批大小推理页面，逐页解码并应用版面过滤。"""
         if len(images) == 0:
             return []
 
-        use_paddlex_filter_boxes = (
-            self.use_paddlex_filter_boxes if use_paddlex_filter_boxes is None else use_paddlex_filter_boxes
-        )
-        results: List[List[Dict]] = []
+        use_filter = self.use_paddlex_filter_boxes if use_paddlex_filter_boxes is None else use_paddlex_filter_boxes
+        results: List[LayoutPagePrediction] = []
         with torch.no_grad():
             with tqdm(total=len(images), desc="Layout Predict") as pbar:
                 for start in range(0, len(images), batch_size):
@@ -152,12 +171,8 @@ class PPDocLayoutV4LayoutModel(PPDocLayoutV4PostProcessor):
                     batch_tensor = torch.stack(pixel_values_list, dim=0).to(self.device)
                     outputs = self.model(pixel_values=batch_tensor)
                     predictions = self._post_process_object_detection(outputs, target_sizes)
-                    for prediction, image_size in zip(predictions, target_sizes):
-                        layout_res = self._parse_prediction(prediction, image_size)
-                        layout_res = self._apply_layout_post_process(
-                            layout_res, image_size=image_size, use_paddlex_filter_boxes=use_paddlex_filter_boxes
-                        )
-                        results.append(layout_res)
+                    for prediction, image_size in zip(predictions, target_sizes, strict=True):
+                        results.append(self._build_page_prediction(prediction, image_size, use_paddlex_filter_boxes=use_filter))
                     pbar.update(len(batch_images))
         return results
 

@@ -342,7 +342,10 @@ def test_async_window_keeps_64_page_boundary_and_order(
                 previous.getpixel((0, 0))
         pictures = [Image.new("RGB", (1, 1), (index, 0, 0)) for index in range(current.start, current.end + 1)]
         images.extend(pictures)
-        return window._WindowInputs(current, [{"img_pil": im} for im in pictures], [], pictures, [], [], [], [], [], None)
+        blocks = [[] for _ in pictures]
+        return window._WindowInputs(
+            current, [{"img_pil": im} for im in pictures], [], pictures, [], [], blocks, blocks, [], None
+        )
 
     async def infer(**kwargs: Any) -> list[list[dict[str, Any]]]:
         """从像素恢复页序，避免仅比较窗口个数。"""

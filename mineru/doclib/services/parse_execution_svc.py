@@ -830,26 +830,28 @@ def _remap_api_result_pages_to_page_range(result: ParseResult, page_range: str) 
         )
     from docvortex.document.pdf.layout import LAYOUT_EXTENSION, remap_layout_geometry
 
+    from ...backend.postprocess.inline_images import remap_inline_image_anchors
+    from ...integrations.source_geometry import SOURCE_TRANSFORMS, remap_source_transforms
+
     page_index_map = [page_no - 1 for page_no in requested_page_numbers]
     extensions = result.middle_json.extensions
-    geometry = None
-    if LAYOUT_EXTENSION in extensions:
-        try:
-            geometry = remap_layout_geometry(extensions[LAYOUT_EXTENSION], page_index_map)
-        except (ValueError, TypeError, KeyError) as exc:
-            raise ParseFailure(
-                "parse_page_remap_failed",
-                f"Cannot remap PDF layout geometry for page_range={page_range}: {exc}",
-            ) from exc
-
-    from ...backend.postprocess.inline_images import remap_inline_image_anchors
+    updates = {}
+    try:
+        if LAYOUT_EXTENSION in extensions:
+            updates[LAYOUT_EXTENSION] = remap_layout_geometry(extensions[LAYOUT_EXTENSION], page_index_map)
+        if SOURCE_TRANSFORMS in extensions:
+            updates[SOURCE_TRANSFORMS] = remap_source_transforms(extensions[SOURCE_TRANSFORMS], page_index_map)
+    except (ValueError, TypeError, KeyError) as exc:
+        raise ParseFailure(
+            "parse_page_remap_failed",
+            f"Cannot remap PDF layout geometry for page_range={page_range}: {exc}",
+        ) from exc
 
     # 所有可能失败的映射先完成，避免异常时正文与几何只更新一部分。
     for page, page_idx in zip(result.pages, page_index_map, strict=True):
         remap_inline_image_anchors(page, page_idx)
         page.page_idx = page_idx
-    if geometry is not None:
-        extensions[LAYOUT_EXTENSION] = geometry
+    extensions.update(updates)
 
 
 def _local_parse_server_url(mode: str, health: object) -> str | None:

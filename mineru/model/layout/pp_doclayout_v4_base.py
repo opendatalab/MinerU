@@ -13,9 +13,10 @@ import hashlib
 import json
 import math
 import os
+from dataclasses import dataclass
 from itertools import combinations
 from statistics import median
-from typing import Dict, List, Optional, Sequence, Tuple, Union
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 from docvortex.geometry import normalize_to_int_bbox
@@ -129,6 +130,16 @@ def label_to_color(label: str) -> Tuple[int, int, int]:
     value = 0.85 + (digest[2] / 255.0) * 0.1
     r, g, b = colorsys.hsv_to_rgb(hue, saturation, value)
     return int(r * 255), int(g * 255), int(b * 255)
+
+
+@dataclass(frozen=True)
+class LayoutPagePrediction:
+    """保留原图高宽、解码后的四角点和页级几何，以便在新坐标系中重新后处理。"""
+
+    boxes: list[dict[str, Any]]
+    raw_prediction: dict[str, np.ndarray]
+    warp_params: tuple[float, float, float, float, float] | None
+    image_size: tuple[int, int]  # (height, width)
 
 
 class PPDocLayoutV4PostProcessor:
@@ -252,6 +263,35 @@ class PPDocLayoutV4PostProcessor:
         if label not in {"inline_formula", "display_formula"}:
             raise ValueError(f"Unsupported formula label: {label}")
         PPDocLayoutV4PostProcessor._set_box_label(box, label)
+
+    def postprocess_prediction(
+        self,
+        prediction: dict[str, np.ndarray],
+        image_size: tuple[int, int],
+        *,
+        use_paddlex_filter_boxes: bool | None = None,
+    ) -> list[dict[str, Any]]:
+        """对原图或矫正后的检测框执行相同的裁边、去重和版面整理。"""
+        use_filter = self.use_paddlex_filter_boxes if use_paddlex_filter_boxes is None else use_paddlex_filter_boxes
+        return self._apply_layout_post_process(
+            self._parse_prediction(prediction, image_size), image_size=image_size, use_paddlex_filter_boxes=use_filter
+        )
+
+    def _build_page_prediction(
+        self,
+        prediction: dict[str, np.ndarray],
+        image_size: tuple[int, int],
+        *,
+        use_paddlex_filter_boxes: bool,
+    ) -> LayoutPagePrediction:
+        """将两种后端的单页输出统一封装，无效几何不影响原始版面。"""
+        warp = prediction.get("warp_params")
+        params = None
+        if warp is not None and warp.shape == (5,) and np.isfinite(warp).all():
+            roll, conf, shear, kx, ky = map(float, warp)
+            params = (roll, conf, shear, kx, ky)
+        boxes = self.postprocess_prediction(prediction, image_size, use_paddlex_filter_boxes=use_paddlex_filter_boxes)
+        return LayoutPagePrediction(boxes, prediction, params, image_size)
 
     def _parse_prediction(self, result: dict[str, np.ndarray], image_size: tuple[int, int]) -> list[dict]:
         """将两个后端解码后的外接框裁到页边界，输出统一的标签和阅读序号。"""
@@ -818,6 +858,7 @@ __all__ = [
     "DEFAULT_RESCALE_FACTOR",
     "PP_DOCLAYOUT_V4_LABEL_TO_ID",
     "PP_DOCLAYOUT_V4_LABELS",
+    "LayoutPagePrediction",
     "PPDocLayoutV4PostProcessor",
     "label_to_color",
     "load_preprocess_config",

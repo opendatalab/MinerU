@@ -37,6 +37,17 @@ Python 使用 `document.metadata.file_suffix` 和 `document.metadata.producer`�
 仅接受 `txt/ocr`，不存请求值或 `auto`，不重复存 `effort/mineru_version`。
 MinerU 校验已存在的自身扩展；DocVortex 不依赖产品枚举，完整保留其他应用扩展。
 
+### 矫正页的原文定位
+
+OCR 页成功执行整页旋转或联合矫正后，块坐标和布局尺寸以矫正页为准。
+可选的 `extensions.mineru_source_transforms` 按原文零基页号的十进制字符串保存
+3 × 3 逆变换矩阵，仅记录已矫正的页。选页时，键与 `PageInfo.page_idx` 同步映射。
+
+回到原文定位时，将矫正页归一化点 `[x, y, 1]ᵀ` 左乘对应矩阵，再除以第三分量，
+得到原页显示方向的归一化坐标。原 PDF 自带的旋转已计入显示方向。
+矩形需投影四角，取外接框并裁到页内。缺少映射时沿用原坐标。
+Advanced 在联合矫正页复用 V4 版面，仍保留 `tier="advanced"` 和调用时的图片分析设置。
+
 ## 序列化和素材
 
 DocumentResult 与 ParseResult 继续存在。MinerU 的 PDF ParseResult 序列化仍省略
