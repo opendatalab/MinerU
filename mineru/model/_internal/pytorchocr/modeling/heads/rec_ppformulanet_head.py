@@ -13,6 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from collections.abc import Sequence
 import math
 import re
 import numpy as np
@@ -37,6 +38,20 @@ from .rec_unimernet_head import (
     ForcedEOSTokenLogitsProcessor,
     UniMERNetHead,
 )
+
+_TAIL_INTERVAL = 512
+_TAIL_BATCH_SIZE = 16
+_REPEAT_WINDOW = 256
+
+
+def _repeating_rows(tokens: torch.Tensor, eos: int, pad: int) -> list[int]:
+    """仅拦截连续 256 个 token 完全按同一短周期重复的行，至少要求八次重复。"""
+    periods = range(1, _REPEAT_WINDOW // 8 + 1)
+    return [
+        i
+        for i, row in enumerate(tokens.tolist())
+        if eos not in row and pad not in row and any(row[p:] == row[:-p] for p in periods)
+    ]
 
 
 @dataclass
@@ -790,18 +805,12 @@ class PPFormulaNet_Head(UniMERNetHead):
             self.enc_to_dec_proj = nn.Linear(
                 self.encoder_hidden_size, self.config_decoder.hidden_size
             )
-        generation_config = {
-            "max_length": 1537,
-            "forced_eos_token_id": 2,
-        }
-        self.eos_token_id = generation_config["forced_eos_token_id"]
+        self.eos_token_id = self.config_decoder.eos_token_id
         self.pad_token_id = self.config_decoder.pad_token_id
-        self.logits_processor = LogitsProcessorList()
-        self.logits_processor.append(
-            ForcedEOSTokenLogitsProcessor(
-                generation_config["max_length"],
-                generation_config["forced_eos_token_id"],
-            )
+        # 并行模型和参考路径保留旧限制。只有支持分阶段缩批的 Plus-M 使用完整预算，另计 BOS。
+        self.logits_processor = LogitsProcessorList([ForcedEOSTokenLogitsProcessor(1537, self.eos_token_id)])
+        self._staged_logits_processor = LogitsProcessorList(
+            [ForcedEOSTokenLogitsProcessor(self.max_seq_len + 1, self.eos_token_id)]
         )
 
 
@@ -1064,7 +1073,7 @@ class PPFormulaNet_Head(UniMERNetHead):
         return self._generate_export_accelerated(encoder_outputs, model_kwargs)
 
     @torch.no_grad()
-    def _generate_export_accelerated(self, encoder_outputs, model_kwargs):
+    def _generate_export_accelerated(self, encoder_outputs: ModelOutput, model_kwargs: dict) -> torch.Tensor:
         """预分配输出并增量维护完成状态，CPU 每轮检查，设备端按段检查。"""
         parallel = self.config_decoder.use_parallel
         step = self.config_decoder.parallel_step if parallel else 1
@@ -1081,20 +1090,74 @@ class PPFormulaNet_Head(UniMERNetHead):
         # 输出只增长到配置允许的整组边界，位置嵌入上限不因延后检查而扩大。
         tokens = input_ids.new_full((batch_size, initial_length + rounds * step), self.pad_token_id)
         tokens[:, :initial_length] = input_ids
-        decoder_ids = input_ids
         projected = encoder_states
         if self.config_decoder.hidden_size != self.encoder_hidden_size:
             projected = self.enc_to_dec_proj(projected)
         heads = self.config_decoder.decoder_attention_heads
         empty = encoder_states.new_empty((batch_size, heads, 0, self.config_decoder.d_model // heads))
         cache = [(empty, empty, empty, empty) for _ in range(self.config_decoder.decoder_layers)]
-        if getattr(self, "use_growing_cache", False):
+        growing = getattr(self, "use_growing_cache", False)
+        if growing:
             cache = [GrowingLayerCache(states) for states in cache]
-        unfinished = torch.ones((batch_size, step), dtype=torch.bool, device=encoder_states.device)
+        staged = growing and not parallel
+        end = min(rounds, _TAIL_INTERVAL) if staged else rounds
+        last, cache, active = self._decode_segment(encoder_outputs, projected, tokens, cache, 0, end, staged)
+        if active is not None:
+            # 各子批共享只读的原批前缀，按顺序完成续写，避免多个长子批同时持有完整缓存。
+            for index, rows in enumerate(active.split(_TAIL_BATCH_SIZE)):
+                # 仅 MPS 多子批之间归还上一子批的闲置分配，不在逐 token 循环中清缓存。
+                if index and tokens.device.type == "mps":
+                    torch.mps.empty_cache()
+                last = max(last, self._decode_tail(encoder_outputs, projected, tokens, cache, rows))
+        return tokens[:, :initial_length + last * step].contiguous()
+
+    def _decode_tail(
+        self,
+        encoder_outputs: ModelOutput,
+        projected: torch.Tensor,
+        tokens: torch.Tensor,
+        cache: Sequence[GrowingLayerCache],
+        rows: torch.Tensor,
+    ) -> int:
+        """只续写尚未结束的 Plus-M 行，每段结束后先按原行号回填，再收缩所有解码状态。"""
+        projected = projected.index_select(0, rows)
+        cache = [layer.select_rows(rows, capacity=self.max_seq_len) for layer in cache]
+        part = tokens.index_select(0, rows)
+        for start in range(_TAIL_INTERVAL, self.max_seq_len, _TAIL_INTERVAL):
+            end = min(start + _TAIL_INTERVAL, self.max_seq_len)
+            last, cache, keep = self._decode_segment(encoder_outputs, projected, part, cache, start, end, True)
+            if keep is not None and len(keep) == len(rows):
+                continue
+            tokens.index_copy_(0, rows, part)
+            if keep is None:
+                return last
+            rows = rows.index_select(0, keep)
+            part = part.index_select(0, keep)
+            projected = projected.index_select(0, keep)
+            cache = [layer.select_rows(keep) for layer in cache]
+        return self.max_seq_len
+
+    def _decode_segment(
+        self,
+        encoder_outputs: ModelOutput,
+        projected: torch.Tensor,
+        tokens: torch.Tensor,
+        cache: Sequence[tuple],
+        start: int,
+        end: int,
+        staged: bool,
+    ) -> tuple[int, Sequence[tuple], torch.Tensor | None]:
+        """从已有前缀生成到当前段末，返回实际轮次、缓存和下一段仍需解码的局部行号。"""
+        parallel = self.config_decoder.use_parallel
+        step = self.config_decoder.parallel_step if parallel else 1
+        processor = self._staged_logits_processor if staged else self.logits_processor
+        batch_size = tokens.shape[0]
+        written = (start + 1) * step
+        decoder_ids = tokens[:, written - step : written].contiguous()
+        unfinished = torch.ones((batch_size, step), dtype=torch.bool, device=tokens.device)
         # 每行只记录首次 EOS 所在轮次；单次 max().item() 同时判断完成和确定裁剪长度。
-        first_eos_round = input_ids.new_full((batch_size,), rounds + 1)
-        written = initial_length
-        for index in range(rounds):
+        first_eos_round = tokens.new_full((batch_size,), end + 1)
+        for index in range(start, end):
             outputs = self.generate_single_iter(
                 decoder_input_ids=decoder_ids,
                 decoder_attention_mask=None,
@@ -1106,25 +1169,36 @@ class PPFormulaNet_Head(UniMERNetHead):
                 output_hidden_states=False,
             )
             logits = outputs.logits[:, -step:, :] if parallel else outputs.logits[:, -1, :]
-            scores = self.logits_processor(tokens[:, :written], logits)
+            scores = processor(tokens[:, :written], logits)
             next_ids = torch.argmax(scores, dim=-1).reshape(batch_size, step)
             next_ids = torch.where(unfinished, next_ids, self.pad_token_id)
-            tokens[:, written:written + step] = next_ids
+            tokens[:, written : written + step] = next_ids
             written += step
+            completed_rounds = index + 1
+            if staged and completed_rounds >= _TAIL_INTERVAL and completed_rounds % _REPEAT_WINDOW == 0:
+                repeated = _repeating_rows(tokens[:, written - _REPEAT_WINDOW : written], self.eos_token_id, self.pad_token_id)
+                if repeated:
+                    next_ids[repeated, 0] = self.eos_token_id
+                    tokens[repeated, written - 1] = self.eos_token_id
             decoder_ids = next_ids
             cache = outputs.past_key_values
             eos = next_ids.eq(self.eos_token_id)
             unfinished = unfinished & ~eos
             first_eos_round = torch.where(
-                (first_eos_round == rounds + 1) & eos.any(dim=-1), index + 1, first_eos_round
+                (first_eos_round == end + 1) & eos.any(dim=-1), completed_rounds, first_eos_round
             )
-            completed_rounds = index + 1
             # CPU 每轮检查；设备端最多多算七轮，返回时裁回首次完整结束组。
-            if self.device.type == "cpu" or completed_rounds in (1, 2, 4) or completed_rounds % 8 == 0 or completed_rounds == rounds:
+            if (
+                tokens.device.type == "cpu"
+                or completed_rounds in (1, 2, 4)
+                or completed_rounds % 8 == 0
+                or completed_rounds == end
+            ):
                 last_eos_round = int(first_eos_round.max().item())
                 if last_eos_round <= completed_rounds:
-                    return tokens[:, :initial_length + last_eos_round * step].contiguous()
-        return tokens[:, :written].contiguous()
+                    return last_eos_round, cache, None
+        active = unfinished[:, 0].nonzero().flatten() if staged and end < self.max_seq_len else None
+        return end, cache, active
 
     @torch.no_grad()
     def _generate_export_eager(
