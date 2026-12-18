@@ -14,6 +14,7 @@ from docvortex.document.pdf import PDFDocument
 from PIL import Image
 from reportlab.pdfgen.canvas import Canvas
 
+from mineru.backend.analysis.pdf.constants import VLM_OCR_DET_TYPE, VLM_TXT_DET_TYPE
 from mineru.backend.analysis.pdf.inline_recognition import (
     finish_inline_recognition,
     normalize_inline_text,
@@ -24,9 +25,11 @@ from mineru.backend.analysis.pdf.text.content import (
     _apply_window_post_ocr,
     _build_page_text_formula_spans,
     _fill_native_pdf_text_spans,
+    _fill_window_block_content_and_lines,
     _lines_to_block_content,
 )
 from mineru.backend.analysis.pdf.text.lines import group_spans_to_lines
+from mineru.backend.analysis.pdf.window import _prepare_window_result
 from mineru.model.vlm.errors import EngineDeadError
 from mineru.integrations.docvortex import build_metadata
 from mineru.parser.base import ParseResult
@@ -108,6 +111,68 @@ def test_currency_unescaping_does_not_change_native_text_or_mfr_latex() -> None:
     spans = _build_page_text_formula_spans([{**_formula([1, 1, 20, 10]), "latex": r"\$5"}], [], (100, 30), 1.0)
     content = _lines_to_block_content(group_spans_to_lines(spans), "text")
     assert _natural_language_spans(content) == [{"type": "equation_inline", "content": r"\$5"}]
+
+
+@pytest.mark.parametrize(
+    ("effort", "kind"), [("high", "page_footnote"), ("xhigh", "footer"), ("xhigh", "title"), ("xhigh", "table_caption")]
+)
+def test_vlm_block_unescapes_only_text_dollars(effort: str, kind: str) -> None:
+    """整块识别在标题和题注归类后只还原普通文字，保留公式、代码和表格中的反斜杠。"""
+    raw = r"0022-1694/\$ - $5, \(\text{\$2}\) and \\$4, \$6"
+    source = [
+        {"type": kind, "content": raw, "bbox": [0, 0, 1, 0.3]},
+        {"type": "code", "content": r"echo \$5", "bbox": [0, 0.3, 1, 0.5]},
+        {"type": "equation", "content": r"\text{\$5}", "bbox": [0, 0.5, 1, 0.7]},
+        {"type": "table", "content": r"<table><tr><td>\$5</td></tr></table>", "bbox": [0, 0.7, 1, 0.9]},
+        {"type": "page_footnote", "content": r"Total \[\text{\$2}\]", "bbox": [0, 0.9, 1, 1]},
+    ]
+    with Image.new("RGB", (100, 100)) as image:
+        state = SimpleNamespace(images_layout_res=[[]], images_pil_list=[image])
+        blocks = _prepare_window_result(state, [source], effort=effort, parse_mode="ocr")
+        _fill_window_block_content_and_lines(
+            [{"img_pil": image, "scale": 1.0}],
+            [SimpleNamespace(size=image.size)],
+            blocks,
+            [[]],
+            [[]],
+            "ocr",
+            effort,
+            VLM_OCR_DET_TYPE,
+            SimpleNamespace(),
+        )
+    assert blocks[0][0]["content"] == [
+        {"type": "text", "content": "0022-1694/$ - $5, "},
+        {"type": "equation_inline", "content": r"\text{\$2}"},
+        {"type": "text", "content": r" and \\$4, $6"},
+    ]
+    assert [block["content"] for block in blocks[0][1:4]] == [block["content"] for block in source[1:4]]
+    assert blocks[0][4]["content"] == [{"type": "text", "content": r"Total \[\text{\$2}\]"}]
+
+
+def test_vlm_block_dollars_do_not_change_native_fill_on_same_page() -> None:
+    """同一 TXT 页的目录来自 VLM，正文来自真实 PDF，只有目录解除美元转义。"""
+    stream = BytesIO()
+    canvas = Canvas(stream, pagesize=(200, 100))
+    canvas.drawString(10, 20, r"literal \$5")
+    canvas.save()
+    page = [
+        {"type": "index", "bbox": [0, 0, 1, 0.5], "content": r"Price \$5"},
+        {"type": "text", "bbox": [0, 0.5, 1, 1], "content": ""},
+    ]
+    with PDFDocument(stream.getvalue()) as document, Image.new("RGB", (200, 100)) as image:
+        _fill_window_block_content_and_lines(
+            [{"img_pil": image, "scale": 1.0}],
+            [document[0]],
+            [page],
+            [[]],
+            [[{"bbox": [10, 70, 58, 84], "text": ""}]],
+            "txt",
+            "high",
+            VLM_TXT_DET_TYPE,
+            SimpleNamespace(),
+        )
+    assert page[1]["content"] == [{"type": "text", "content": r"literal \$5"}]
+    assert page[0]["content"] == [{"type": "text", "content": "Price $5"}]
 
 
 def _formula(bbox: list[float]) -> dict[str, Any]:
