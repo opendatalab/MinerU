@@ -51,7 +51,7 @@ def test_real_window_only_routes_the_affected_line(source: str, monkeypatch: pyt
         if probe is not None:
             monkeypatch.setattr(page, "_get_unicode_map_error_indices", None if source == "older_docvortex" else probe)
         if source == "table_geometry":
-            monkeypatch.setattr(page, "get_text_snapshot", lambda: None)
+            monkeypatch.setattr(page, "get_text_snapshot", lambda **_: None)
         monkeypatch.setattr(window, "_get_window_pdf_pages", lambda *_: [page])
         ctx = MagicMock()
         ctx.layout_model.batch_predict.return_value = [[{"label": "table", "bbox": [20, 20, 200, 200]}]]
@@ -136,7 +136,10 @@ def test_standalone_window_only_crops_and_replaces_bad_line(monkeypatch: pytest.
     with PDFDocument(stream.getvalue()) as document, document.render_page(0, scale=1).pil_image as image:
         page = document[0]
         errors = frozenset(c["char_idx"] for c in page.get_chars() if c["char"] == "X")
-        monkeypatch.setattr(page, "get_text_snapshot", lambda: SimpleNamespace(unicode_map_error_indices=errors))
+        if snapshots._supports_visible_only(page.get_chars_with_geometry):
+            monkeypatch.setattr(page, "get_text_snapshot", lambda **_: SimpleNamespace(unicode_map_error_indices=errors))
+        else:
+            monkeypatch.setattr(PDFPageSnapshot, "unicode_map_error_indices", property(lambda _: errors))
         content._fill_window_block_content_and_lines(
             [{"img_pil": image, "scale": 1}],
             [page],

@@ -25,7 +25,6 @@ from loguru import logger
 
 from ....model.ocr.image import mask_formula_regions_for_ocr_det, rgb_to_bgr
 from ....types import RAW_ALGORITHM, RAW_FORMULA_NUMBER, RAW_PHONETIC, BBox, BlockType
-from .snapshots import PageSnapshotCache, get_page_snapshot_entry
 from .constants import (
     BATCH_RATIO,
     OCR_DET_BASE_BATCH_SIZE,
@@ -40,6 +39,13 @@ from .model_inputs import (
     _normalize_medium_content,
     _sidecar_bbox_to_page_bbox,
     _table_crop_bbox,
+)
+from .snapshots import (
+    PageSnapshotCache,
+    get_legacy_visible_snapshot,
+    get_page_snapshot_entry,
+    get_visible_chars,
+    get_visible_chars_with_geometry,
 )
 
 if TYPE_CHECKING:
@@ -284,9 +290,17 @@ def _apply_native_txt_table_priority(
                 # 表格恢复仍消费其真实可变 geometry，但不提前把该兼容副本放进窗口正文缓存。
                 table_page = prepare_table_page(pdf_page, snapshot=snapshot_entry.get_full_snapshot(pdf_page))
             else:
-                if vector_geometry is None:
-                    vector_geometry = pdf_page.get_vector_geometry()
-                table_page = prepare_table_page(pdf_page, geometry=page_text_geometry, vector_geometry=vector_geometry)
+                snapshot = get_legacy_visible_snapshot(pdf_page, page_text_geometry, vector_geometry)
+                if snapshot is not None:
+                    table_page = prepare_table_page(pdf_page, snapshot=snapshot)
+                    if page_vector_geometries is not None:
+                        vector_geometry = snapshot.vector_geometry
+                else:
+                    if vector_geometry is None:
+                        vector_geometry = pdf_page.get_vector_geometry()
+                    if page_text_geometry is None:
+                        page_text_geometry = get_visible_chars_with_geometry(pdf_page)
+                    table_page = prepare_table_page(pdf_page, geometry=page_text_geometry, vector_geometry=vector_geometry)
                 page_text_geometry = table_page.geometry
                 if page_text_geometries is not None:
                     page_text_geometries[page_idx] = page_text_geometry
@@ -535,18 +549,20 @@ def _resolve_txt_table_orientations(
                     geometry_failed = True
                     logger.debug(f"Hybrid table orientation uses plain chars after owned geometry failure: {exc}")
                 if snapshot_entry is not None:
-                    # 方向投票只需要粗行几何和文字，不物化整页 Char/font，也不读取路径或链接。
-                    page_lines_cache[page_idx] = snapshot_entry.text_owner.get_line_summaries(0.7, 0.1)
+                    if snapshot_entry.text_owner is not None:
+                        page_lines_cache[page_idx] = snapshot_entry.text_owner.get_line_summaries(0.7, 0.1)
+                    else:
+                        page_lines_cache[page_idx] = snapshot_entry.get_full_snapshot(pdf_page).get_lines(0.7, 0.1)
                 else:
                     if geometry is None and page_text_geometries is not None and not geometry_failed:
                         try:
-                            geometry = pdf_page.get_chars_with_geometry()
+                            geometry = get_visible_chars_with_geometry(pdf_page)
                         except Exception as exc:
                             # 扩展几何失败不应让本来可成功的普通字符投票改走视觉模型。
                             logger.debug(f"Hybrid table orientation uses plain chars after geometry failure: {exc}")
                         else:
                             page_text_geometries[page_idx] = geometry
-                    chars = geometry.chars if geometry is not None else pdf_page.get_chars()
+                    chars = geometry.chars if geometry is not None else get_visible_chars(pdf_page)
                     page_lines_cache[page_idx] = get_lines_from_chars(chars)
             except Exception as exc:
                 logger.warning(f"Hybrid txt table orientation falls back to visual model: page_idx={page_idx}, error={exc}")

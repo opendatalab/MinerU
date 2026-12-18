@@ -10,8 +10,8 @@ import pytest
 from PIL import Image
 from reportlab.pdfgen.canvas import Canvas
 
-from docvortex.document.pdf import PDFDocument, PDFPage, PDFPageTextGeometry, PDFPageVectorGeometry
-from mineru.backend.analysis.pdf import tables, window
+from docvortex.document.pdf import PDFDocument, PDFPageTextGeometry, PDFPageVectorGeometry
+from mineru.backend.analysis.pdf import snapshots, tables, window
 from mineru.model.ocr import results
 
 
@@ -28,18 +28,12 @@ def _text_pdf() -> bytes:
 
 def test_orientation_and_native_table_share_single_character_extraction(monkeypatch: pytest.MonkeyPatch) -> None:
     """同页方向与表格恢复共用扩展字符，正文随后可直接消费相同 sidecar。"""
-    original = PDFPage.get_chars_with_geometry
-    calls = []
-
-    def extract(page: PDFPage) -> PDFPageTextGeometry:
-        """记录真实字符提取次数，不替换其结果。"""
-        calls.append(page)
-        return original(page)
-
-    monkeypatch.setattr(PDFPage, "get_chars_with_geometry", extract)
     monkeypatch.setattr(tables, "recover_table_region", lambda *_args, **_kwargs: None)
     with PDFDocument(_text_pdf()) as document, Image.new("RGB", (200, 200)) as image:
         page = document[0]
+        method = "get_chars_with_geometry" if snapshots._supports_visible_only(page.get_chars_with_geometry) else "get_snapshot"
+        extract = MagicMock(wraps=getattr(page, method))
+        monkeypatch.setattr(page, method, extract)
         geometries: list[PDFPageTextGeometry | None] = [None]
         vectors: list[PDFPageVectorGeometry | None] = [None]
         layout = {"label": "table", "bbox": [0, 0, 200, 200]}
@@ -55,7 +49,7 @@ def test_orientation_and_native_table_share_single_character_extraction(monkeypa
             page_text_geometries=geometries,
             page_vector_geometries=vectors,
         )
-        assert len(calls) == 1
+        extract.assert_called_once_with(visible_only=True)
         assert geometries[0] is not None and vectors[0] is not None
         assert len(vectors[0].path_infos) > 0
 

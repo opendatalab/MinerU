@@ -21,6 +21,7 @@ from loguru import logger
 from .....model.ocr.image import rgb_to_bgr
 from .....types import BBox, BlockType, ContentType
 from ..images import get_crop_img
+from ..snapshots import get_visible_chars_with_geometry
 from .models import _AnalyzeSpan
 
 MAX_NATIVE_TEXT_CHARS_PER_PAGE = 65535
@@ -115,7 +116,7 @@ def txt_spans_extract(
         return _prepare_post_ocr_spans(need_ocr_spans, spans, pil_img, scale)
 
     if page_chars is None:
-        page_text_geometry = pdf_page.get_chars_with_geometry()
+        page_text_geometry = get_visible_chars_with_geometry(pdf_page)
         page_chars = page_text_geometry.chars
         tight_bboxes = page_text_geometry.tight_bboxes
         origins = page_text_geometry.origins

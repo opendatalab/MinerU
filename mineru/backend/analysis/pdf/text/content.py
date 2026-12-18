@@ -15,8 +15,6 @@ from docvortex.content.text import merge_text_line_contents
 from docvortex.document.pdf import PDFPage, PDFPageTextGeometry, PDFPageVectorGeometry, get_lines_from_chars
 from PIL import Image
 
-from ..snapshots import PageSnapshotCache, get_page_snapshot_entry, get_page_unicode_map_errors
-
 from .....model.ocr.image import rotate_vertical_crop_if_needed
 from .....model.ocr.results import OcrConfidence
 from .....types import BBox, BlockType, ContentType
@@ -26,6 +24,14 @@ from ..constants import (
     TITLE_BLOCK_TYPES,
 )
 from ..model_inputs import _bbox_to_pixel_bbox, _sidecar_bbox_to_page_bbox
+from ..snapshots import (
+    PageSnapshotCache,
+    get_legacy_visible_snapshot,
+    get_page_snapshot_entry,
+    get_page_unicode_map_errors,
+    get_visible_chars,
+    get_visible_chars_with_geometry,
+)
 from .inline_images import record_inline_images
 from .lines import group_spans_to_lines
 from .models import _AnalyzeLine, _AnalyzeSpan
@@ -74,7 +80,7 @@ def _validate_text_formula_window_inputs(
 def _build_pdf_text_line_spans(pdf_page: PDFPage) -> list[_AnalyzeSpan]:
     """将标准方向的 共享原生文本行 转为私有 span，并复用现有字符清洗规则。"""
     page_spans: list[_AnalyzeSpan] = []
-    for pdf_line in get_lines_from_chars(pdf_page.get_chars()):
+    for pdf_line in get_lines_from_chars(get_visible_chars(pdf_page)):
         try:
             rotation = float(pdf_line.get("rotation", 0.0) or 0.0)
         except (TypeError, ValueError):
@@ -622,6 +628,7 @@ def _fill_window_block_content_and_lines(
                 or page_char_count <= MAX_NATIVE_TEXT_CHARS_PER_PAGE
             ):
                 vector_geometry = page_vector_geometries[page_idx] if page_vector_geometries is not None else None
+                supplied_geometry = page_text_geometry is not None
                 snapshot_entry = get_page_snapshot_entry(
                     page_snapshots,
                     page_idx,
@@ -634,13 +641,19 @@ def _fill_window_block_content_and_lines(
                         getattr(snapshot_entry.text_owner, "supports_span_matching", None)
                     ):
                         native_text_owner = snapshot_entry.text_owner
+                    snapshot = snapshot_entry.get_full_snapshot(pdf_page)
+                else:
+                    snapshot = get_legacy_visible_snapshot(pdf_page, page_text_geometry, vector_geometry)
+                if snapshot is not None:
                     evidence = prepare_text_evidence(
                         pdf_page,
-                        snapshot=snapshot_entry.get_full_snapshot(pdf_page),
+                        snapshot=snapshot,
                         excluded_script_regions=inline_math_regions,
                         table_regions=table_regions,
                     )
                 else:
+                    if page_text_geometry is None:
+                        page_text_geometry = get_visible_chars_with_geometry(pdf_page)
                     evidence = prepare_text_evidence(
                         pdf_page,
                         geometry=page_text_geometry,
@@ -657,8 +670,11 @@ def _fill_window_block_content_and_lines(
                         pdf_page,
                         evidence.geometry,
                         page_snapshots[page_idx] if page_snapshots is not None else None,
-                        supplied_geometry=page_text_geometry is not None,
+                        supplied_geometry=supplied_geometry,
+                        snapshot=snapshot,
                     )
+                # 避免局部变量在窗口条目释放后仍持有上一页的完整快照。
+                del snapshot
                 page_text_geometry = evidence.geometry
                 if page_text_geometries is not None:
                     page_text_geometries[page_idx] = page_text_geometry
