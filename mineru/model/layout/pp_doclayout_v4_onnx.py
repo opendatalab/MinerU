@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import platform
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple, Union
 
@@ -147,6 +148,15 @@ class PPDocLayoutV4LayoutModelONNX(PPDocLayoutV4PostProcessor):
             raise ValueError("batch_size must be positive")
         if not images:
             return []
+
+        # Apple 芯片上的 ORT CPU 卷积单页更快，仅在模型内部拆批，保留原窗口供下游跨页合批。
+        if (
+            batch_size > 1
+            and platform.system() == "Darwin"
+            and platform.machine() == "arm64"
+            and self.session.get_providers() == ["CPUExecutionProvider"]
+        ):
+            batch_size = 1
 
         use_filter = self.use_paddlex_filter_boxes if use_paddlex_filter_boxes is None else use_paddlex_filter_boxes
         results: List[List[Dict]] = []

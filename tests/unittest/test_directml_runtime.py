@@ -21,6 +21,25 @@ from mineru.model.runtime.windows_gpu import GpuAdapter
 
 
 @pytest.mark.parametrize(
+    ("kind", "use_dml"),
+    [("lynxtsr_splitter", True), ("lynxtsr_splitter", False), ("unet", True), ("lynxtsr_head", False)],
+)
+def test_only_directml_lynxtsr_splitter_fixes_canvas_batch(monkeypatch: pytest.MonkeyPatch, kind: str, use_dml: bool) -> None:
+    """只对 DirectML 切分网络的画布批量施加约束，其他模型及 CPU 保持动态。"""
+    adapter = GpuAdapter(1, "luid", "gpu", 0x10DE, 1, 0) if use_dml else None
+    opts = Mock(intra_op_num_threads=0, inter_op_num_threads=0)
+    providers = ["DmlExecutionProvider", "CPUExecutionProvider"] if use_dml else ["CPUExecutionProvider"]
+    native = Mock(get_providers=lambda: providers)
+    monkeypatch.setattr(onnx.ort, "get_available_providers", lambda: providers)
+    monkeypatch.setattr(onnx.ort, "InferenceSession", Mock(return_value=native))
+    onnx.create_ort_session("model.onnx", adapter=adapter, model_kind=kind, sess_options=opts)
+    if use_dml and kind == "lynxtsr_splitter":
+        opts.add_free_dimension_override_by_name.assert_called_once_with("DynamicDimension.0", 1)
+    else:
+        opts.add_free_dimension_override_by_name.assert_not_called()
+
+
+@pytest.mark.parametrize(
     ("vendor", "enabled"),
     [
         (0x8086, [False, True, False, False, False, False]),

@@ -349,6 +349,9 @@ def test_lynxtsr_splitter_dml_failure_preserves_auto(
     monkeypatch.setattr(onnx.ort, "InferenceSession", factory)
     model = LynxTSR("split.onnx", "head.onnx", None, small_backend="onnx")
     assert model.splitter is cpu and model.head is cpu
+    dml_options, cpu_options, _ = [call.kwargs["sess_options"] for call in factory.call_args_list]
+    assert cpu_options is not dml_options
+    assert cpu_options.enable_mem_pattern
     assert [(call.args[0], call.kwargs["providers"][0][0]) for call in factory.call_args_list] == [
         ("split.onnx", "DmlExecutionProvider"),
         ("split.onnx", "CPUExecutionProvider"),

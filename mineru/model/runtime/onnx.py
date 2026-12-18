@@ -147,6 +147,9 @@ def create_ort_session(
             raise RuntimeError("DmlExecutionProvider is unavailable")
         opts.enable_mem_pattern = False
         opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+        if model_kind == "lynxtsr_splitter":
+            # LynxTSR 每次只传一张画布。固定原图 canvas 的批量维度，便于 DirectML 融合切分网络。
+            opts.add_free_dimension_override_by_name("DynamicDimension.0", 1)
         options: dict[str, object] = {"device_id": adapter.index}
         enabled = metacommands_enabled(adapter.vendor, model_kind)
         if enabled is not None:
@@ -199,7 +202,11 @@ def ort_session(
         )
         assert isinstance(route, OnnxSelection)
     adapter = route.adapter if route.device == "gpu" else None
-    fallback_opts = _cpu_fallback_options(sess_options) if isinstance(adapter, WebGPUDevice) else sess_options
+    # CPU 回退不携带 WebGPU 插件或 DirectML 的固定批量约束。
+    isolate_options = isinstance(adapter, WebGPUDevice) or (
+        isinstance(adapter, GpuAdapter) and model_kind == "lynxtsr_splitter"
+    )
+    fallback_opts = _cpu_fallback_options(sess_options) if isolate_options else sess_options
     started = time.perf_counter()
     try:
         session = create_ort_session(

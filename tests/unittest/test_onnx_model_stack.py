@@ -173,11 +173,30 @@ def test_formula_eos_stops_before_trailing_tokens() -> None:
     np.testing.assert_array_equal(model.decoder.call_args.args[0], [[0, 17, 2]])
 
 
-def test_layout_batch_keeps_independent_pages(monkeypatch: pytest.MonkeyPatch) -> None:
-    """外部批量接口真正合批，并保持每页独立预测及尾批。"""
-    from mineru.model.layout.pp_doclayout_v4_onnx import PPDocLayoutV4LayoutModelONNX
+@pytest.mark.parametrize(
+    ("system", "machine", "providers", "expected"),
+    [
+        ("Darwin", "arm64", ["CPUExecutionProvider"], [1, 1, 1]),
+        ("Darwin", "x86_64", ["CPUExecutionProvider"], [2, 1]),
+        ("Darwin", "arm64", ["CoreMLExecutionProvider", "CPUExecutionProvider"], [2, 1]),
+        ("Linux", "arm64", ["CPUExecutionProvider"], [2, 1]),
+        ("Windows", "AMD64", ["DmlExecutionProvider", "CPUExecutionProvider"], [2, 1]),
+    ],
+)
+def test_layout_batch_keeps_independent_pages(
+    monkeypatch: pytest.MonkeyPatch,
+    system: str,
+    machine: str,
+    providers: list[str],
+    expected: list[int],
+) -> None:
+    """仅 Apple 芯片的纯 CPU 会话拆为单页，各平台均保留独立预测、页序和尾批。"""
+    from mineru.model.layout import pp_doclayout_v4_onnx
 
-    model = object.__new__(PPDocLayoutV4LayoutModelONNX)
+    monkeypatch.setattr(pp_doclayout_v4_onnx, "platform", Mock(system=lambda: system, machine=lambda: machine))
+    model = object.__new__(pp_doclayout_v4_onnx.PPDocLayoutV4LayoutModelONNX)
+    model.session = Mock()
+    model.session.get_providers.return_value = providers
     model.use_paddlex_filter_boxes = False
     monkeypatch.setattr(model, "_preprocess_single_image", lambda image: (image, (10, 10)))
     calls = []
@@ -196,7 +215,7 @@ def test_layout_batch_keeps_independent_pages(monkeypatch: pytest.MonkeyPatch) -
         [{"page": 2}],
         [{"page": 3}],
     ]
-    assert calls == [2, 1]
+    assert calls == expected
 
 
 def test_seal_uses_poly_crops_and_keeps_variable_vertex_counts(monkeypatch: pytest.MonkeyPatch) -> None:
