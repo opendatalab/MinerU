@@ -162,6 +162,14 @@ GPU 开放全部四档；CPU 至少 12 核开放到 Standard，至少 4 核开�
 
 ## 模型预设 {#model-presets}
 
+表格结构模型单独检查 ONNX Runtime 的 `CUDAExecutionProvider`。无论小模型使用 Torch 还是 ONNX，
+UNet、LynxTSR 切分模型和合并头都优先使用可加载的 CUDA EP，三个会话均设置 `use_tf32=0`。
+CUDA EP 负责其支持的算子，网格解码仍由 CPU 完成。该选择不改写全局 ONNX 设备配置。
+
+`MINERU_TABLE_DEVICE` 默认为 `auto`，设为 `cpu` 会跳过 CUDA，`cuda` 在 EP 缺失时还会输出警告。
+ONNX 栈的 `model.onnx_device=cpu` 同样禁止表格使用 CUDA。跳过 CUDA、初始化失败或实际会话未启用 CUDA 时，
+Torch 栈使用 CPU，ONNX 栈沿用下表或 CPU 策略。
+
 Windows DirectML 和 Linux WebGPU 使用同一份模型列表。Plus-M 根据选中适配器的厂商决定解码设备。
 Linux 的 Intel 架构限制在选设备时生效，影响该设备上的全部 ONNX 模型。
 
@@ -175,11 +183,9 @@ Linux 的 Intel 架构限制在选设备时生效，影响该设备上的全部 
 | LynxTSR 合并（`head.onnx`） / 印章检测 | CPU | CPU |
 
 正文、表格和印章检测在模型入口分别标记为 `ocr_det`、`table_det` 和 `seal_det`。
-Tiny Det、Small Det、UNet 和 LynxTSR 切分模型共享 `RuntimeDevice` 中的 ONNX 选型，不单独测速。
-选中 CPU 时，所有模型都使用 CPU。GPU 会话初始化失败时，当前模型回退到 CPU。
+Tiny Det、Small Det 以及未使用 CUDA 的 UNet 和 LynxTSR 切分模型共享 `RuntimeDevice` 中的 ONNX 选型，不单独测速。
+DirectML 或 WebGPU 会话初始化失败时，当前模型回退到 CPU。
 Windows 上的 LynxTSR 切分模型沿用 ORT 默认的 DirectML metacommands 设置。
-ONNX 栈的 UNet 和 LynxTSR 不受 `MINERU_TABLE_DEVICE` 覆盖。
-Torch 栈中的表格仍使用其原有 CPU/CUDA 策略。旧实验引擎和实验开关已经移除。
 
 | 厂商 | layout | MFR | rec | UNet | Tiny Det / Small Det |
 |---|---|---|---|---|---|

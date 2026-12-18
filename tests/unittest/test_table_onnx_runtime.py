@@ -12,10 +12,14 @@ from mineru.model.runtime.gpu import classify_d3d12_gpu, with_gpu_classification
 
 
 @pytest.fixture(autouse=True)
-def clear_thread_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    """隔离开发机线程配置，确保默认值与覆盖行为可以独立验证。"""
+def clear_thread_environment(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> None:
+    """隔离开发机线程配置、设备偏好和动态库预加载状态。"""
     monkeypatch.delenv("MINERU_INTRA_OP_NUM_THREADS", raising=False)
     monkeypatch.delenv("MINERU_INTER_OP_NUM_THREADS", raising=False)
+    monkeypatch.delenv("MINERU_TABLE_DEVICE", raising=False)
+    monkeypatch.setattr(onnx.ort, "preload_dlls", Mock())
+    onnx._preload_table_cuda.cache_clear()
+    request.addfinalizer(onnx._preload_table_cuda.cache_clear)
 
 
 @pytest.mark.parametrize("table", [False, True])
@@ -114,25 +118,55 @@ def test_cuda_selection_and_other_onnx_models_stay_cpu(monkeypatch: pytest.Monke
     assert factory.call_args.kwargs["providers"] == onnx.ort_providers()
 
 
-def test_explicit_cpu_overrides_available_cuda_provider(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("backend", ["torch", "onnx"])
+@pytest.mark.parametrize("kind", ["unet", "lynxtsr_splitter", "lynxtsr_head"])
+def test_explicit_cpu_overrides_available_cuda_provider(monkeypatch: pytest.MonkeyPatch, backend: str, kind: str) -> None:
     """Space 的显式 CPU 配置不能因安装 GPU ORT 包而申请 CUDA 会话。"""
     monkeypatch.setenv("MINERU_TABLE_DEVICE", "cpu")
+    monkeypatch.setattr(get_config().model, "onnx_device", "auto")
+    monkeypatch.setattr(onnx_device, "resolve_onnx_device", Mock(return_value=onnx_device.OnnxSelection()))
     monkeypatch.setattr(onnx.ort, "get_available_providers", lambda: ["CUDAExecutionProvider", "CPUExecutionProvider"])
     factory = Mock(return_value=SimpleNamespace(get_providers=lambda: ["CPUExecutionProvider"]))
     monkeypatch.setattr(onnx.ort, "InferenceSession", factory)
-    onnx.table_ort_session("table.onnx")
+    onnx.table_ort_session("table.onnx", small_backend=backend, model_kind=kind)
     assert factory.call_args.kwargs["providers"] == onnx.ort_providers()
+    onnx.ort.preload_dlls.assert_not_called()
 
 
-def test_explicit_onnx_stack_keeps_tables_cpu_even_with_cuda(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Per-model backend overrides must win over a globally selected Torch backend."""
-    monkeypatch.setenv("MINERU_TABLE_DEVICE", "cuda")
+@pytest.mark.parametrize("kind", ["unet", "lynxtsr_splitter", "lynxtsr_head"])
+def test_onnx_cpu_config_skips_table_cuda(monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
+    """显式指定 ONNX CPU 时不预加载 CUDA 库，也不创建 CUDA 会话。"""
+    monkeypatch.setattr(get_config().model, "onnx_device", "cpu")
     monkeypatch.setattr(onnx.ort, "get_available_providers", lambda: ["CUDAExecutionProvider", "CPUExecutionProvider"])
     session = SimpleNamespace(get_providers=lambda: ["CPUExecutionProvider"])
     factory = Mock(return_value=session)
     monkeypatch.setattr(onnx.ort, "InferenceSession", factory)
-    assert onnx.table_ort_session("table.onnx", small_backend="onnx") is session
+    assert onnx.table_ort_session("table.onnx", small_backend="onnx", model_kind=kind) is session
     assert factory.call_args.kwargs["providers"] == onnx.ort_providers()
+    onnx.ort.preload_dlls.assert_not_called()
+
+
+@pytest.mark.parametrize("mode", ["preload", "exception", "silent"])
+@pytest.mark.parametrize("kind", ["unet", "lynxtsr_splitter"])
+def test_onnx_cuda_failure_preserves_adapter_route(monkeypatch: pytest.MonkeyPatch, mode: str, kind: str) -> None:
+    """CUDA 不可用时仍按原有设备决策创建切分和 UNet 会话，保留调用者的线程配置。"""
+    monkeypatch.setattr(get_config().model, "onnx_device", "auto")
+    monkeypatch.setattr(onnx.ort, "get_available_providers", lambda: ["CUDAExecutionProvider", "CPUExecutionProvider"])
+    if mode == "preload":
+        onnx.ort.preload_dlls.side_effect = OSError("missing library")
+    cpu = SimpleNamespace(get_providers=lambda: ["CPUExecutionProvider"])
+    factory = Mock(side_effect=RuntimeError("CUDA init failed") if mode == "exception" else None, return_value=cpu)
+    monkeypatch.setattr(onnx.ort, "InferenceSession", factory)
+    fallback = Mock()
+    monkeypatch.setattr(onnx, "ort_session", fallback)
+    opts = onnx.ort.SessionOptions()
+    opts.intra_op_num_threads = 2
+    assert (
+        onnx.table_ort_session("table.onnx", small_backend="onnx", model_kind=kind, sess_options=opts) is fallback.return_value
+    )
+    fallback.assert_called_once_with("table.onnx", model_kind=kind, sess_options=opts)
+    assert opts.intra_op_num_threads == 2
+    assert factory.call_count == (0 if mode == "preload" else 1)
 
 
 @pytest.mark.parametrize("device", ["auto", "cuda"])
@@ -231,6 +265,7 @@ def test_onnx_unet_preserves_options_profile_and_dml_lock(monkeypatch: pytest.Mo
         )
     )
     monkeypatch.setattr(get_config().model, "small_backend", "onnx")
+    monkeypatch.setattr(get_config().model, "onnx_device", "auto")
     monkeypatch.setattr(onnx_device, "resolve_onnx_device", select)
     monkeypatch.setattr(onnx.ort, "get_available_providers", lambda: ["DmlExecutionProvider", "CPUExecutionProvider"])
     native = SimpleNamespace(get_providers=lambda: ["DmlExecutionProvider", "CPUExecutionProvider"], disable_fallback=Mock())
@@ -251,16 +286,25 @@ def test_onnx_unet_preserves_options_profile_and_dml_lock(monkeypatch: pytest.Mo
     native.disable_fallback.assert_called_once()
 
 
-@pytest.mark.parametrize("kind", ["unet", "lynxtsr_splitter", "lynxtsr_head"])
-@pytest.mark.parametrize("legacy_device", ["cpu", "auto", "cuda"])
-def test_torch_tables_retain_legacy_table_device(monkeypatch: pytest.MonkeyPatch, legacy_device: str, kind: str) -> None:
-    """Torch 栈的 ONNX 表格会话保留原有 CPU/CUDA 策略。"""
-    monkeypatch.setenv("MINERU_TABLE_DEVICE", legacy_device)
+@pytest.mark.parametrize("backend", ["torch", "onnx"])
+@pytest.mark.parametrize("device", [None, "auto", "cuda"])
+def test_both_backends_use_table_cuda_without_tf32(monkeypatch: pytest.MonkeyPatch, backend: str, device: str | None) -> None:
+    """三个会话均优先用真实可用的 CUDA，关闭 TF32，不触发 DML 或 WebGPU 校准。"""
+    if device is not None:
+        monkeypatch.setenv("MINERU_TABLE_DEVICE", device)
+    monkeypatch.setattr(get_config().model, "onnx_device", "auto")
+    monkeypatch.setenv("MINERU_DEVICE_MODE", "cpu")
     monkeypatch.setattr(onnx_device, "resolve_onnx_device", Mock(side_effect=AssertionError("ONNX selection")))
-    monkeypatch.setattr(onnx.ort, "get_available_providers", lambda: ["CUDAExecutionProvider", "CPUExecutionProvider"])
-    factory = Mock(return_value=SimpleNamespace(get_providers=lambda: ["CPUExecutionProvider"]))
+    providers = ["CUDAExecutionProvider", "CPUExecutionProvider"]
+    monkeypatch.setattr(onnx.ort, "get_available_providers", lambda: providers)
+    session = SimpleNamespace(get_providers=lambda: providers)
+    factory = Mock(return_value=session)
     monkeypatch.setattr(onnx.ort, "InferenceSession", factory)
-    onnx.table_ort_session("table.onnx", small_backend="torch", model_kind=kind)
-    assert factory.call_args.kwargs["providers"][0][0] == (
-        "CPUExecutionProvider" if legacy_device == "cpu" else "CUDAExecutionProvider"
-    )
+    for kind in ("unet", "lynxtsr_splitter", "lynxtsr_head"):
+        assert onnx.table_ort_session("table.onnx", small_backend=backend, model_kind=kind) is session
+        cuda, cpu = factory.call_args.kwargs["providers"]
+        assert cuda[0] == "CUDAExecutionProvider"
+        assert cuda[1]["use_tf32"] == 0
+        assert cpu == onnx.ort_providers()[0]
+    assert factory.call_count == 3
+    onnx.ort.preload_dlls.assert_called_once_with()

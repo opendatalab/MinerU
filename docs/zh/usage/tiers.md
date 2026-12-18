@@ -51,9 +51,11 @@ API 启动 `--tier` 表示开放上限，包含自身和较低档位；`--tier s
 
 Windows 上的 Intel DirectML 首次自动校准遇到异常慢的会话初始化时，MinerU 会检查当前进程实际使用的着色器缓存。若确认缓存异常且至少有 100 MiB，MinerU 会将它备份为同目录下的 `<原文件名>.mineru.bak` 并重试一次。两轮共用 15 秒。共用缓存的程序下次运行时可能需要重新编译着色器。
 
-ONNX 栈的版面分析、正文检测（Tiny Det）、表格文本检测（Small Det）、OCR 识别、MFR 和 UNet 共用设备选择。选中 GPU 时，Windows 使用 DirectML，Linux 使用 WebGPU。印章检测始终使用 CPU。MFR 仅在批次满 8 张时使用 GPU，较小批次使用 CPU。
+ONNX 栈的版面分析、正文检测（Tiny Det）、表格文本检测（Small Det）、OCR 识别和 MFR 共用设备选择。选中 GPU 时，Windows 使用 DirectML，Linux 使用 WebGPU。印章检测始终使用 CPU。MFR 仅在批次满 8 张时使用 GPU，较小批次使用 CPU。
 
-LynxTSR 切分模型复用 ONNX 设备选择，在 Windows 上可使用 DirectML，在 Linux 上可使用 WebGPU。合并头始终使用 CPU。ONNX 栈的 UNet 和 LynxTSR 不受 `MINERU_TABLE_DEVICE` 覆盖，无需安装 `onnxruntime-gpu`。Torch 栈的表格保留原有 CPU/CUDA 策略。
+表格结构模型始终通过 ONNX Runtime 运行。无论小模型使用 Torch 还是 ONNX，只要当前运行时提供可加载的 CUDA EP，UNet、LynxTSR 切分模型和合并头就优先使用 CUDA，并关闭这三个会话的 TF32。无需安装 Torch。设置 `MINERU_TABLE_DEVICE=cpu` 可跳过表格 CUDA，ONNX 栈也遵循 `model.onnx_device=cpu`。
+
+跳过 CUDA 或 CUDA 初始化失败时，Torch 栈的表格结构模型使用 CPU。ONNX 栈的 UNet 和 LynxTSR 切分模型沿用已有的 DirectML、WebGPU 或 CPU 选择，合并头使用 CPU。网格解码始终在 CPU 上完成。
 
 Intel XPU 不会自动选择 LMDeploy。Linux 上安装了支持 XPU 的 vLLM 时优先使用 vLLM，否则回退 llama.cpp；Windows 上使用 llama.cpp。
 

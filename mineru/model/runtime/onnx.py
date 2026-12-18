@@ -2,21 +2,23 @@
 """ONNX Runtime CPU 会话与自动选择设备的表格会话。"""
 
 import os
-import time
 import threading
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
+from functools import cache
 from pathlib import Path
 from typing import Any
 
 import onnxruntime as ort
 from loguru import logger
 
-from .onnx_device import confirm_gpu_session, metacommands_enabled
-from .device_types import OnnxSelection
+from ...config import get_config
 from .device_state import resolve_model_backend, resolve_model_device
-from .windows_gpu import GpuAdapter
+from .device_types import OnnxSelection
+from .onnx_device import confirm_gpu_session, metacommands_enabled
 from .webgpu import WEBGPU_PROVIDER, WebGPUDevice, attach_webgpu_provider, execution_lock, webgpu_session_scope
+from .windows_gpu import GpuAdapter
 
 
 class _SerializedSession:
@@ -236,6 +238,25 @@ def ort_session(
     return session
 
 
+@cache
+def _preload_table_cuda() -> None:
+    """由 ORT 查找 CUDA 和 cuDNN 动态库，纯 ONNX 进程无需预先导入 Torch。"""
+    ort.preload_dlls()
+
+
+def _cuda_table_session(model_path: str, opts: ort.SessionOptions) -> ort.InferenceSession:
+    """三个表格结构模型共用 CUDA 配置，关闭 TF32 以减少单元格边界变化。"""
+    _preload_table_cuda()
+    options = {
+        "device_id": 0,
+        "use_tf32": 0,
+        "cudnn_conv_algo_search": "HEURISTIC",
+        "do_copy_in_default_stream": True,
+        "arena_extend_strategy": "kSameAsRequested",
+    }
+    return ort.InferenceSession(model_path, sess_options=opts, providers=[("CUDAExecutionProvider", options), *ort_providers()])
+
+
 def table_ort_session(
     model_path: str,
     *,
@@ -243,16 +264,10 @@ def table_ort_session(
     small_backend: str | None = None,
     model_kind: str = "",
 ) -> ort.InferenceSession | DirectMLSession | WebGPUSession:
-    """ONNX 栈按模型角色分配设备，Torch 栈保留表格原有的 CPU/CUDA 策略。"""
-    onnx_backend = resolve_model_backend(small_backend) == "onnx"
-    unified_onnx = onnx_backend and model_kind in {"unet", "lynxtsr_splitter", "lynxtsr_head"}
-    device = "cpu"
-    if not unified_onnx:
-        device = os.getenv("MINERU_TABLE_DEVICE", "auto").strip().lower()
-        if device not in {"auto", "cpu", "cuda"}:
-            raise ValueError("MINERU_TABLE_DEVICE must be 'auto', 'cpu' or 'cuda'")
-    if onnx_backend:
-        device = "cpu"
+    """表格结构优先使用可用的 CUDA EP，未启用时沿用各后端原有的设备选择。"""
+    device = os.getenv("MINERU_TABLE_DEVICE", "auto").strip().lower()
+    if device not in {"auto", "cpu", "cuda"}:
+        raise ValueError("MINERU_TABLE_DEVICE must be 'auto', 'cpu' or 'cuda'")
     opts = sess_options if sess_options is not None else ort.SessionOptions()
     opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
     opts.log_severity_level = 3
@@ -262,43 +277,35 @@ def table_ort_session(
         Path(profile_dir).mkdir(parents=True, exist_ok=True)
         opts.enable_profiling = True
         opts.profile_file_prefix = str(Path(profile_dir) / f"{Path(model_path).stem}-{os.getpid()}")
-    if unified_onnx:
-        return ort_session(model_path, model_kind=model_kind, sess_options=opts)
-    providers = ort_providers()
-    use_cuda = False
-    if device != "cpu":
-        use_cuda = "CUDAExecutionProvider" in ort.get_available_providers()
-        if use_cuda:
-            providers = [
-                (
-                    "CUDAExecutionProvider",
-                    {
-                        "device_id": 0,
-                        "cudnn_conv_algo_search": "HEURISTIC",
-                        "do_copy_in_default_stream": True,
-                        "arena_extend_strategy": "kSameAsRequested",
-                    },
-                ),
-                *providers,
-            ]
-        elif device == "cuda":
-            logger.warning("Table CUDA unavailable; falling back to CPU: {}", model_path)
+    onnx_backend = resolve_model_backend(small_backend) == "onnx"
+    allow_adapter = onnx_backend and model_kind in {"unet", "lynxtsr_splitter"}
+    if onnx_backend and get_config().model.onnx_device == "cpu":
+        device = "cpu"
     started = time.perf_counter()
-    try:
-        session = ort.InferenceSession(model_path, sess_options=opts, providers=providers)
-    except Exception as exc:
-        if not use_cuda:
-            raise
-        logger.warning("Table CUDA initialization failed; falling back to CPU: {}: {}", model_path, exc)
-        session = ort.InferenceSession(model_path, sess_options=opts, providers=ort_providers())
-    actual = session.get_providers()
-    if use_cuda and "CUDAExecutionProvider" not in actual:
-        logger.warning("Table requested CUDA but actual providers are {}: {}", actual, model_path)
+    session = None
+    if device != "cpu" and "CUDAExecutionProvider" in ort.get_available_providers():
+        try:
+            session = _cuda_table_session(model_path, opts)
+        except Exception as error:
+            logger.warning("Table CUDA initialization failed; using default fallback: {}: {}", model_path, error)
+        else:
+            # 驱动或动态库不可用时 ORT 可能静默回退，只有切分和 UNet 还可尝试 DML/WebGPU。
+            actual = session.get_providers()
+            if not actual or actual[0] != "CUDAExecutionProvider":
+                logger.warning("Table requested CUDA but actual providers are {}: {}", actual, model_path)
+                if allow_adapter:
+                    session = None
+    elif device == "cuda":
+        logger.warning("Table CUDA unavailable; using default fallback: {}", model_path)
+    if session is None:
+        if allow_adapter:
+            return ort_session(model_path, model_kind=model_kind, sess_options=opts)
+        session = create_ort_session(model_path, adapter=None, model_kind=model_kind, sess_options=opts)
     logger.info(
         "Table ONNX ready: model={}, requested={}, providers={}, init_s={:.3f}, pid={}",
         Path(model_path).name,
         device,
-        actual,
+        session.get_providers(),
         time.perf_counter() - started,
         os.getpid(),
     )

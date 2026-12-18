@@ -51,9 +51,11 @@ Valid automatic choices can be saved to configuration. Set `model.onnx_device` b
 
 If an Intel DirectML session starts slowly during automatic calibration on Windows, MinerU checks which shader cache the worker is reading. If a cache of at least 100 MiB meets the recovery criteria, MinerU renames it to `<original filename>.mineru.bak` in the same directory and retries once. Both attempts share a 15-second budget. Other programs using that cache may need to recompile shaders on their next run.
 
-ONNX layout analysis, body text detection (Tiny Det), table text detection (Small Det), OCR recognition, MFR, and UNet share the same device selection. When selected, the GPU runs these models through DirectML on Windows or WebGPU on Linux. Seal detection always uses the CPU. MFR uses the GPU only for batches of eight and runs smaller batches on the CPU.
+ONNX layout analysis, body text detection (Tiny Det), table text detection (Small Det), OCR recognition, and MFR share the same device selection. When selected, the GPU runs these models through DirectML on Windows or WebGPU on Linux. Seal detection always uses the CPU. MFR uses the GPU only for batches of eight and runs smaller batches on the CPU.
 
-The LynxTSR splitter follows the same ONNX device selection and can use DirectML on Windows or WebGPU on Linux. The merge head always runs on the CPU in the ONNX stack. ONNX UNet and LynxTSR ignore `MINERU_TABLE_DEVICE` and require no `onnxruntime-gpu` installation. Torch table models retain their CPU/CUDA policy.
+Table structure models always run through ONNX Runtime. With either small model backend, UNet, the LynxTSR splitter, and the merge head prefer the CUDA execution provider when the installed runtime can load it. All three CUDA sessions disable TF32. Torch is optional. Set `MINERU_TABLE_DEVICE=cpu` to skip CUDA for tables. The ONNX backend also respects `model.onnx_device=cpu`.
+
+When CUDA is skipped or fails to initialize, the Torch backend runs table structure models on the CPU. With the ONNX backend, UNet and the LynxTSR splitter follow the existing DirectML, WebGPU, or CPU selection, and the merge head runs on the CPU. Grid decoding always runs on the CPU.
 
 Intel XPU is excluded from automatic LMDeploy selection. Linux prefers an installed XPU-compatible vLLM and otherwise falls back to llama.cpp; Windows uses llama.cpp.
 
