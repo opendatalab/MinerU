@@ -237,7 +237,7 @@ def test_image_beside_multiline_text(backend: str, monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(selection, "first_choice", Mock(return_value=(backend, 0.0)))
     lynx = object.__new__(LynxTSR)
     lynx.ocr_engine = ocr
-    monkeypatch.setattr(lynx, "_grid", Mock(return_value=(np.zeros((1, 2), np.int64), [0, 160], [0, 200, 400])))
+    monkeypatch.setattr(lynx, "detect_grid", Mock(return_value=(np.zeros((1, 2), np.int64), [0, 160], [0, 200, 400])))
     ctx = SimpleNamespace(
         table_ocr_model=ocr, wired_table_model=unet.UnetTableModel(ocr, model_path="unused"), lynx_table_model=lynx
     )
@@ -356,7 +356,7 @@ def test_atomic_objects_survive_table_pipeline_and_exports(
     lynx = object.__new__(LynxTSR)
     lynx.ocr_engine = ocr
     monkeypatch.setattr(
-        lynx, "_grid", Mock(return_value=(np.zeros((2, 2), np.int64), [0, height / 2, height], [0, width / 2, width]))
+        lynx, "detect_grid", Mock(return_value=(np.zeros((2, 2), np.int64), [0, height / 2, height], [0, width / 2, width]))
     )
     context = SimpleNamespace(
         table_ocr_model=ocr,
@@ -376,7 +376,7 @@ def test_atomic_objects_survive_table_pipeline_and_exports(
         x0, y0, x1, y1 = map(int, inline_object["mask_bbox"])
         assert np.all(ocr.ocr.call_args_list[0].args[0][y0:y1, x0:x1] == 255)
     assert structure.call_count == int(backend == "UNet")
-    assert lynx._grid.call_count == int(backend == "LynxTSR")
+    assert lynx.detect_grid.call_count == int(backend == "LynxTSR")
 
     markup = table["content"]
     soup = BeautifulSoup(markup, "html.parser")

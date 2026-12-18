@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from collections.abc import Collection
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Literal
 
 import numpy as np
@@ -16,10 +16,10 @@ from ..ocr.image import mask_formula_regions_for_ocr_det
 if TYPE_CHECKING:
     from ...types import BBox
     from ..runtime.hybrid import HybridLocalModelContext
-    from .rec.lynxtsr.main import LynxStructure
+    from .rec.lynxtsr.main import LynxGrid, LynxStructure
     from .rec.unet_table.main import UnetTableModel
 
-__all__ = ["recognize_table"]
+__all__ = ["PreparedTable", "prepare_table_structure", "recognize_table"]
 
 Route = Literal["UNet", "LynxTSR"]
 LINE_ALERT = 0.35
@@ -95,15 +95,20 @@ class LineMap:
     margin: int
 
     @classmethod
-    def prepare(cls, rgb: np.ndarray, ocr: np.ndarray) -> "LineMap":
-        """在一次缩图中提取横竖线，按 OCR 中位文字高度确定格子内缩量。"""
+    def prepare(cls, rgb: np.ndarray, ocr: np.ndarray | None = None) -> "LineMap":
+        """只需原图即可提取横竖线，OCR 就绪后再计算格子内缩量。"""
         scale = min(1.0, 1024 / max(rgb.shape[:2]))
         im = gray_image(rgb)
         if scale < 1:
             im = resize_image(im, None, scale=(scale, scale), interpolation="area")
+        lines = cls(_lines(im), _lines(im.T.copy()).T, scale, 0)
+        return lines.with_ocr(ocr) if ocr is not None else lines
+
+    def with_ocr(self, ocr: np.ndarray) -> "LineMap":
+        """复用原图的线响应，按真实文字中位高度确定穿线检查的边距。"""
         lo, hi = _rects(ocr)
-        text_height = float(np.median(hi[:, 1] * scale - lo[:, 1] * scale)) if len(lo) else 12.0
-        return cls(_lines(im), _lines(im.T.copy()).T, scale, max(2, round(0.3 * text_height)))
+        text_height = float(np.median(hi[:, 1] * self.scale - lo[:, 1] * self.scale)) if len(lo) else 12.0
+        return replace(self, margin=max(2, round(0.3 * text_height)))
 
     def conflict(self, cells: np.ndarray, *, image_boxes: Collection[BBox] = ()) -> float:
         """计算穿格线占比。复核含图表时排除图片内部，按同一文字尺度保留图框边缘的真实表线。"""
@@ -177,13 +182,40 @@ def _projection(lines: np.ndarray) -> tuple[float, float, int]:
     return float(scores[border:-border].max(initial=0)), float(max(scores[:border].max(), scores[-border:].max())), n
 
 
-def first_choice(lines: LineMap, count: int) -> tuple[Route, float]:
-    """有稳定横竖线且格子密度合理时优先 UNet，否则先运行 LynxTSR。"""
+def first_choice(lines: LineMap, count: int | None) -> tuple[Route | None, float]:
+    """横竖线不足或边框清晰时可直接选型，仅密度判断需要等待 OCR 数量。"""
     v, side, nv = _projection(lines.vertical.T)
     h, _, nh = _projection(lines.horizontal)
+    if v < 0.45 or h < 0.30:
+        return "LynxTSR", v
+    if side >= 0.45:
+        return "UNet", v
+    if count is None:
+        return None, v
     estimate = max(1, nv - 1) * max(1, nh - 1)
-    use_unet = v >= 0.45 and h >= 0.30 and (side >= 0.45 or count <= 2 * estimate)
-    return ("UNet" if use_unet else "LynxTSR"), v
+    return ("UNet" if count <= 2 * estimate else "LynxTSR"), v
+
+
+@dataclass(frozen=True)
+class PreparedTable:
+    """单张表的图像计算结果。首选为 UNet 时，空检测也是已完成的结果。"""
+
+    lines: LineMap
+    first: Route | None
+    vertical: float
+    wired: tuple[np.ndarray, np.ndarray] | None = None
+    grid: LynxGrid | None = None
+
+
+def prepare_table_structure(context: HybridLocalModelContext, rgb: np.ndarray) -> PreparedTable:
+    """只提前运行图像已能确定的首选模型，保留双模型复核和补读的原有时机。"""
+    lines = LineMap.prepare(rgb)
+    first, vertical = first_choice(lines, None)
+    if first == "UNet":
+        return PreparedTable(lines, first, vertical, wired=context.wired_table_model.detect(rgb))
+    if first == "LynxTSR":
+        return PreparedTable(lines, first, vertical, grid=context.lynx_table_model.detect_grid(rgb))
+    return PreparedTable(lines, first, vertical)
 
 
 def should_compare(first: Route, primary: Evidence, vertical: float, count: int) -> bool:
@@ -298,16 +330,20 @@ def recognize_table(
     atomic: frozenset[int],
     *,
     image_boxes: dict[int, BBox] | None = None,
+    prepared: PreparedTable | None = None,
 ) -> str:
     """原图选定结构模型，含图表必要时遮图复核 UNet，最后只在原图上补读一次。"""
     boxes = np.asarray([word[0] for word in tokens], dtype=float).reshape(-1, 4, 2)
-    lines = LineMap.prepare(rgb, boxes)
-    first, vertical = first_choice(lines, len(boxes))
+    lines = prepared.lines.with_ocr(boxes) if prepared is not None else LineMap.prepare(rgb, boxes)
+    if prepared is not None and prepared.first is not None:
+        first, vertical = prepared.first, prepared.vertical
+    else:
+        first, vertical = first_choice(lines, len(boxes))
     wired = None
     lynx: LynxStructure | None = None
     pick = first
     if first == "UNet":
-        wired = context.wired_table_model.detect(rgb)
+        wired = prepared.wired if prepared is not None and prepared.first == "UNet" else context.wired_table_model.detect(rgb)
         pick = "LynxTSR"
         if wired is not None:
             coverage, conflict = unet_quality(wired[0], boxes, *rgb.shape[:2])
@@ -322,7 +358,9 @@ def recognize_table(
                     other = evidence(grid, boxes, lines.scale, lines.conflict(grid))
                     pick = _review_unet(primary, other, len(boxes), conflict, standard_review=standard)
     else:
-        lynx = context.lynx_table_model.detect(rgb, tokens, atomic, image_boxes=image_boxes)
+        lynx = context.lynx_table_model.detect(
+            rgb, tokens, atomic, image_boxes=image_boxes, prepared_grid=prepared.grid if prepared is not None else None
+        )
         if vertical >= 0.25:
             grid = lynx.boxes
             primary = evidence(grid, boxes, lines.scale, lines.conflict(grid))

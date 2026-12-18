@@ -1,4 +1,4 @@
-"""核对同页多表调度的设备范围、数据归属、共享模型和异常传播。"""
+"""核对窗口内表格调度的设备范围、数据归属、共享模型和异常传播。"""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from mineru.backend.analysis.pdf import tables
 from mineru.model.runtime.device_types import OnnxSelection, RuntimeDevice, TorchDeviceSelection
 from mineru.model.runtime.ownership import RuntimeOwner, current_runtime_owner, runtime_document_scope, runtime_owner
 from mineru.model.table import selection
+from mineru.model.table.rec.lynxtsr.main import LynxTSR
 
 
 @pytest.mark.parametrize(
@@ -39,9 +40,9 @@ def _blocks(count: int) -> list[dict[str, Any]]:
     return [{"type": "table", "bbox": (i * 60, 0, (i + 1) * 60, 50)} for i in range(count)]
 
 
-@pytest.mark.parametrize(("enabled", "counts"), [(False, [2]), (True, [1]), (True, [1, 1]), (True, [0, 1, 0])])
+@pytest.mark.parametrize(("enabled", "counts"), [(False, [2]), (False, [1]), (False, [1, 1]), (True, [0, 0])])
 def test_serial_table_path(monkeypatch: pytest.MonkeyPatch, enabled: bool, counts: list[int]) -> None:
-    """同一窗口不同页的单表不交叠，禁用交叠的设备继续先做整批 OCR。"""
+    """没有待处理表格时不创建线程，禁用交叠的设备继续先完成整批 OCR。"""
     pool = Mock(side_effect=AssertionError("串行路径无需创建线程池"))
     monkeypatch.setattr(tables, "ThreadPoolExecutor", pool)
     order = []
@@ -58,14 +59,15 @@ def test_adjacent_tables_keep_masks_and_document_scope(monkeypatch: pytest.Monke
     """在实际裁图和回填路径验证交叠、文档租约、遮罩、方向框、页界和线程退出。"""
     first, second = _blocks(2)
     third = _blocks(1)[0]
-    pages = [[first, second, {"type": "image", "bbox": (65, 5, 85, 25)}], [third]]
-    formulas = [[{"bbox": (90, 10, 105, 25), "latex": "a+b"}], []]
-    images = [np.zeros((50, 120, 3), np.uint8), np.full((50, 60, 3), 5, np.uint8)]
+    pages = [[first, second, {"type": "image", "bbox": (65, 5, 85, 25)}], [], [third]]
+    formulas = [[{"bbox": (90, 10, 105, 25), "latex": "a+b"}], [], []]
+    images = [np.full((50, 120, 3), marker, np.uint8) for marker in (0, 1, 5)]
     images[0][:, 60:] = 2
     boxes = np.zeros((1, 4, 2), np.float32)
     detections = {(0, block["bbox"], 0): boxes for block in [first, second]}
     owner = RuntimeOwner()
     entered, ready = threading.Event(), threading.Event()
+    next_page = threading.Event()
     workers = []
     seen = []
 
@@ -78,17 +80,30 @@ def test_adjacent_tables_keep_masks_and_document_scope(monkeypatch: pytest.Monke
             seen.append((entered.wait(5), det_boxes is None, bool(masked)))
             raise ValueError("仅此表 OCR 失败")
         seen.append((marker, det_boxes is boxes, "content" in second))
+        if marker == 5:
+            next_page.set()
         return [None]
 
-    def recognize(ctx: Any, rgb: np.ndarray, tokens: list, atomic: frozenset[int], *, image_boxes: dict) -> str:
-        """首张结构结果与次张的原子对象分开校验，下一页不能提前进入。"""
+    def recognize(
+        ctx: Any,
+        rgb: np.ndarray,
+        tokens: list,
+        atomic: frozenset[int],
+        *,
+        image_boxes: dict,
+        prepared: selection.PreparedTable | None,
+    ) -> str:
+        """首张回填后第二张结构与第三页 OCR 交叠，原子对象只属于第二张。"""
         marker = int(rgb[0, 0, 0])
+        assert prepared is None
         assert current_runtime_owner() is owner
         if marker == 0:
             workers.append(threading.current_thread())
             entered.set()
             assert ready.wait(5)
         elif marker == 2:
+            assert threading.current_thread() is workers[0]
+            assert next_page.wait(5)
             assert first["content"] == "<table>0</table>"
             assert atomic == {0, 1} and list(image_boxes.values()) == [(5, 5, 25, 25)]
             assert any("a+b" in token[1] for token in tokens)
@@ -104,14 +119,55 @@ def test_adjacent_tables_keep_masks_and_document_scope(monkeypatch: pytest.Monke
     finally:
         runtime_owner.reset(token)
     assert len(workers) == 1 and not workers[0].is_alive()
-    assert seen == [(0, True, False), (True, True, True), (5, False, True)]
-    assert pages == [[first, second], [third]] and formulas == [[], []]
+    assert seen == [(0, True, False), (True, True, True), (5, False, False)]
+    assert pages == [[first, second], [], [third]] and formulas == [[], [], []]
     assert [b["content"] for b in (first, second, third)] == ["<table>0</table>", "<table>2</table>", "<table>5</table>"]
 
 
-def test_table_structure_failure_joins_worker(monkeypatch: pytest.MonkeyPatch) -> None:
-    """结构异常原样传回，不继续排队或重跑失败表，只有下一张 OCR 可以在途。"""
-    blocks = _blocks(3)
+def test_single_pending_table_reuses_grid_after_ocr(monkeypatch: pytest.MonkeyPatch) -> None:
+    """已回填表不占待处理名额。单表网格和 OCR 同时运行，识别后才进行文字归格。"""
+    done, pending = _blocks(1)[0], _blocks(1)[0]
+    done["content"] = "existing"
+    entered, ready = threading.Event(), threading.Event()
+    workers = []
+    owner = RuntimeOwner()
+    calls = []
+
+    def grid(rgb: np.ndarray) -> tuple[np.ndarray, list[float], list[float]]:
+        """用真实网格协议返回一个单元格，并等待主线程进入 OCR。"""
+        assert current_runtime_owner() is owner
+        workers.append(threading.current_thread())
+        entered.set()
+        assert ready.wait(5)
+        return np.zeros((1, 1), np.int64), [0, 50], [0, 60]
+
+    def ocr(image: np.ndarray) -> list:
+        """在 OCR 被捕获的异常边界之外校验交叠结果。"""
+        ready.set()
+        calls.append(entered.wait(5))
+        return [[[[[5, 5], [40, 5], [40, 25], [5, 25]], ("A&B", 0.99)]]]
+
+    lynx = object.__new__(LynxTSR)
+    monkeypatch.setattr(lynx, "detect_grid", grid)
+    lynx.ocr_engine = SimpleNamespace(ocr=ocr)
+    ctx = SimpleNamespace(enable_table_overlap=True, table_ocr_model=lynx.ocr_engine, lynx_table_model=lynx)
+    token = runtime_owner.set(owner)
+    try:
+        with runtime_document_scope():
+            tables._apply_medium_table_recognition(
+                ctx, [[done], [], [pending]], [[], [], []], [np.full((50, 60, 3), 255, np.uint8) for _ in range(3)]
+            )
+    finally:
+        runtime_owner.reset(token)
+    assert calls == [True] and len(workers) == 1 and not workers[0].is_alive()
+    assert done["content"] == "existing"
+    assert pending["content"] == "<table><tr><td>A&amp;B</td></tr></table>"
+
+
+@pytest.mark.parametrize("counts", [[1], [3], [1, 0, 1, 1]])
+def test_table_structure_failure_joins_worker(monkeypatch: pytest.MonkeyPatch, counts: list[int]) -> None:
+    """单表、同页和跨页均原样传回结构异常，最多允许下一张 OCR 在途。"""
+    pages = [_blocks(n) for n in counts]
     engine = Mock()
     engine.ocr.return_value = [None]
     ctx = SimpleNamespace(enable_table_overlap=True, table_ocr_model=engine)
@@ -123,11 +179,14 @@ def test_table_structure_failure_joins_worker(monkeypatch: pytest.MonkeyPatch) -
         workers.append(threading.current_thread())
         raise error
 
-    monkeypatch.setattr(selection, "recognize_table", fail)
+    monkeypatch.setattr(selection, "prepare_table_structure" if sum(counts) == 1 else "recognize_table", fail)
     with pytest.raises(RuntimeError) as failure:
-        tables._apply_medium_table_recognition(ctx, [blocks], [[]], [np.zeros((50, 180, 3), np.uint8)])
+        tables._apply_medium_table_recognition(
+            ctx, pages, [[] for _ in pages], [np.zeros((50, 180, 3), np.uint8) for _ in pages]
+        )
     assert failure.value is error
-    assert engine.ocr.call_count == 2 and not any("content" in block for block in blocks)
+    assert engine.ocr.call_count == min(2, sum(counts))
+    assert not any("content" in block for page in pages for block in page)
     assert len(workers) == 1 and not workers[0].is_alive()
 
 

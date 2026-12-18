@@ -56,7 +56,7 @@ def test_lynx_reread_respects_image_bounds(monkeypatch: pytest.MonkeyPatch, insi
     model = object.__new__(LynxTSR)
     model.ocr_engine = Mock()
     model.ocr_engine.ocr.return_value = [[("12345", 0.99)]]
-    monkeypatch.setattr(model, "_grid", Mock(return_value=(np.zeros((1, 2), np.int64), [0, 80], [0, 100, 200])))
+    monkeypatch.setattr(model, "detect_grid", Mock(return_value=(np.zeros((1, 2), np.int64), [0, 80], [0, 100, 200])))
     left = 10 if inside else 70
     cx = (left + 190) // 2
     token = [_word(cx - 5, 35, cx + 5, 45, "")["quad"], "<img/>", 1.0]

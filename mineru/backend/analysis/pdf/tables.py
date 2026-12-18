@@ -9,8 +9,6 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from dataclasses import dataclass
-from itertools import groupby, pairwise
-from operator import itemgetter
 from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
@@ -54,6 +52,7 @@ from .snapshots import (
 
 if TYPE_CHECKING:
     from ....model.runtime.hybrid import HybridLocalModelContext
+    from ....model.table.selection import PreparedTable
 
 
 # 只在同一渲染窗口内按页、原图像素裁框和最终角度复用，不持有页图或写入输出块。
@@ -972,8 +971,8 @@ def _recognize_medium_tables(
     local_model_context: HybridLocalModelContext,
     table_tasks: list[dict[str, Any]],
 ) -> None:
-    """同页相邻表格交叠主 OCR 和结构识别，按原顺序完成回填。"""
-    from ....model.table.selection import recognize_table
+    """窗口内相邻表格交叠主 OCR 和结构识别，按原顺序完成回填。"""
+    from ....model.table.selection import prepare_table_structure, recognize_table
 
     try:
         table_ocr_model = local_model_context.table_ocr_model
@@ -981,7 +980,7 @@ def _recognize_medium_tables(
         logger.warning(f"Hybrid medium table OCR model initialization failed: {exc}")
         table_ocr_model = None
 
-    def render(task: dict[str, Any]) -> None:
+    def render(task: dict[str, Any], prepared: PreparedTable | None = None) -> None:
         """每次只写入当前表格，补读仍由结构模型按原有顺序触发。"""
         html_code = recognize_table(
             local_model_context,
@@ -989,34 +988,36 @@ def _recognize_medium_tables(
             task["ocr_result"],
             task["atomic_token_indices"],
             image_boxes=task["image_boxes"],
+            prepared=prepared,
         )
         if html_code:
             task["table_block"]["content"] = _trim_medium_table_html(html_code)
 
-    overlap = (
-        table_ocr_model is not None
-        and getattr(local_model_context, "enable_table_overlap", False)
-        and any(a["page_idx"] == b["page_idx"] for a, b in pairwise(table_tasks))
-    )
-    if not overlap:
+    if table_ocr_model is None or not getattr(local_model_context, "enable_table_overlap", False):
         _prepare_medium_table_ocr_results(table_ocr_model, table_tasks)
         for task in table_tasks:
             render(task)
         return
 
     with ThreadPoolExecutor(max_workers=1, thread_name_prefix="table-structure") as worker:
-        for _, page in groupby(table_tasks, key=itemgetter("page_idx")):
-            current = next(page)
-            _prepare_medium_table_ocr_results(table_ocr_model, [current])
-            for following in page:
-                # 传递模型租约和计时上下文。只提前处理下一张，不在持有 OCR 锁时等待结构任务。
-                pending = worker.submit(copy_context().run, render, current)
-                try:
-                    _prepare_medium_table_ocr_results(table_ocr_model, [following])
-                finally:
-                    pending.result()
-                current = following
-            render(current)
+        current = table_tasks[0]
+        if len(table_tasks) == 1:
+            # 单表没有相邻任务，只把不依赖 OCR 的图像计算交给工作线程。
+            geometry = worker.submit(copy_context().run, prepare_table_structure, local_model_context, current["table_img"])
+            _prepare_medium_table_ocr_results(table_ocr_model, table_tasks)
+            render(current, geometry.result())
+            return
+
+        _prepare_medium_table_ocr_results(table_ocr_model, [current])
+        for following in table_tasks[1:]:
+            # 传递模型租约和计时上下文。只提前处理下一张，不在持有 OCR 锁时等待结构任务。
+            pending = worker.submit(copy_context().run, render, current)
+            try:
+                _prepare_medium_table_ocr_results(table_ocr_model, [following])
+            finally:
+                pending.result()
+            current = following
+        render(current)
 
 
 def _remove_flash_ocr_table_inner_blocks(

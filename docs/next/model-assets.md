@@ -74,6 +74,11 @@ server 的 `--offline` 同样约束 ONNX 校准模型读取，缺少本地模型
 - Seal：PP-OCRv4 mobile detector，使用多边形后处理、弯曲文字裁剪和共享 Small Rec。没有普通 OCR 替代 seal 的隐式降级。
 - MFR 使用 PP-FormulaNet Plus-M，共用预处理、tokenizer 和公式修复。ONNX 按原图面积排序，每批最多 8 张，输出按原顺序回填。
 - Table 使用两仓库相同的 `Table/unet.onnx`、`Table/LynxTSR/eyes_splitter.onnx` 和 `Table/LynxTSR/head.onnx`。Basic 的表格方向判断、表内检测和结构模型补读使用同一份表格 OCR 实例。两路结构共享转正后的 Small Det 和 Small Rec 结果，按表线和文字归属选择结构。只有需要复核时才运行另一候选，选定后再拆分跨格文字和补读。Flash 的表格文字投影也使用 Small Det。
+- Basic 使用 Torch MPS、Torch CUDA 或 ONNX CPU 做表内 OCR 时，以当前处理窗口内的待识别表格数安排推理。
+  多张表按原顺序处理，上一张的结构识别可与下一张的 OCR 同时进行，即使它们位于不同页面。
+  只有一张表时，若表线足以确定首选模型，就在 OCR 期间计算 UNet 单元格框或 LynxTSR 网格。
+  需要文字数量才能选型时会等 OCR 完成。每个窗口最多使用一个结构工作线程，结束前完成回填并释放线程。
+  DirectML 和 WebGPU 保持串行。
 
 ONNX OCR YAML 保留上游配置，`MinerU` 字段另外记录运行时阈值、宽度边界和字典位置。表格检测采用 0.5 的框置信度阈值和 1.6 的扩张系数，关闭检测框合并。
 

@@ -13,6 +13,8 @@ from . import decode
 from .grid import build_cells
 from .reread import refine_cell_text
 
+LynxGrid = tuple[np.ndarray, list[float], list[float]]
+
 
 @dataclass
 class LynxStructure:
@@ -39,7 +41,7 @@ class LynxTSR:
         self.head = table_ort_session(head, small_backend=small_backend, model_kind="lynxtsr_head")
         self.ocr_engine = ocr_engine
 
-    def _grid(self, rgb: np.ndarray) -> tuple[np.ndarray, list[float], list[float]]:
+    def detect_grid(self, rgb: np.ndarray) -> LynxGrid:
         """先切分行列，再按合并头输出恢复网格。超过位置容量时保留分隔线。"""
         h, w = rgb.shape[:2]
         size = int(decode.CANVAS)
@@ -62,10 +64,16 @@ class LynxTSR:
         return grid, [ys[q] / scale for q in rows] + [float(h)], [xs[q] / scale for q in cols] + [float(w)]
 
     def detect(
-        self, rgb: np.ndarray, tokens: list, atomic: frozenset[int], *, image_boxes: dict[int, BBox] | None = None
+        self,
+        rgb: np.ndarray,
+        tokens: list,
+        atomic: frozenset[int],
+        *,
+        image_boxes: dict[int, BBox] | None = None,
+        prepared_grid: LynxGrid | None = None,
     ) -> LynxStructure:
-        """首次只匹配共享 OCR；图片和公式沿用原有标记，不能参与跨格拆分。"""
-        grid, rows, cols = self._grid(rgb)
+        """网格可在 OCR 之前计算，文字归格仍使用完整的 OCR 和原子对象标记。"""
+        grid, rows, cols = prepared_grid if prepared_grid is not None else self.detect_grid(rgb)
         words = []
         for i, (points, text, _) in enumerate(tokens):
             quad = np.asarray(points).reshape(-1, 2)

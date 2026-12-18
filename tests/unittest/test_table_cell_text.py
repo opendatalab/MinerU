@@ -85,7 +85,7 @@ def test_table_cell_ocr_line_boundaries(backend: str, rows: list[str], expected:
         model = object.__new__(LynxTSR)
         model.ocr_engine = Mock()
         model.ocr_engine.ocr.return_value = [[]]
-        monkeypatch.setattr(model, "_grid", Mock(return_value=(np.zeros((1, 2), np.int64), [0, 100], [0, 100, 200])))
+        monkeypatch.setattr(model, "detect_grid", Mock(return_value=(np.zeros((1, 2), np.int64), [0, 100], [0, 100, 200])))
         result = model.render(image, model.detect(image, ocr, frozenset()))
 
     cells = BeautifulSoup(result, "html.parser").find_all("td")

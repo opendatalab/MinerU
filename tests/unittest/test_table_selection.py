@@ -49,6 +49,28 @@ def test_line_gate_uses_grid_and_rejects_an_empty_background() -> None:
     assert first_choice(LineMap.prepare(page, np.empty((0, 4, 2))), 18)[0] == "UNet"
 
 
+@pytest.mark.parametrize(("count", "expected"), [(12, "UNet"), (13, "LynxTSR")])
+def test_table_without_side_borders_waits_for_token_count(count: int, expected: str) -> None:
+    """横竖线清晰但缺少侧边框时不猜测首选模型，保留等于密度阈值的情形。"""
+    rgb = np.full((240, 300, 3), 255, np.uint8)
+    rgb[60::60] = 0
+    rgb[:, 60::60] = 0
+    ctx = SimpleNamespace(wired_table_model=Mock(), lynx_table_model=Mock())
+    prepared = selection.prepare_table_structure(ctx, rgb)
+    assert prepared.first is None
+    ctx.wired_table_model.detect.assert_not_called()
+    ctx.lynx_table_model.detect_grid.assert_not_called()
+    box = np.array([[10, 10], [40, 10], [40, 40], [10, 40]], dtype=float)
+    assert prepared.lines.with_ocr(np.array([box])).margin == 9
+    ctx.wired_table_model.detect.return_value = None
+    ctx.lynx_table_model.detect.return_value = SimpleNamespace(boxes=np.array([box]))
+    tokens = [[box, "word", 0.9]] * count
+    recognize_table(ctx, rgb, tokens, frozenset(), prepared=prepared)
+    assert ctx.wired_table_model.detect.call_count == int(expected == "UNet")
+    ctx.lynx_table_model.detect.assert_called_once()
+
+
+@pytest.mark.parametrize("prepare", [False, True])
 @pytest.mark.parametrize(
     "first,review,valid,counts",
     [
@@ -61,7 +83,7 @@ def test_line_gate_uses_grid_and_rejects_an_empty_background() -> None:
     ],
 )
 def test_structure_and_recovery_called_once(
-    monkeypatch: pytest.MonkeyPatch, first: str, review: bool, valid: bool, counts: tuple[int, ...]
+    monkeypatch: pytest.MonkeyPatch, first: str, review: bool, valid: bool, counts: tuple[int, ...], prepare: bool
 ) -> None:
     """记录首选和备选实际调用次数，未选中的模型不得补读且两侧共享输入。"""
     rgb = np.full((80, 100, 3), 255, np.uint8)
@@ -76,7 +98,11 @@ def test_structure_and_recovery_called_once(
     ctx = SimpleNamespace(wired_table_model=u, lynx_table_model=lmodel)
     monkeypatch.setattr(selection, "first_choice", Mock(return_value=(first, 0.88)))
     monkeypatch.setattr(selection, "should_compare", Mock(return_value=review))
-    result = recognize_table(ctx, rgb, tokens, frozenset())
+    prepared = selection.prepare_table_structure(ctx, rgb) if prepare else None
+    result = recognize_table(ctx, rgb, tokens, frozenset(), prepared=prepared)
+    assert lmodel.detect_grid.call_count == int(prepare and first == "LynxTSR")
+    if prepare and first == "LynxTSR":
+        assert lmodel.detect.call_args.kwargs["prepared_grid"] is lmodel.detect_grid.return_value
     assert (u.detect.call_count, lmodel.detect.call_count, u.render.call_count, lmodel.render.call_count) == counts
     assert result == ("<table>U</table>" if counts[2] else "<table>L</table>")
     if counts[2]:
@@ -96,7 +122,7 @@ def test_grid_guided_split_and_reread(monkeypatch: pytest.MonkeyPatch) -> None:
     model = object.__new__(LynxTSR)
     model.ocr_engine = Mock()
     model.ocr_engine.ocr.side_effect = [[[("A&B", 0.99), ("<eq>", 0.95)]], [[("C", 0.98)]]]
-    monkeypatch.setattr(model, "_grid", Mock(return_value=(np.zeros((1, 3), np.int64), [0, 48], [0, 60, 120, 180])))
+    monkeypatch.setattr(model, "detect_grid", Mock(return_value=(np.zeros((1, 3), np.int64), [0, 48], [0, 60, 120, 180])))
     structure = model.detect(rgb, tokens, frozenset())
     model.ocr_engine.ocr.assert_not_called()
     html = model.render(rgb, structure)
@@ -116,7 +142,7 @@ def test_rejected_split_keeps_original_once(monkeypatch: pytest.MonkeyPatch, fai
         RuntimeError("recognition failed") if failure else [[("12", 0.96), ("34", 0.1)]],
         [[("12", 0.99)]],
     ]
-    monkeypatch.setattr(model, "_grid", Mock(return_value=(np.zeros((1, 2), np.int64), [0, 48], [0, 60, 120])))
+    monkeypatch.setattr(model, "detect_grid", Mock(return_value=(np.zeros((1, 2), np.int64), [0, 48], [0, 60, 120])))
     tokens = [[[[4, 10], [116, 10], [116, 38], [4, 38]], "12 34", 0.97]]
     result = model.render(rgb, model.detect(rgb, tokens, frozenset()))
     assert result == "<table><tr><td></td><td>12 34</td></tr></table>"
