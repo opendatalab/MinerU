@@ -35,6 +35,12 @@ def cached_runtime_device() -> RuntimeDevice | None:
     return state.decision if state is not None else None
 
 
+def current_model_device() -> RuntimeDevice | None:
+    """优先读取本进程当前模型作用域的设备，未选型时不触发探测。"""
+    scoped = _model_device.get()
+    return scoped[1] if scoped is not None and scoped[0] == os.getpid() else cached_runtime_device()
+
+
 def resolve_runtime_device(
     *, allow_download: bool = True, intra_op_num_threads: int = 0, inter_op_num_threads: int = 0
 ) -> RuntimeDevice:
@@ -84,8 +90,7 @@ def resolve_model_device(
     from .device import resolve_small_model_backend, resolve_torch_device
     from .onnx_device import resolve_onnx_device
 
-    scoped = _model_device.get()
-    current = scoped[1] if scoped is not None and scoped[0] == os.getpid() else cached_runtime_device()
+    current = current_model_device()
     if backend in (None, "auto"):
         current = current or resolve_runtime_device(
             intra_op_num_threads=intra_op_num_threads, inter_op_num_threads=inter_op_num_threads
@@ -115,8 +120,7 @@ def resolve_model_backend(backend: str | None = None) -> Literal["onnx", "torch"
 
     if backend not in (None, "auto"):
         return resolve_small_model_backend(backend)
-    scoped = _model_device.get()
-    current = scoped[1] if scoped is not None and scoped[0] == os.getpid() else cached_runtime_device()
+    current = current_model_device()
     return current.backend if current is not None else resolve_small_model_backend()
 
 
@@ -132,6 +136,7 @@ def model_device_scope(decision: RuntimeDevice) -> Iterator[None]:
 
 __all__ = [
     "cached_runtime_device",
+    "current_model_device",
     "model_device_scope",
     "resolve_model_backend",
     "resolve_model_device",

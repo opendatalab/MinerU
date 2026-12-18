@@ -11,17 +11,17 @@ from pathlib import Path
 
 def verify_distribution(path: Path) -> None:
     """逐文件比较发布包与源码资源，防止递归目录或许可证在打包时遗漏。"""
-    root = Path(__file__).resolve().parents[1]
-    resources = root / "mineru/resources/pdf_preview"
-    expected = [*resources.rglob("*"), *(root / "mineru/resources").glob("gradio_*.js")]
+    root = Path(__file__).resolve().parents[1] / "webui"
+    resources = root / "mineru_webui/resources/pdf_preview"
+    expected = [*resources.rglob("*"), *(root / "mineru_webui/resources").glob("gradio_*.js")]
     if path.suffix == ".whl":
         with zipfile.ZipFile(path) as archive:
-            contents = {name: archive.read(name) for name in archive.namelist() if "mineru/resources/" in name}
+            contents = {name: archive.read(name) for name in archive.namelist() if "mineru_webui/resources/" in name}
     else:
         with tarfile.open(path) as archive:
             contents = {}
             for member in archive.getmembers():
-                if member.isfile() and "mineru/resources/" in member.name:
+                if member.isfile() and "mineru_webui/resources/" in member.name:
                     stream = archive.extractfile(member)
                     if stream is not None:
                         contents[member.name.split("/", 1)[1]] = stream.read()

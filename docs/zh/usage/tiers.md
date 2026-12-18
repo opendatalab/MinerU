@@ -11,7 +11,7 @@
 | `standard` | 复杂版面与高质量解析 | 小模型 + VLM |
 | `advanced` | 更高质量需求 | 与 Standard 共用模型与运行环境，投入更多推理计算 |
 
-Flash TXT 读取 DocVortex 提供的逐页版面伪置信度。MinerU 在分数小于 1 且严格小于 `flash.layout_confidence_threshold` 时调用 PP-DocLayoutV2。默认阈值为 `0.90`，可通过解析进程的 `MINERU_FLASH_LAYOUT_CONFIDENCE_THRESHOLD` 覆盖，取值范围为 0–1。命中页采用 PP 的区域、类型和阅读顺序，再回填 PDF 原生内容。推理失败的页保留原生结果。整份文档无命中页，或安装的 DocVortex 未提供分数时，均使用原生版面。
+Flash TXT 读取 DocVortex 提供的逐页版面伪置信度。MinerU 在分数小于 1 且严格小于 `flash.layout_confidence_threshold` 时调用 PP-DocLayoutV4。默认阈值为 `0.90`，可通过解析进程的 `MINERU_FLASH_LAYOUT_CONFIDENCE_THRESHOLD` 覆盖，取值范围为 0–1。命中页采用 PP 的区域、类型和阅读顺序，再回填 PDF 原生内容。推理失败的页保留原生结果。整份文档无命中页，或安装的 DocVortex 未提供分数时，均使用原生版面。
 
 PDF 和图片可选四档。Office、OpenDocument、RTF、EPUB、OFD、HTML/MHTML、CSV/TSV 固定走本地 Flash，整本解析；Python 本地 SDK 调用这些格式时显式传 `tier="flash"`。MHTML 网页归档支持 `.mhtml`、`.mht`，按整份文档解析。纯文本不进入解析，但可由文档库索引和读取。
 
@@ -49,7 +49,13 @@ API 启动 `--tier` 表示开放上限，包含自身和较低档位；`--tier s
 
 有效自动选择可保存到配置；重新测速需将 `model.onnx_device` 改回 auto 并重启。设备变化后旧校准证据不再视为当前性能证据，显式或已保存的 cpu 不会因为后来接入独显而自动改写。首次校准可能下载识别模型；`hardware info` 不触发此过程。
 
-ONNX 栈的 layout、OCR rec、MFR 和 UNet 共用设备选择；普通 OCR det 在 Windows 走 CPU、Linux 可走 WebGPU，印章检测、表格分类和 SLANet Plus 走 CPU。MFR 的 GPU 路径仅处理满 8 批次，其余尾批使用 CPU。UNet 不受旧 `MINERU_TABLE_DEVICE` 覆盖；Torch 栈的表格保留其已有 CPU/CUDA 策略。无需为启用这条 ONNX 路径手动替换为 `onnxruntime-gpu`。
+Windows 上的 Intel DirectML 首次自动校准遇到异常慢的会话初始化时，MinerU 会检查当前进程实际使用的着色器缓存。若确认缓存异常且至少有 100 MiB，MinerU 会将它备份为同目录下的 `<原文件名>.mineru.bak` 并重试一次。两轮共用 15 秒。共用缓存的程序下次运行时可能需要重新编译着色器。
+
+ONNX 栈的版面分析、正文检测（Tiny Det）、表格文本检测（Small Det）、OCR 识别和 MFR 共用设备选择。选中 GPU 时，Windows 使用 DirectML，Linux 使用 WebGPU。印章检测始终使用 CPU。MFR 仅在批次满 8 张时使用 GPU，较小批次使用 CPU。
+
+表格结构模型始终通过 ONNX Runtime 运行。无论小模型使用 Torch 还是 ONNX，只要当前运行时提供可加载的 CUDA EP，UNet、LynxTSR 切分模型和合并头就优先使用 CUDA，并关闭这三个会话的 TF32。无需安装 Torch。设置 `MINERU_TABLE_DEVICE=cpu` 可跳过表格 CUDA，ONNX 栈也遵循 `model.onnx_device=cpu`。
+
+跳过 CUDA 或 CUDA 初始化失败时，Torch 栈的表格结构模型使用 CPU。ONNX 栈的 UNet 和 LynxTSR 切分模型沿用已有的 DirectML、WebGPU 或 CPU 选择，合并头使用 CPU。网格解码始终在 CPU 上完成。
 
 Intel XPU 不会自动选择 LMDeploy。Linux 上安装了支持 XPU 的 vLLM 时优先使用 vLLM，否则回退 llama.cpp；Windows 上使用 llama.cpp。
 

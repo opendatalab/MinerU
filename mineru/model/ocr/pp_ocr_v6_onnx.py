@@ -17,6 +17,8 @@ from __future__ import annotations
 import copy
 import time
 import warnings
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
 from typing import Any, List, Literal, Optional, Tuple, Union
 
@@ -24,7 +26,7 @@ import numpy as np
 from loguru import logger
 from tqdm import tqdm
 
-from ..runtime.onnx import ort_session
+from ..runtime.onnx import DirectMLSession, WebGPUSession, ort_session
 from ..runtime.onnx_rec import REC_IDS_OUTPUT, REC_SCORES_OUTPUT, prepare_rec_model, validate_rec_outputs
 from .._internal.pytorchocr.data.imaug.operators import DetResizeForTest, NormalizeImage
 from .db_postprocess import DBPostProcess
@@ -82,7 +84,7 @@ class TextDetectorONNX:
         use_dilation: bool = False,
         box_type: Literal["quad", "poly"] = "quad",
         intra_op_num_threads: int = 0,
-        model_kind: Literal["ocr_det", "seal_det"] = "ocr_det",
+        model_kind: Literal["ocr_det", "table_det", "seal_det"] = "ocr_det",
     ) -> None:
         """按检测类别选择 ONNX 会话并设置推理参数。"""
         self.session = ort_session(model_path, device, intra_op_num_threads, model_kind=model_kind)
@@ -320,27 +322,60 @@ class TextRecognizerONNX:
             pbar = tqdm(total=img_num, desc=tqdm_desc, disable=not tqdm_enable)
             should_close = True
 
+        batch_num = self.rec_batch_num
+        names = [REC_IDS_OUTPUT, REC_SCORES_OUTPUT]
+
+        def prepare_batch(rows: np.ndarray) -> dict[str, np.ndarray]:
+            """按当前批最宽的行准备输入，保留原有排序和缩放规则。"""
+            ratio = width_list[rows[-1]]
+            images = [self._resize_norm_img(img_list[i], ratio) for i in rows]
+            return {self.input_name: np.stack(images)}
+
+        def decode_batch(outputs: list[np.ndarray], size: int) -> list[tuple[str, float]]:
+            """校验紧凑输出后按批内顺序解码。"""
+            ids, scores = validate_rec_outputs(outputs, batch_size=size, num_classes=len(self.character))
+            return [self._decode(idx, prob) for idx, prob in zip(ids, scores, strict=True)]
+
+        def recognize_batch(rows: np.ndarray) -> list[tuple[str, float]]:
+            """CPU 线程各自准备和解码一批，只共享同一个推理会话。"""
+            return decode_batch(self.session.run(names, prepare_batch(rows)), len(rows))
+
+        def collect(rows: np.ndarray, results: list[tuple[str, float]]) -> None:
+            """只在调用线程回填原始行序并更新进度。"""
+            for idx, result in zip(rows, results, strict=True):
+                rec_res[idx] = result
+            pbar.update(len(rows))
+
+        worker = None
         try:
-            batch_num = self.rec_batch_num
-            for beg in range(0, img_num, batch_num):
-                end = min(img_num, beg + batch_num)
-                batch_indices = indices[beg:end]
-                max_wh_ratio = width_list[batch_indices[-1]]
+            # 以实际会话为准，GPU 初始化回退到 CPU 时也使用双线程。单批不建线程池。
+            gpu = isinstance(self.session, (DirectMLSession, WebGPUSession))
+            if img_num > batch_num and (gpu or self.session.get_providers() == ["CPUExecutionProvider"]):
+                worker = ThreadPoolExecutor(max_workers=1 if gpu else 2, thread_name_prefix="ocr-rec")
 
-                norm_img_batch = []
-                for idx in batch_indices:
-                    norm_img = self._resize_norm_img(img_list[idx], max_wh_ratio)
-                    norm_img_batch.append(norm_img[np.newaxis, ...])
-                batch_tensor = np.concatenate(norm_img_batch, axis=0).astype(np.float32)
-
-                outputs = self.session.run([REC_IDS_OUTPUT, REC_SCORES_OUTPUT], {self.input_name: batch_tensor})
-                ids, scores = validate_rec_outputs(outputs, batch_size=len(batch_indices), num_classes=len(self.character))
-
-                for i, idx in enumerate(batch_indices):
-                    text, conf = self._decode(ids[i], scores[i])
-                    rec_res[idx] = (text, conf)
-                pbar.update(end - beg)
+            # 每次至多提交四批，限制在途任务和临时张量数量。
+            for start in range(0, img_num, batch_num * 4):
+                window = indices[start : start + batch_num * 4]
+                batches = [window[i : i + batch_num] for i in range(0, len(window), batch_num)]
+                if worker is None:
+                    for rows in batches:
+                        collect(rows, recognize_batch(rows))
+                elif gpu:
+                    # DML 和 WebGPU 仅让推理与主线程的预处理重叠，保留原有会话锁。
+                    pending = []
+                    try:
+                        for rows in batches:
+                            pending.append((rows, worker.submit(self.session.run, names, prepare_batch(rows))))
+                    finally:
+                        # 后批预处理失败时也先读取已提交的批次，按原顺序报告首个错误。
+                        for rows, future in pending:
+                            collect(rows, decode_batch(future.result(), len(rows)))
+                else:
+                    for rows, results in zip(batches, worker.map(recognize_batch, batches), strict=True):
+                        collect(rows, results)
         finally:
+            if worker is not None:
+                worker.shutdown(wait=True, cancel_futures=True)
             if should_close:
                 pbar.close()
 
@@ -357,6 +392,8 @@ class PPOCRv6ONNX:
     普通文字和印章分别使用显式检测配置，识别器与字符表共用。
     """
 
+    table_ocr_lock: AbstractContextManager = nullcontext()
+
     def __init__(
         self,
         det_model_path: str,
@@ -370,8 +407,9 @@ class PPOCRv6ONNX:
         rec_batch_num: int = 6,
         intra_op_num_threads: int = 0,
         lang: Literal["ch", "seal"] = "ch",
+        table_ocr: bool = False,
     ) -> None:
-        """按普通文字或印章模式初始化检测与识别模型。"""
+        """按正文、表格或印章用途路由检测器，识别器共用相同的设备选择。"""
         if lang not in {"ch", "seal"}:
             raise ValueError(f"Unsupported ONNX OCR mode: {lang}")
         self.lang = lang
@@ -386,7 +424,7 @@ class PPOCRv6ONNX:
             box_thresh=0.6 if self.is_seal else det_db_box_thresh,
             unclip_ratio=0.5 if self.is_seal else det_db_unclip_ratio,
             box_type="poly" if self.is_seal else "quad",
-            model_kind="seal_det" if self.is_seal else "ocr_det",
+            model_kind="seal_det" if self.is_seal else ("table_det" if table_ocr else "ocr_det"),
             use_dilation=False,
             intra_op_num_threads=intra_op_num_threads,
         )
@@ -418,6 +456,8 @@ class PPOCRv6ONNX:
         tqdm_enable: bool = False,
         tqdm_desc: str = "OCR-rec Predict",
         tqdm_progress_bar: Optional[Any] = None,
+        *,
+        det_boxes: np.ndarray | None = None,
     ) -> List[Optional[List]]:
         """保持统一 OCR 调用协议，并按模式执行检测、裁剪和识别。"""
         assert isinstance(img, (np.ndarray, list, str, bytes))
@@ -428,7 +468,7 @@ class PPOCRv6ONNX:
         img = check_img(img)
         imgs = [img]
 
-        with warnings.catch_warnings():
+        with self.table_ocr_lock, warnings.catch_warnings():
             warnings.simplefilter("ignore", category=RuntimeWarning)
 
             if det and rec:
@@ -436,7 +476,7 @@ class PPOCRv6ONNX:
                 ocr_res: List[Optional[List]] = []
                 for img in imgs:
                     img = preprocess_image(img)
-                    dt_boxes, rec_res = self._det_rec(img, mfd_res)
+                    dt_boxes, rec_res = self._det_rec(img, mfd_res, det_boxes=det_boxes)
                     if (dt_boxes is None or len(dt_boxes) == 0) and not rec_res:
                         ocr_res.append(None)
                         continue
@@ -484,10 +524,14 @@ class PPOCRv6ONNX:
         self,
         img: np.ndarray,
         mfd_res: Optional[List[dict]] = None,
+        *,
+        det_boxes: np.ndarray | None = None,
     ) -> tuple[DetectionBoxes, list[tuple[str, float]]]:
-        """det + crop + rec 的完整流程。"""
+        """复用同一裁图的检测框时仍统一执行排序、裁剪、识别与置信度过滤。"""
         ori_im = img
-        dt_boxes, _elapse = self.text_detector(img)
+        dt_boxes = det_boxes
+        if dt_boxes is None:
+            dt_boxes, _elapse = self.text_detector(img)
         if dt_boxes is None or len(dt_boxes) == 0:
             return np.array([]), []
 
@@ -541,7 +585,6 @@ class PPOCRv6ONNX:
 
 
 if __name__ == "__main__":
-
     import argparse
     import json
 

@@ -10,17 +10,19 @@
 docker build -t mineru:4 -f docker/china/Dockerfile .
 ```
 
-Dockerfile 安装 `mineru[torch]>=4.0,<5`，并复用基础镜像自带的 vLLM。默认镜像使用 vLLM 0.30.0 和 CUDA 13.0。需要 CUDA 12.9 时，注释掉默认的 `FROM` 行，取消 `v0.29.0-cu129` 行的注释，并确保主机驱动支持所选运行时。
+国内和国际 Dockerfile 均使用 vLLM 0.35.0 基础镜像，内含 Python 3.14 和 CUDA 13.2.1。请确认宿主机的 NVIDIA 驱动支持该运行时。构建时安装 `mineru[torch,webui]>=4.0,<5`，预装 WebUI 并复用镜像自带的 vLLM。
+
+仍需 CUDA 12.9 的旧环境可参考 [MinerU 4.4.6 的 Dockerfile](https://github.com/opendatalab/MinerU/blob/mineru-4.4.6-released/docker/china/Dockerfile)，选用 `v0.29.0-cu129` 并将安装版本固定为 `mineru[torch]==4.4.6`。
 
 构建时明确下载 Torch 小模型和 vLLM 原始权重，运行时也固定 `MINERU_MODEL_SMALL_BACKEND=torch`、`MINERU_MODEL_VLM_ENGINE=vllm`。这允许无 GPU 构建机准备正确的权重，实际推理仍需要匹配的 GPU。国内 Dockerfile 使用 ModelScope，国际版本使用 Hugging Face。
 
 ### 镜像版本来源与确认
 
-镜像从包索引安装区间 `mineru[torch]>=4.0,<5`，**不会**安装作为构建上下文的仓库源码；区间安装不随镜像 tag 锁定。即使从开发分支或打过补丁的 checkout 构建，得到的仍是包索引版本镜像；之后用同一 tag 重建也可能装到其他 4.x 版本。两条路径对应不同需求：
+镜像从包索引安装区间 `mineru[torch,webui]>=4.0,<5`，**不会**安装作为构建上下文的仓库源码；区间安装不随镜像 tag 锁定。即使从开发分支或打过补丁的 checkout 构建，得到的仍是包索引版本镜像；之后用同一 tag 重建也可能装到其他 4.x 版本。两条路径对应不同需求：
 
 | 路径 | 版本来源 | 适用场景 |
 | --- | --- | --- |
-| 正式版镜像（`docker/global/Dockerfile`、`docker/china/Dockerfile`） | 包索引区间 `mineru[torch]>=4.0,<5` | 生产部署 |
+| 正式版镜像（`docker/global/Dockerfile`、`docker/china/Dockerfile`） | 包索引区间 `mineru[torch,webui]>=4.0,<5` | 生产部署 |
 | 源码调试容器（正式版镜像 + 挂载 checkout） | 你的工作副本 / 提交 | 验证开发分支、调试、复现补丁 |
 
 先构建区间版本镜像，再读取实际安装版本并添加相应 tag。镜像 tag 本身不固定 pip 的依赖选择：
@@ -31,14 +33,14 @@ MINERU_IMAGE_VERSION=$(docker run --rm mineru:4 python3 -c 'from mineru.version 
 docker tag mineru:4 "mineru:${MINERU_IMAGE_VERSION}"
 ```
 
-需要固定 MinerU 版本时，在所用 Dockerfile 的安装行将 `mineru[torch]>=4.0,<5` 改为经过验证的精确版本，例如 `mineru[torch]==4.1.2`，然后重新构建并核对安装版本。完整可复现构建还需要固定基础镜像 digest 和依赖解析结果。
+需要固定 MinerU 版本时，在所用 Dockerfile 的安装行将 `mineru[torch,webui]>=4.0,<5` 改为经过验证的精确版本，然后重新构建并核对安装版本。完整可复现构建还需要固定基础镜像 digest 和依赖解析结果。
 
 要测试特定源码版本，先构建正式版镜像，再在**源码调试容器**内安装 checkout。它依赖宿主机挂载，不可分发：
 
 ```bash
 docker run --gpus all --shm-size 32g --ipc=host -it \
   -v "$PWD":/src mineru:4 /bin/bash -c \
-  "python3 -m pip install -e '/src[torch]' && mineru-kit parse /src/document.pdf -o /src/document.md"
+  "python3 -m pip install -e '/src[torch,webui]' -e /src/webui && mineru-kit parse /src/document.pdf -o /src/document.md"
 ```
 
 可分发的源码镜像应在构建时复制源码；tag 记录提交 SHA：
@@ -46,7 +48,7 @@ docker run --gpus all --shm-size 32g --ipc=host -it \
 ```dockerfile
 FROM mineru:4
 COPY . /src
-RUN python3 -m pip install "/src[torch]"
+RUN python3 -m pip install "/src[torch,webui]" /src/webui
 ```
 
 替换安装包为其他源码版本后，重新确认镜像内预下载的模型是否仍满足要求：`mineru-kit models verify --tier standard --small-backend torch --vlm-engine vllm` 在模型文件不完整时以非零退出码失败。`verify` 是文件检查，不是推理验收。

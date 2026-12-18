@@ -12,13 +12,13 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from mineru.kit.gradio import GradioDocumentIO, build_gradio_app
-from mineru.kit.gradio.artifacts import RunArtifacts
-from mineru.kit.gradio.client import V1ServerCapabilities
-from mineru.kit.gradio.conversion import ConversionCancelled, ConversionInput, ConversionRun, ConversionSuccess
-from mineru.kit.gradio.conversion_service import ConversionService
-from mineru.kit.gradio.document_io import LocalGradioDocumentIO
-from mineru.kit.gradio.page_range import PdfPageMetadata
+from mineru_webui import GradioDocumentIO, build_gradio_app
+from mineru_webui.artifacts import RunArtifacts
+from mineru_webui.client import V1ServerCapabilities
+from mineru_webui.conversion import ConversionCancelled, ConversionInput, ConversionRun, ConversionSuccess
+from mineru_webui.conversion_service import ConversionService
+from mineru_webui.document_io import LocalGradioDocumentIO
+from mineru_webui.page_range import PdfPageMetadata
 from mineru.parser.base import ParseResult
 from tests.unittest.test_kit_gradio import _middle_json, _pdf_bytes
 

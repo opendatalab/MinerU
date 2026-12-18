@@ -6,6 +6,7 @@ import base64
 import html
 import io
 import json
+import mimetypes
 import re
 import zipfile
 from dataclasses import replace
@@ -22,10 +23,10 @@ from PIL import Image
 from starlette.requests import Request
 
 from mineru.backend.analyze import doc_analyze
-from mineru.kit.gradio import artifacts as artifacts_module
-from mineru.kit.gradio.app import _download_handler, _gradio_public_base_url, build_gradio_app
-from mineru.kit.gradio.artifacts import _prepare_preview_links, persist_parse_result, render_download, render_html_preview
-from mineru.kit.gradio.client import V1ServerCapabilities
+from mineru_webui import artifacts as artifacts_module
+from mineru_webui.app import _download_handler, _gradio_public_base_url, build_gradio_app
+from mineru_webui.artifacts import _prepare_preview_links, persist_parse_result, render_download, render_html_preview
+from mineru_webui.client import V1ServerCapabilities
 from mineru.parser.base import ParseResult
 from mineru.types import BlockType, ChartBlock, ChartBodyBlock, EquationBlock, TableBlock, TableBodyBlock
 from test_kit_gradio import _middle_json
@@ -238,7 +239,10 @@ def test_epub_preview_anchors_stay_in_srcdoc_without_changing_download(tmp_path:
         if download.find(id=heading.get("id")) is None:
             del heading["id"]
     assert preview.body == download.body
-    assert preview.find("script", id="MathJax-script")["src"].startswith("https://")
+    assert preview.find("script", id="MathJax-script")["src"] == f"{public_base}/_mineru/render/mathjax/startup.js"
+    assert "mathjax-newcm" in str(preview.head)
+    assert "jsdelivr.net" not in str(preview.head)
+    assert download.find("script", id="MathJax-script")["src"].endswith("/tex-chtml.js")
     assert preview.find_all("img")
     assert all(image["src"].startswith(f"{public_base}/gradio_api/file=") for image in preview.find_all("img"))
 
@@ -339,13 +343,19 @@ def test_html_public_url_uses_request_context(headers: dict[str, str], root_path
     assert _gradio_public_base_url(gr.Request(request=request)) == expected
 
 
-def test_html_images_are_served_by_gradio(tmp_path: Path) -> None:
-    """通过真实 Gradio 文件路由读取预览中的 PNG，同时检查下载请求没有新增用户输入。"""
+@pytest.mark.parametrize("extension", ["png", "webp"])
+def test_html_images_are_served_by_gradio(tmp_path: Path, extension: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """通过 Gradio 路由读取原图，验证 TeX 下载不会改写预览和其它下载的 WebP。"""
     source = tmp_path / "report.docx"
     source.write_bytes(b"source")
     middle = _middle_json(file_suffix="docx")
     data = _image_bytes("green")
-    middle.pages[0].blocks[1].content[0].image_base64 = "data:image/png;base64," + base64.b64encode(data).decode()
+    if extension == "webp":
+        monkeypatch.delitem(mimetypes.types_map, ".webp", raising=False)
+        with Image.open(io.BytesIO(data)) as image, io.BytesIO() as buffer:
+            image.save(buffer, "WEBP", lossless=True, method=0)
+            data = buffer.getvalue()
+    middle.pages[0].blocks[1].content[0].image_base64 = f"data:image/{extension};base64," + base64.b64encode(data).decode()
     artifacts = persist_parse_result(ParseResult(middle_json=middle), source, output_root=tmp_path / "output", page_range="")
     cap = V1ServerCapabilities("http://unused.test", ("flash",), ("zip",), ("file_id",))
     demo = build_gradio_app(SimpleNamespace(), cap, output_root=tmp_path / "output", enable_example=False)
@@ -354,10 +364,18 @@ def test_html_images_are_served_by_gradio(tmp_path: Path) -> None:
     preview = render_html_preview(artifacts, public_base_url="http://testserver")
     content = BeautifulSoup(preview, "html.parser").iframe["srcdoc"]
     url = BeautifulSoup(content, "html.parser").img["src"]
+    assert url.endswith(f"/images/page_0_image_1.{extension}")
+    with zipfile.ZipFile(render_download(artifacts.as_state(), "latex")) as archive:
+        assert set(archive.namelist()) == {"report.tex", "images/page_0_image_1.png"}
+        assert b"images/page_0_image_1.png" in archive.read("report.tex")
+        with Image.open(io.BytesIO(archive.read("images/page_0_image_1.png"))) as image:
+            assert image.format == "PNG" and image.getpixel((0, 0)) == (0, 128, 0)
+    with zipfile.ZipFile(render_download(artifacts.as_state(), "markdown")) as archive:
+        assert archive.read(f"images/page_0_image_1.{extension}") == data
     with TestClient(app) as client:
         response = client.get(url)
         assert response.status_code == 200
-        assert response.headers["content-type"] == "image/png"
+        assert response.headers["content-type"] == f"image/{extension}"
         assert response.content == data
     output = next(component for component in demo.blocks.values() if "mineru-markdown-output" in (component.elem_classes or []))
     assert isinstance(output, gr.HTML)

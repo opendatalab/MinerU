@@ -13,6 +13,8 @@ from typing import TYPE_CHECKING
 
 from filelock import FileLock
 
+from .._release import installed_onnx_sha
+
 if TYPE_CHECKING:
     import numpy as np
 
@@ -102,8 +104,13 @@ def prepare_rec_model(model_path: str, *, cache_dir: Path | None = None) -> Comp
         from ...config import get_config
 
         cache_dir = Path(get_config().model.base_dir).expanduser() / ".derived" / "ocr-rec"
-    source = Path(model_path).read_bytes()
-    source_sha = hashlib.sha256(source).hexdigest()
+    path = Path(model_path)
+    # 发布模型按清单定位派生图，独立传入的模型仍以实际文件内容为准。
+    source_sha = installed_onnx_sha(path)
+    source = None
+    if source_sha is None:
+        source = path.read_bytes()
+        source_sha = hashlib.sha256(source).hexdigest()
     target = cache_dir / f"{REC_OUTPUT_FORMAT}-{source_sha}.onnx"
     manifest = target.with_suffix(".json")
     cache_dir.mkdir(parents=True, exist_ok=True)
@@ -115,18 +122,32 @@ def prepare_rec_model(model_path: str, *, cache_dir: Path | None = None) -> Comp
                 and info["source_sha256"] == source_sha
                 and isinstance(info["num_classes"], int)
                 and info["num_classes"] >= 2
-                and hashlib.sha256(target.read_bytes()).hexdigest() == info["model_sha256"]
+                and target.is_file()
+                and target.stat().st_size == info["model_size"]
+                and isinstance(info["model_sha256"], str)
+                and len(info["model_sha256"]) == 64
+                and (source is None or hashlib.sha256(target.read_bytes()).hexdigest() == info["model_sha256"])
             ):
                 return CompactRecModel(str(target), info["num_classes"], source_sha, info["model_sha256"])
         except (OSError, ValueError, KeyError, TypeError):
             pass
+        if source is None:
+            source = path.read_bytes()
+            if hashlib.sha256(source).hexdigest() != source_sha:
+                raise ValueError(f"Invalid OCR model checksum: {path}")
         derived, classes = _reduce_graph(source)
         derived_sha = hashlib.sha256(derived).hexdigest()
         _atomic_write(target, derived)
         _atomic_write(
             manifest,
             json.dumps(
-                {"format": REC_OUTPUT_FORMAT, "source_sha256": source_sha, "model_sha256": derived_sha, "num_classes": classes}
+                {
+                    "format": REC_OUTPUT_FORMAT,
+                    "source_sha256": source_sha,
+                    "model_sha256": derived_sha,
+                    "model_size": len(derived),
+                    "num_classes": classes,
+                }
             ).encode("utf-8"),
         )
     return CompactRecModel(str(target), classes, source_sha, derived_sha)

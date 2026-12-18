@@ -35,9 +35,9 @@ from mineru.doclib.services.cleanup_svc import CleanupService
 from mineru.doclib.services.config_svc import ConfigService
 from mineru.errors import InvalidRequestError, MineruError
 from mineru.integrations.docvortex import MinerUMetadata, with_mineru_metadata
-from mineru.kit.gradio.conversion import ConversionFailure, ConversionInput, ConversionRun, ConversionSuccess
-from mineru.kit.gradio.conversion_service import ConversionService
-from mineru.kit.gradio.sources import PreparedSource, prepare_source
+from mineru_webui.conversion import ConversionFailure, ConversionInput, ConversionRun, ConversionSuccess
+from mineru_webui.conversion_service import ConversionService
+from mineru_webui.sources import PreparedSource, prepare_source
 from mineru.parser import MinerUParser, ParseResult
 from mineru.parser.api_client import _V1APIError, _parse_result_from_zip_bytes
 from mineru.parser.pagination import (
@@ -468,7 +468,7 @@ def test_gradio_caps_the_previewed_document(tmp_path: Path, ext: str) -> None:
 @pytest.mark.parametrize("selection", ["", "2"])
 def test_gradio_preview_uses_server_pagination(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, selection: str) -> None:
     """WebUI 关闭分页、V1 开启分页时，整本和局部选区都预览服务端实际解析的切片。"""
-    from mineru.kit.gradio.conversion_ui import build_conversion_receipt
+    from mineru_webui.conversion_ui import build_conversion_receipt
 
     path = tmp_path / "server-split.pdf"
     path.write_bytes(_pdf(mixed=bool(selection)))
@@ -958,7 +958,7 @@ def _failed_image_browser_state(path: Path, receipt_json: str, *, node: str) -> 
     """
     result = subprocess.run(
         [node, "-e", script, str(path)],
-        cwd=Path(__file__).resolve().parents[2] / "mineru" / "resources",
+        cwd=Path(__file__).resolve().parents[2] / "webui" / "mineru_webui" / "resources",
         input=receipt_json,
         text=True,
         encoding="utf-8",
@@ -975,7 +975,7 @@ def test_gradio_browser_page_metadata_uses_prepared_source(
     tmp_path: Path, name: str, pages: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """就绪回执绑定原上传身份，优先复用已知页数并传递准备错误。"""
-    from mineru.kit.gradio.document_io import LocalGradioDocumentIO
+    from mineru_webui.document_io import LocalGradioDocumentIO
     from test_kit_gradio_conversion import _application, _callback
 
     path = tmp_path / name

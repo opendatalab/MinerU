@@ -9,8 +9,8 @@ import gradio as gr
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from mineru.kit.gradio.epub_preview import register_epub_preview_resources
-from mineru.kit.gradio.i18n import MESSAGES
+from mineru_webui.epub_preview import register_epub_preview_resources
+from mineru_webui.i18n import MESSAGES
 
 
 def test_epub_preview_static_routes_are_local_and_complete(tmp_path: Path) -> None:

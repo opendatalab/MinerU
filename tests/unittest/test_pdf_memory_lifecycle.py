@@ -49,10 +49,10 @@ def _window_probe(monkeypatch: pytest.MonkeyPatch, failure: str = "") -> SimpleN
         fail_at("layout")
         return [[{"label": "table", "bbox": [0, 0, 20, 20]}]]
 
-    def collect(layouts: list[list[dict[str, Any]]], arrays: list[np.ndarray]) -> list[dict[str, Any]]:
+    def collect(layouts: list[list[dict[str, Any]]], arrays: list[np.ndarray], *, use_ocr_crop: bool) -> list[dict[str, Any]]:
         """只用弱引用观察独立页图数组及由真实函数产生的表格裁图。"""
         probe.arrays.extend(weakref.ref(array) for array in arrays)
-        items = original_collect(layouts, arrays)
+        items = original_collect(layouts, arrays, use_ocr_crop=use_ocr_crop)
         probe.crops.extend(weakref.ref(item["table_img"]) for item in items)
         return items
 

@@ -10,8 +10,8 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from mineru.kit.gradio.app import build_gradio_app
-from mineru.kit.gradio.client import V1ServerCapabilities
+from mineru_webui.app import build_gradio_app
+from mineru_webui.client import V1ServerCapabilities
 
 
 def test_upload_frontend_lifecycle() -> None:

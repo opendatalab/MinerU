@@ -18,8 +18,8 @@ from typer.testing import CliRunner as TyperRunner
 
 from mineru.kit.commands.api_server import main as standalone_main
 from mineru.kit.main import app as kit_app
-from mineru.kit.gradio.app import build_gradio_app
-from mineru.kit.gradio.client import ManagedLocalRouter, V1ArtifactClient
+from mineru_webui.app import build_gradio_app
+from mineru_webui.client import ManagedLocalRouter, V1ArtifactClient
 from mineru.model.runtime import tier_recommendation
 from mineru.parser import api_server
 from mineru.parser.server_tiers import parse_server_tier

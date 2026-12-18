@@ -108,14 +108,17 @@ LaTeX 固定使用共享 planner 的 DEFAULT 连续语义：隐藏页面辅助�
 document-wide target；Index 与 fragment 链接只跳转到真实目标。普通文字、样式、代码、metadata、
 链接和路径均执行 TeX 转义；MiddleJson 中不含外层定界符的行内/行间 LaTeX 公式按原始内容输出。
 
-图片只引用 `png`、`jpg/jpeg` 或 `pdf` 的安全 `image_path`。`asset_base_path` 相对于实际编译目录
+PDF 解析生成的常规截图和表格内裁图默认使用无损 WebP。Tasks 和 WebUI 导出 LaTeX 包时，
+会把这些 WebP 转成 PNG 并更新 TeX 引用。同一任务同时请求 `default` 和 `latex` 时，
+Markdown 和 JSON 仍引用原始 WebP，压缩包内同时保留两种素材。
+
+只返回源码的 `render_latex()` 只引用 `png`、`jpg/jpeg` 或 `pdf` 的安全 `image_path`。`asset_base_path` 相对于实际编译目录
 拼接 sidecar；renderer 不复制图片。data URI、远程 URL、缺失路径和 XeLaTeX 不支持的格式会输出
 可见替代信息，远程 URL 保留为链接。HTML table 使用 `longtable`，支持 `rowspan/colspan`、嵌套表、
 富文本、公式、链接和相对图片；结构无效时依次回退表格图片、可见文本与占位。
 
 renderer 不执行生成的源码。裸公式属于保真通道，可能包含任意 TeX 指令；来自不可信文档的 `.tex`
-必须在隔离环境中以禁用 Shell Escape 的方式编译。该能力只属于严格 `mineru.render` 公共面，不新增
-ParseResult 方法，也不迁移 CLI、API、doclib 或 parse-job `output_formats`。
+必须在隔离环境中以禁用 Shell Escape 的方式编译。
 
 ## 可编辑 DOCX
 

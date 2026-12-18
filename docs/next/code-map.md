@@ -21,7 +21,7 @@
 | `mineru/doclib/background/` | ingest、parse、scan/watch、设备监测、服务健康检查、compaction 与 telemetry flush |
 | `mineru/kit/router/` | 多 worker 调度、认证、源缓存、结果路由及租约 |
 | `mineru/kit/file_parse/` | Tasks 同步包装、SQLite 恢复记录和附件传输 |
-| `mineru/kit/gradio/` | UI 构建、转换编排、document_io、素材与预览；由配置的 API 提供解析能力 |
+| `webui/mineru_webui/` | UI 构建、转换编排、document_io、素材与预览；由配置的 API 提供解析能力 |
 | `mineru/config.py`、`errors.py` | 惰性配置加载、来源信息与内部 CLI/Doclib 错误分类 |
 
 ## 本地文档库调用链

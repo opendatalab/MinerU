@@ -11,7 +11,7 @@ const document = {
     addEventListener(type, fn, capture) { assert.equal(type, 'load'); assert.equal(capture, true); listeners.add(fn); },
     removeEventListener(type, fn, capture) { assert.equal(type, 'load'); assert.equal(capture, true); listeners.delete(fn); },
 };
-const script = fs.readFileSync(path.join(__dirname, '../../mineru/resources/gradio_conversion.js'), 'utf8');
+const script = fs.readFileSync(path.join(__dirname, '../../webui/mineru_webui/resources/gradio_conversion.js'), 'utf8');
 const invoke = vm.runInNewContext(`(${script})`, {
     window, crypto, console: { info(...args) { logs.push(args); } }, document,
 });

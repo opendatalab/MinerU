@@ -9,9 +9,9 @@ import subprocess
 import pytest
 from bs4 import BeautifulSoup
 
-from mineru.kit.gradio.artifacts import persist_parse_result, render_html_preview, render_download
-from mineru.kit.gradio.conversion_service import _prepare_preview
-from mineru.kit.gradio.sources import prepare_source
+from mineru_webui.artifacts import persist_parse_result, render_html_preview, render_download
+from mineru_webui.conversion_service import _prepare_preview
+from mineru_webui.sources import prepare_source
 from mineru.parser.base import ParseResult
 from test_kit_gradio import _middle_json, _pdf_bytes
 

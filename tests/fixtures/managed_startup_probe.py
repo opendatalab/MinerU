@@ -72,7 +72,7 @@ def main() -> None:
     if role == "worker":
         run_worker(int(port), Path(marker), mode)
         return
-    from mineru.kit.gradio.managed_router import main as router_main
+    from mineru_webui.managed_router import main as router_main
     from mineru.kit.router.workers import ManagedLocalWorker
 
     def command(worker: ManagedLocalWorker, worker_port: int, upload_dir: Path) -> list[str]:

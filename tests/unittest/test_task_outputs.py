@@ -21,6 +21,7 @@ from test_task_api import HTML, _submit, _terminal, _upload, service as task_ser
 
 from mineru.parser import api_server
 from mineru.parser.base import ParseResult
+from mineru.parser.task_outputs import build_task_output
 from mineru.types import (
     EquationBlock,
     ImageBlock,
@@ -40,12 +41,13 @@ COMBINATIONS = [
 ]
 
 
-def _illustrated_result() -> tuple[ParseResult, bytes]:
+def _illustrated_result(image_format: str = "png") -> tuple[ParseResult, bytes]:
     """构造同时包含正文图、表格内图片和公式的严格语义结果。"""
     buffer = io.BytesIO()
-    Image.new("RGB", (12, 8), (20, 80, 150)).save(buffer, format="PNG")
-    png = buffer.getvalue()
-    uri = "data:image/png;base64," + base64.b64encode(png).decode()
+    with Image.new("RGB", (12, 8), (20, 80, 150)) as image:
+        image.save(buffer, format=image_format, **({"lossless": True, "method": 0} if image_format == "webp" else {}))
+    data = buffer.getvalue()
+    uri = f"data:image/{image_format};base64," + base64.b64encode(data).decode()
     middle = MiddleJson(
         pages=[
             PageInfo(
@@ -76,7 +78,28 @@ def _illustrated_result() -> tuple[ParseResult, bytes]:
         metadata={"file_suffix": "docx", "producer": {"name": "mineru", "version": "test"}},
         extensions={"mineru": {"tier": "flash", "parse_mode": "txt"}},
     )
-    return ParseResult(middle_json=middle), png
+    return ParseResult(middle_json=middle), data
+
+
+@pytest.mark.parametrize("include_default", [False, True])
+def test_latex_converts_webp_without_changing_default_assets(tmp_path: Path, include_default: bool) -> None:
+    """TeX 单独下载只含 PNG，混合包同时保留默认正文及表内原始 WebP。"""
+    result, webp = _illustrated_result("webp")
+    original = result.middle_json.model_dump_json()
+    path = build_task_output(result, ["default", "latex"] if include_default else ["latex"], tmp_path)
+    with zipfile.ZipFile(path) as archive:
+        tex = archive.read("document.tex").decode()
+        assert ".webp" not in tex and "image unavailable" not in tex
+        for stem in ("images/page_0_image_1", "images/page_0_table_image_2_1"):
+            assert f"{stem}.png" in tex
+            with Image.open(io.BytesIO(archive.read(f"{stem}.png"))) as image:
+                assert image.format == "PNG" and image.getpixel((0, 0)) == (20, 80, 150)
+            assert (f"{stem}.webp" in archive.namelist()) == include_default
+            if include_default:
+                assert archive.read(f"{stem}.webp") == webp
+                assert f"{stem}.webp" in archive.read("middle_json.json").decode()
+                assert f"{stem}.webp" in archive.read("markdown.md").decode()
+    assert result.middle_json.model_dump_json() == original
 
 
 def _check_html(content: bytes, png: bytes) -> None:

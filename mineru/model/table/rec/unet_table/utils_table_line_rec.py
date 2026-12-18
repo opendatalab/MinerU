@@ -34,6 +34,14 @@ class ConnectedComponent:
             self._coords = np.column_stack((ys + min_row, xs + min_col))
         return self._coords
 
+    def rectangle_points(self) -> np.ndarray:
+        """按行保留每段的左右端点，省去不影响凸包的内部像素，保持原来的扫描顺序。"""
+        top, left, bottom, right = self.bbox
+        mask = self._labels[top:bottom, left:right] == self._label_id
+        mask[:, 1:-1] &= ~(mask[:, :-2] & mask[:, 2:])
+        ys, xs = np.nonzero(mask)
+        return np.column_stack((xs + left, ys + top))
+
 
 def _iter_connected_component_coords(binary_mask: np.ndarray) -> Iterator[ConnectedComponent]:
     """用共享数值内核提取 8 连通域，避免构造旧版 region 对象带来的额外开销。"""
@@ -378,7 +386,7 @@ def min_area_rect_box_from_components(components, flag=True, W=0, H=0, filtersma
     for component in components:
         if component.bbox_area > H * W * 3 / 4:  # 过滤大的单元格
             continue
-        rect = minimum_rectangle(component.coords[:, ::-1])
+        rect = minimum_rectangle(component.rectangle_points())
 
         box = rectangle_corners(rect)
         box = box.reshape((8,)).tolist()

@@ -38,10 +38,9 @@ classifiers = [
     "Programming Language :: Python :: 3.14",
 ]
 dependencies = [
-    "docvortex>=0.8.8,<0.9",
-    "gradio>=6.21,<7",
+    "docvortex>=0.8.13,<0.9",
     "mineru[torch] ; sys_platform == 'darwin' and platform_machine == 'arm64'",
-    "mineru-vl-utils>=2.0.9,<3",
+    "mineru-vl-utils>=2.1.0,<3",
     "mineru-llama-cpp>=0.2.1,<1",
     "click>=8.1.7",
     "loguru>=0.7.2",
@@ -49,7 +48,7 @@ dependencies = [
     "tqdm>=4.67.1",
     "requests",
     "httpx",
-    "pillow>=11.0.0",
+    "pillow>=13.0.0",
     "pypdfium2>=5.13.0,<6",
     "PyYAML>=6.0.1,<7",
     "packaging",
@@ -58,8 +57,6 @@ dependencies = [
     "filelock>=3.0.0",
     "json-repair>=0.46.2",
     "openai>=1.70.0,<3",
-    "beautifulsoup4>=4.13.5,<5",
-    "tinycss2>=1.5.1,<2",
     "aiosqlite>=0.20.0,<1",
     "watchfiles>=1.0.0,<2",
     "fastapi",
@@ -73,6 +70,7 @@ dependencies = [
     "jieba>=0.42.1",
     "onnx>=1.20.1,<2",
     "onnxruntime-directml>=1.24.4,<2 ; sys_platform == 'win32' and (platform_machine == 'AMD64' or platform_machine == 'amd64' or platform_machine == 'x86_64')",
+    "psutil>=5.9.8 ; sys_platform == 'win32' and (platform_machine == 'AMD64' or platform_machine == 'amd64' or platform_machine == 'x86_64')",
     "onnxruntime>=1.24.4,<2 ; sys_platform != 'win32' or (platform_machine != 'AMD64' and platform_machine != 'amd64' and platform_machine != 'x86_64')",
     "onnxruntime-ep-webgpu>=0.4.0,<1 ; sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64')",
     "ftfy>=6.3.1,<7",
@@ -86,6 +84,7 @@ dev = [
     "lxml-stubs",
 ]
 test = [
+    "psutil>=5.9.8",
     "pypdf>=5.6.0",
     "reportlab",
     "lxml>=4.0.0,<7.0.0",
@@ -99,18 +98,21 @@ torch = [
     "torch>=2.14.0,<3 ; sys_platform == 'darwin' and platform_machine == 'arm64'",
     "torch>=2.7.0,<3 ; sys_platform != 'darwin' or platform_machine != 'arm64'",
     "torchvision",
-    "transformers>=5.10.1,<6",
+    "transformers>=5.25.1,<6",
     "accelerate>=1.5.1",
     "safetensors>=0.4.0,<1",
 ]
 full = [
     "mineru[torch]",
-    "vllm>=0.29.0,<0.31.0 ; sys_platform == 'linux'",
+    "vllm>=0.35.0,<0.36.0 ; sys_platform == 'linux'",
     "lmdeploy>=0.17.0,<0.19 ; sys_platform == 'win32'",
     "qwen-vl-utils>=0.0.14,<1 ; sys_platform == 'win32'",
 ]
+webui = [
+    "mineru-webui==4.4.6",
+]
 all = [
-    "mineru[full]",
+    "mineru[full,webui]",
 ]
 
 [project.urls]
@@ -133,18 +135,20 @@ mineru-api = "mineru.kit.commands.api_server:main"
 version = { attr = "mineru.version.__version__" }
 
 [tool.setuptools.packages.find]
-include = ["mineru*"]
+include = ["mineru", "mineru.*"]
 namespaces = false
 
 [tool.setuptools.package-data]
+"mineru.model" = ["data/*.json", "data/plus_m.zip"]
 "mineru" = ["resources/**"]
-"mineru.kit.gradio._vendor.ofd2html" = ["LICENSE", "UPSTREAM.md"]
 "mineru.doclib.migrations" = ["*.sql"]
 "mineru.model._internal.pytorchocr.utils" = ["resources/**"]
 "mineru.model.ocr" = ["data/*.txt"]
+"mineru.model.table.rec.lynxtsr" = ["LICENSE", "NOTICE"]
 
 [tool.setuptools]
-include-package-data = true
+# 仅打包上面显式声明的运行时文件，避免将工作区的 WebUI 资源混入核心包。
+include-package-data = false
 zip-safe = false
 
 [tool.pytest.ini_options]

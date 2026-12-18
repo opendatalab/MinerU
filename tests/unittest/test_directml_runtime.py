@@ -21,12 +21,31 @@ from mineru.model.runtime.windows_gpu import GpuAdapter
 
 
 @pytest.mark.parametrize(
+    ("kind", "use_dml"),
+    [("lynxtsr_splitter", True), ("lynxtsr_splitter", False), ("unet", True), ("lynxtsr_head", False)],
+)
+def test_only_directml_lynxtsr_splitter_fixes_canvas_batch(monkeypatch: pytest.MonkeyPatch, kind: str, use_dml: bool) -> None:
+    """只对 DirectML 切分网络的画布批量施加约束，其他模型及 CPU 保持动态。"""
+    adapter = GpuAdapter(1, "luid", "gpu", 0x10DE, 1, 0) if use_dml else None
+    opts = Mock(intra_op_num_threads=0, inter_op_num_threads=0)
+    providers = ["DmlExecutionProvider", "CPUExecutionProvider"] if use_dml else ["CPUExecutionProvider"]
+    native = Mock(get_providers=lambda: providers)
+    monkeypatch.setattr(onnx.ort, "get_available_providers", lambda: providers)
+    monkeypatch.setattr(onnx.ort, "InferenceSession", Mock(return_value=native))
+    onnx.create_ort_session("model.onnx", adapter=adapter, model_kind=kind, sess_options=opts)
+    if use_dml and kind == "lynxtsr_splitter":
+        opts.add_free_dimension_override_by_name.assert_called_once_with("DynamicDimension.0", 1)
+    else:
+        opts.add_free_dimension_override_by_name.assert_not_called()
+
+
+@pytest.mark.parametrize(
     ("vendor", "enabled"),
     [
-        (0x8086, [False, True, False, False]),
-        (0x1002, [True, True, True, True]),
-        (0x10DE, [True, True, False, False]),
-        (0xFFFF, [None, None, None, None]),
+        (0x8086, [False, True, False, False, False, False]),
+        (0x1002, [True, True, True, True, False, False]),
+        (0x10DE, [True, True, False, False, False, False]),
+        (0xFFFF, [None, None, None, None, None, None]),
     ],
 )
 def test_vendor_presets_and_actual_index(monkeypatch: pytest.MonkeyPatch, vendor: int, enabled: list[bool | None]) -> None:
@@ -35,7 +54,7 @@ def test_vendor_presets_and_actual_index(monkeypatch: pytest.MonkeyPatch, vendor
     native = SimpleNamespace(get_providers=lambda: ["DmlExecutionProvider", "CPUExecutionProvider"], disable_fallback=Mock())
     factory = Mock(return_value=native)
     monkeypatch.setattr(onnx.ort, "InferenceSession", factory)
-    for kind, preset in zip(("layout", "mfr", "ocr_rec", "unet"), enabled):
+    for kind, preset in zip(("layout", "mfr", "ocr_rec", "unet", "ocr_det", "table_det"), enabled, strict=True):
         session = onnx.create_ort_session("test.onnx", adapter=adapter, model_kind=kind)
         assert isinstance(session, onnx.DirectMLSession)
         kwargs = factory.call_args.kwargs
@@ -44,24 +63,41 @@ def test_vendor_presets_and_actual_index(monkeypatch: pytest.MonkeyPatch, vendor
         assert options.get("disable_metacommands") == (None if preset is None else "false" if preset else "true")
         assert not kwargs["sess_options"].enable_mem_pattern
         assert kwargs["sess_options"].execution_mode == onnx.ort.ExecutionMode.ORT_SEQUENTIAL
-    assert native.disable_fallback.call_count == 4
+    assert native.disable_fallback.call_count == len(enabled)
 
 
 def test_cpu_models_do_not_select_gpu(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(onnx, "sys", SimpleNamespace(platform="win32"))
     select = Mock(side_effect=AssertionError("selection"))
     factory = Mock(return_value=SimpleNamespace(get_providers=lambda: ["CPUExecutionProvider"]))
     monkeypatch.setattr(get_config().model, "small_backend", "onnx")
     monkeypatch.setattr(onnx_device, "resolve_onnx_device", select)
     monkeypatch.setattr(onnx.ort, "InferenceSession", factory)
-    for kind in ("", "ocr_det", "seal_det", "table", "mfr_tail_cpu"):
+    for kind in ("", "seal_det", "table", "mfr_tail_cpu"):
         onnx.ort_session("test.onnx", model_kind=kind)
     select.assert_not_called()
     assert all(call.kwargs["providers"] == onnx.ort_providers() for call in factory.call_args_list)
 
 
+@pytest.mark.parametrize("use_gpu", [True, False])
+@pytest.mark.parametrize("kind", ["ocr_det", "table_det"])
+def test_text_det_uses_shared_selection(monkeypatch: pytest.MonkeyPatch, use_gpu: bool, kind: str) -> None:
+    """正文和表格检测复用已选设备，印章检测始终留在 CPU。"""
+    adapter = GpuAdapter(2, "luid", "gpu", 0x8086, 1, 0)
+    selection = OnnxSelection("gpu", adapter, "configured_gpu", "dml") if use_gpu else OnnxSelection()
+    resolve = Mock(return_value=SimpleNamespace(selection=selection))
+    monkeypatch.setattr(onnx, "resolve_model_device", resolve)
+    session = Mock()
+    monkeypatch.setattr(onnx, "create_ort_session", session)
+    onnx.ort_session("det.onnx", model_kind=kind)
+    assert session.call_args.kwargs["adapter"] == (adapter if use_gpu else None)
+    assert session.call_args.kwargs["model_kind"] == kind
+    onnx.ort_session("seal.onnx", model_kind="seal_det")
+    assert session.call_args.kwargs["adapter"] is None
+    resolve.assert_called_once()
+
+
 @pytest.mark.parametrize("failure", ["unavailable", "exception", "silent"])
-@pytest.mark.parametrize("kind", ["layout", "unet"])
+@pytest.mark.parametrize("kind", ["layout", "unet", "ocr_det", "table_det"])
 def test_production_fallback_does_not_save_gpu(monkeypatch: pytest.MonkeyPatch, failure: str, kind: str) -> None:
     adapter = with_gpu_classification(GpuAdapter(1, "id", "gpu", 0x8086, 1, 0), classify_d3d12_gpu(False))
     cpu = SimpleNamespace(get_providers=lambda: ["CPUExecutionProvider"])

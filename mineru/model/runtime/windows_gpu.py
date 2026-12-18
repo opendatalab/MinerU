@@ -68,8 +68,8 @@ class _CloseAdapter(C.Structure):
     _fields_ = [("handle", C.c_uint32)]
 
 
-def _pci_address(luid: _Luid) -> PciAddress:
-    """以 DXGI LUID 查询同一适配器的物理 PCI 地址，不加载任何推理后端。"""
+def _query_adapter_info(luid: _Luid, query_type: int, output: _AdapterAddress | C.c_uint32) -> None:
+    """按 DXGI LUID 查询内核适配器信息，查询失败也要关闭临时句柄。"""
     library = C.WinDLL("gdi32", use_last_error=True)
     open_adapter = library.D3DKMTOpenAdapterFromLuid
     open_adapter.argtypes, open_adapter.restype = [C.POINTER(_OpenAdapterFromLuid)], C.c_int32
@@ -79,19 +79,37 @@ def _pci_address(luid: _Luid) -> PciAddress:
     close_adapter.argtypes, close_adapter.restype = [C.POINTER(_CloseAdapter)], C.c_int32
 
     def check_status(status: int) -> None:
+        """将失败的 NTSTATUS 保留为可诊断的系统错误。"""
         if status < 0:
-            raise OSError(f"Windows GPU PCI query failed: NTSTATUS=0x{status & 0xFFFFFFFF:08x}")
+            raise OSError(f"Windows GPU query {query_type} failed: NTSTATUS=0x{status & 0xFFFFFFFF:08x}")
 
     opened = _OpenAdapterFromLuid(luid, 0)
     check_status(open_adapter(C.byref(opened)))
     try:
-        address = _AdapterAddress()
-        # KMTQAITYPE_ADAPTERADDRESS = 6; Windows 不提供 PCI domain，不能自行补零。
-        query = _QueryAdapterInfo(opened.handle, 6, C.addressof(address), C.sizeof(address))
+        query = _QueryAdapterInfo(opened.handle, query_type, C.addressof(output), C.sizeof(output))
         check_status(query_adapter(C.byref(query)))
-        return PciAddress(address.bus, address.device, function=address.function)
     finally:
         check_status(close_adapter(C.byref(_CloseAdapter(opened.handle))))
+
+
+def _pci_address(luid: _Luid) -> PciAddress:
+    """查询物理 PCI 地址，Windows 不提供 PCI domain，不能自行补零。"""
+    address = _AdapterAddress()
+    _query_adapter_info(luid, 6, address)  # KMTQAITYPE_ADAPTERADDRESS
+    return PciAddress(address.bus, address.device, function=address.function)
+
+
+def _is_integrated_renderer(luid: _Luid) -> bool:
+    """查询显示适配器背后的渲染设备，只采信明确的硬件集显标志。"""
+    flags = C.c_uint32()
+    try:
+        _query_adapter_info(luid, 57, flags)  # KMTQAITYPE_ADAPTERTYPE_RENDER
+    except (OSError, AttributeError):
+        return False
+    # D3DKMT_ADAPTERTYPE：要求 RenderSupported 和 HybridIntegrated，排除软件、独显及半虚拟设备。
+    required = (1 << 0) | (1 << 5)
+    excluded = (1 << 2) | (1 << 4) | (1 << 7)
+    return flags.value & (required | excluded) == required
 
 
 class _Description(C.Structure):
@@ -169,8 +187,18 @@ def _architecture(adapter: C.c_void_p, create: Any, *, classify: bool = True) ->
         _release(device)
 
 
+def _probe_adapter(adapter: C.c_void_p, create: Any, luid: _Luid, *, classify: bool = True) -> tuple[bool, GpuClassification]:
+    """已确认的集显只验证 D3D12 支持；其余适配器沿用 UMA 查询，不猜测独显。"""
+    integrated = classify and _is_integrated_renderer(luid)
+    supported, uma = _architecture(adapter, create, classify=classify and not integrated)
+    if integrated and supported:
+        # HybridIntegrated 只描述类型，没有查询 UMA 时保持统一内存字段未知。
+        return True, GpuClassification(kind="integrated", kind_source="d3dkmt")
+    return supported, classify_d3d12_gpu(uma)
+
+
 def discover_gpus(*, classify: bool = True) -> tuple[GpuAdapter, ...]:
-    """Discover D3D12 hardware; configured GPU mode only needs capability and DXGI performance order."""
+    """按 DXGI 性能顺序发现可用设备，已配置 GPU 时仅检查 D3D12 支持。"""
     if sys.platform != "win32":
         return ()
     dxgi = C.WinDLL("dxgi", use_last_error=True)
@@ -216,7 +244,7 @@ def discover_gpus(*, classify: bool = True) -> tuple[GpuAdapter, ...]:
                 if desc.flags & 2:
                     continue
                 # Old factories lack performance ordering, so classify to retain discrete-GPU priority.
-                supported, uma = _architecture(adapter, create_device, classify=classify or not modern)
+                supported, classification = _probe_adapter(adapter, create_device, desc.luid, classify=classify or not modern)
                 if supported:
                     luid = _luid(desc)
                     rows.append(
@@ -230,7 +258,7 @@ def discover_gpus(*, classify: bool = True) -> tuple[GpuAdapter, ...]:
                                 ranks.get(luid, index),
                                 dedicated_memory_bytes=desc.video_memory,
                             ),
-                            classify_d3d12_gpu(uma),
+                            classification,
                         )
                     )
             finally:
@@ -280,7 +308,7 @@ def inspect_gpus() -> list[dict[str, Any]]:
                 desc = _description(adapter)
                 if desc.flags & 2:
                     continue
-                supported, uma = _architecture(adapter, create_device)
+                supported, classification = _probe_adapter(adapter, create_device, desc.luid)
                 pci_address, pci_error = None, None
                 try:
                     pci_address = _pci_address(desc.luid)
@@ -295,7 +323,7 @@ def inspect_gpus() -> list[dict[str, Any]]:
                         "pci_address": asdict(pci_address) if pci_address is not None else None,
                         "pci_error": pci_error,
                         "d3d12_available": supported,
-                        **asdict(classify_d3d12_gpu(uma)),
+                        **asdict(classification),
                         "dedicated_memory_bytes": desc.video_memory,
                         "shared_memory_bytes": desc.shared_memory,
                     }

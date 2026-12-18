@@ -18,10 +18,10 @@ from typer.testing import CliRunner
 
 from mineru.errors import InvalidRequestError
 from mineru.filetypes import FLASH_ONLY_PARSE_EXTENSIONS, IMAGE_EXTENSIONS, TIERED_PARSE_EXTENSIONS
-from mineru.kit.gradio import app as gradio_app
-from mineru.kit.gradio.i18n import MESSAGES
-from mineru.kit.gradio import page_range as ranges
-from mineru.kit.gradio.client import V1ArtifactError, V1ServerCapabilities
+from mineru_webui import app as gradio_app
+from mineru_webui.i18n import MESSAGES
+from mineru_webui import page_range as ranges
+from mineru_webui.client import V1ArtifactError, V1ServerCapabilities
 from mineru.kit.main import app
 from docvortex.document.pdf.pdfium import _pdfium_lock
 
@@ -377,7 +377,7 @@ def test_native_range_components_and_frontend_only_events(tmp_path: Path) -> Non
     assert metadata["page_count"] == 12 and metadata["error"] == ""
     load_events = [event for event in demo.config["dependencies"] if any(target[1] == "load" for target in event["targets"])]
     assert any(event["js"] == demo._mineru_kit_js and not event["backend_fn"] for event in load_events)
-    assert set(demo._mineru_kit_launch_kwargs) == {"css", "js", "i18n"}
+    assert set(demo._mineru_kit_launch_kwargs) == {"css", "js", "i18n", "app_kwargs"}
 
 
 def test_frontend_page_range_state_machine() -> None:

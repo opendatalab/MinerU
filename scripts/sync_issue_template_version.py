@@ -42,7 +42,7 @@ MAX_VERSIONS = 5
 def read_wheel_version(wheel_path: Path) -> Version:
     """读取唯一 MinerU wheel 的 METADATA，不安装软件包或导入 MinerU。"""
     if wheel_path.is_dir():
-        wheels = sorted(wheel_path.glob("*.whl"))
+        wheels = [path for path in wheel_path.glob("*.whl") if not path.name.startswith("mineru_webui-")]
         if len(wheels) != 1:
             raise ValueError(f"Expected exactly one wheel in {wheel_path}, found {len(wheels)}.")
         wheel_path = wheels[0]

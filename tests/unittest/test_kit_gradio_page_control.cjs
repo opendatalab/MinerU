@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 // 从资源文件加载同一份控制器及共享约束。
-const resource = name => fs.readFileSync(path.join(__dirname, "../../mineru/resources", name), "utf8");
+const resource = name => fs.readFileSync(path.join(__dirname, "../../webui/mineru_webui/resources", name), "utf8");
 const script = resource("gradio_page_control.js").replace("__MINERU_PAGE_RANGE_MODEL__", resource("gradio_page_range_model.js"));
 
 // 最小 DOM 仅记录浏览器 API 的输入输出，事件回调由生产控制器注册。

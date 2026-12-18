@@ -1,0 +1,17 @@
+Adapted from Torvexlabs/LynxTSR (6f18fee3ba4dd3384eae5caeb0c31f8df8bd1c18) and RapidAI/RapidDoc (v0.9.13).
+Modified by MinerU: DocVortex/NumPy image operations, table routing, atomic objects and HTML escaping.
+
+LynxTSR
+Copyright 2026 B. Sibisrinivas
+
+The backbone and neck inside eyes_splitter.onnx and eyes_splitter_fp16.onnx are derived from SLANet+
+(PaddleOCR, https://github.com/PaddlePaddle/PaddleOCR, Baidu, Apache License 2.0).
+
+LynxOCR's networks (ocr_det_*.onnx, ocr_tiny_*.onnx, ocr_small_*.onnx) and letter lists (ocr_tiny_letters.txt,
+ocr_small_letters.txt) are PP-OCRv6 by PaddlePaddle (PaddleOCR, https://github.com/PaddlePaddle/PaddleOCR, Baidu, Apache
+License 2.0): the small text detector, the tiny text recogniser and the small text recogniser. The weights are unchanged. The
+graphs were rebuilt: pictures go in as bytes with the normalising inside, each recogniser is split into a body and a head that
+gives every step's best letter and its score, and FP16 copies were made (means over a whole picture kept in FP32).
+
+reproduce/lynxtsr_repro/teds.py is PubTabNet's src/metric.py (https://github.com/ibm-aur-nlp/PubTabNet, IBM,
+Apache License 2.0), with IBM's header kept; the changes are listed at the top of the file.

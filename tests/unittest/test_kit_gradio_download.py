@@ -10,10 +10,10 @@ from unittest.mock import Mock
 
 import pytest
 
-from mineru.kit.gradio import app as gradio_app
-from mineru.kit.gradio.i18n import MESSAGES
-from mineru.kit.gradio.artifacts import create_run_artifacts
-from mineru.kit.gradio.client import V1ServerCapabilities
+from mineru_webui import app as gradio_app
+from mineru_webui.i18n import MESSAGES
+from mineru_webui.artifacts import create_run_artifacts
+from mineru_webui.client import V1ServerCapabilities
 
 
 def test_pdf_download_renders_cjk_inline_formula_without_error(tmp_path: Path) -> None:

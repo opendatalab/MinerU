@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 from bs4 import BeautifulSoup
 
-from mineru.kit.gradio.source_preview import build_mhtml_preview, prepare_source_preview
+from mineru_webui.source_preview import build_mhtml_preview, prepare_source_preview
 from mineru.parser import parse
 
 
@@ -156,7 +156,7 @@ def test_mhtml_preview_resolves_declared_relative_base() -> None:
 @pytest.mark.parametrize("nested", [False, True])
 def test_mhtml_preview_counts_emitted_stylesheet_once(monkeypatch: pytest.MonkeyPatch, nested: bool) -> None:
     """较大的归档 CSS 及嵌套导入只按最终数据地址计入预览预算。"""
-    from mineru.kit.gradio import mhtml_preview
+    from mineru_webui import mhtml_preview
 
     stylesheet = "parent.css" if nested else "large.css"
     extra_parts = (_part("a{color:red}" * 2000, "text/css", "https://site.test/large.css"),)
@@ -189,7 +189,7 @@ def test_mhtml_preview_rejects_invalid_and_oversized_archive(monkeypatch: pytest
     """错误归档与预览体积限制返回明确失败，避免构造过大的 srcdoc。"""
     with pytest.raises(Exception):
         build_mhtml_preview(b"not a MIME archive")
-    from mineru.kit.gradio import mhtml_preview
+    from mineru_webui import mhtml_preview
 
     monkeypatch.setattr(mhtml_preview, "MAX_PREVIEW_BYTES", 100)
     with pytest.raises(ValueError, match="64 MiB"):

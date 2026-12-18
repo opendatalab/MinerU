@@ -18,6 +18,7 @@ from .processors import (
     UniMERNetDecode,
     UniMERNetImgDecode,
     UniMERNetTestTransform,
+    crop_formula_image,
 )
 
 
@@ -189,9 +190,9 @@ class FormulaRecognizer(BaseOCRV20):
                 interline_enable=interline_enable,
             )
 
-            for formula_item, (xmin, ymin, xmax, ymax) in crop_targets:
-                bbox_img = image[ymin:ymax, xmin:xmax]
-                area = (xmax - xmin) * (ymax - ymin)
+            for formula_item, bbox in crop_targets:
+                bbox_img = crop_formula_image(image, bbox, formula_item["label"])
+                area = bbox_img.shape[0] * bbox_img.shape[1]
 
                 curr_idx = len(mf_image_list)
                 image_info.append((area, curr_idx, bbox_img))

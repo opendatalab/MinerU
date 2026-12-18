@@ -17,11 +17,11 @@ from urllib.parse import unquote
 import pytest
 from PIL import Image
 
-from mineru.kit.gradio import document_io
-from mineru.kit.gradio import app as gradio_app
-from mineru.kit.gradio.client import V1ArtifactError, V1ServerCapabilities
-from mineru.kit.gradio.conversion import ConversionRun, SessionConversions
-from mineru.kit.gradio.status import STATUS_COMPLETED, STATUS_PROCESSING_ON_SERVER
+from mineru_webui import document_io
+from mineru_webui import app as gradio_app
+from mineru_webui.client import V1ArtifactError, V1ServerCapabilities
+from mineru_webui.conversion import ConversionRun, SessionConversions
+from mineru_webui.status import STATUS_COMPLETED, STATUS_PROCESSING_ON_SERVER
 from mineru.parser.base import ParseResult
 from tests.unittest.test_kit_gradio import _middle_json, _pdf_bytes
 
@@ -307,7 +307,7 @@ def test_local_selection_resets_results_before_upload_finishes(tmp_path: Path) -
 @pytest.mark.parametrize("extension", ["docx", "csv"])
 def test_native_example_ready_does_not_wait_for_previous_preparation(tmp_path: Path, extension: str) -> None:
     """原生示例就绪不等待旧图片准备，关闭会话仍等待自身后台清理且不阻塞其他会话。"""
-    from mineru.kit.gradio.sources import PreparedSource
+    from mineru_webui.sources import PreparedSource
 
     image = tmp_path / "previous.png"
     Image.new("RGB", (20, 30), "red").save(image)
@@ -484,7 +484,7 @@ def test_public_image_range_uses_prepared_pdf(tmp_path: Path, legacy: bool, monk
     """公开转换入口对已知页数与旧宿主均校验派生 PDF，并传递相同范围给解析和保存。"""
     from dataclasses import replace
 
-    from mineru.kit.gradio.sources import PreparedSource, prepare_source
+    from mineru_webui.sources import PreparedSource, prepare_source
     from test_kit_gradio_document_io import _RecordingDocumentIO
     from test_long_page_pagination_integration import _image
 

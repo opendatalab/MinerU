@@ -9,15 +9,15 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Literal
 
-from mineru.kit.gradio.conversion import (
+from mineru_webui.conversion import (
     ConversionCancelled,
     ConversionFailure,
     ConversionInput,
     ConversionRun,
     ConversionSuccess,
 )
-from mineru.kit.gradio.conversion_service import ConversionService
-from mineru.kit.gradio.status import STATUS_COMPLETED, STATUS_PROCESSING_ON_SERVER, ParseStatusUpdate
+from mineru_webui.conversion_service import ConversionService
+from mineru_webui.status import STATUS_COMPLETED, STATUS_PROCESSING_ON_SERVER, ParseStatusUpdate
 from mineru.parser.base import ParseResult
 from tests.unittest.test_kit_gradio import _middle_json
 

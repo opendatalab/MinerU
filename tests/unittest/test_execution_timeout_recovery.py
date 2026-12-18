@@ -21,7 +21,7 @@ from typer.testing import CliRunner
 from fastapi.testclient import TestClient
 from task_test_utils import submit_task, task_url, wait_task
 
-from mineru.kit.gradio.client import ManagedLocalRouter, V1ArtifactClient, V1ArtifactError
+from mineru_webui.client import ManagedLocalRouter, V1ArtifactClient, V1ArtifactError
 from mineru.kit.router import RouterSettings, create_app
 from mineru.kit.router.workers import ManagedLocalWorker, WorkerPool, WorkerState, parse_local_gpus
 from mineru.parser.api_client import MinerUApiParser
@@ -176,7 +176,7 @@ def test_timeout_option_reaches_execution_owner(
 ) -> None:
     """通过正式 CLI 检查默认值、覆盖、非法输入和 Router reload 配置，不启动网络服务。"""
     from mineru.kit.main import app
-    from mineru.kit.gradio import app as gradio_app
+    from mineru_webui import app as gradio_app
     from mineru.kit.router import cli as router_cli
     from mineru.parser import api_server
 

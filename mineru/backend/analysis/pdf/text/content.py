@@ -15,8 +15,6 @@ from docvortex.content.text import merge_text_line_contents
 from docvortex.document.pdf import PDFPage, PDFPageTextGeometry, PDFPageVectorGeometry, get_lines_from_chars
 from PIL import Image
 
-from ..snapshots import PageSnapshotCache, get_page_snapshot_entry, get_page_unicode_map_errors
-
 from .....model.ocr.image import rotate_vertical_crop_if_needed
 from .....model.ocr.results import OcrConfidence
 from .....types import BBox, BlockType, ContentType
@@ -25,7 +23,15 @@ from ..constants import (
     LINE_METADATA_BLOCK_TYPES,
     TITLE_BLOCK_TYPES,
 )
-from ..model_inputs import _bbox_to_pixel_bbox, _sidecar_bbox_to_page_bbox
+from ..model_inputs import _basic_inline_math_parts, _bbox_to_pixel_bbox, _sidecar_bbox_to_page_bbox
+from ..snapshots import (
+    PageSnapshotCache,
+    get_page_snapshot_entry,
+    get_page_unicode_map_errors,
+    get_visible_chars,
+    get_visible_chars_with_geometry,
+)
+from .inline_images import record_inline_images
 from .lines import group_spans_to_lines
 from .models import _AnalyzeLine, _AnalyzeSpan
 from .native import (
@@ -73,7 +79,7 @@ def _validate_text_formula_window_inputs(
 def _build_pdf_text_line_spans(pdf_page: PDFPage) -> list[_AnalyzeSpan]:
     """将标准方向的 共享原生文本行 转为私有 span，并复用现有字符清洗规则。"""
     page_spans: list[_AnalyzeSpan] = []
-    for pdf_line in get_lines_from_chars(pdf_page.get_chars()):
+    for pdf_line in get_lines_from_chars(get_visible_chars(pdf_page)):
         try:
             rotation = float(pdf_line.get("rotation", 0.0) or 0.0)
         except (TypeError, ValueError):
@@ -107,6 +113,19 @@ def _build_pdf_text_line_spans(pdf_page: PDFPage) -> list[_AnalyzeSpan]:
             )
         )
     return page_spans
+
+
+def _normalize_basic_inline_formula(formula: dict[str, Any]) -> dict[str, Any]:
+    """将 Basic 行内 MFR 自带的单美元公式交给混排路径，避免外层再包裹后形成双美元定界符。"""
+    latex = str(formula.get("latex") or "").strip()
+    if formula.get("content_format") == "text_with_inline_math":
+        return formula
+    parts = _basic_inline_math_parts(latex)
+    if parts is None:
+        return formula
+    for i in range(1, len(parts), 2):
+        parts[i] = rf"\({parts[i]}\)"
+    return {**formula, "content": "".join(parts), "content_format": "text_with_inline_math"}
 
 
 def _build_page_text_formula_spans(
@@ -590,6 +609,8 @@ def _fill_window_block_content_and_lines(
         page_pil_image = image_dict["img_pil"]
         render_scale = float(image_dict["scale"])
         page_size = (float(pdf_page.size[0]), float(pdf_page.size[1]))
+        if effort == "medium":
+            page_inline_formula_list = [_normalize_basic_inline_formula(formula) for formula in page_inline_formula_list]
         page_spans = _build_page_text_formula_spans(
             page_inline_formula_list,
             page_ocr_res_list,
@@ -621,6 +642,7 @@ def _fill_window_block_content_and_lines(
                 or page_char_count <= MAX_NATIVE_TEXT_CHARS_PER_PAGE
             ):
                 vector_geometry = page_vector_geometries[page_idx] if page_vector_geometries is not None else None
+                supplied_geometry = page_text_geometry is not None
                 snapshot_entry = get_page_snapshot_entry(
                     page_snapshots,
                     page_idx,
@@ -629,10 +651,7 @@ def _fill_window_block_content_and_lines(
                     vector_geometry=vector_geometry,
                 )
                 if snapshot_entry is not None:
-                    if callable(getattr(snapshot_entry.text_owner, "assign_spans", None)) and callable(
-                        getattr(snapshot_entry.text_owner, "supports_span_matching", None)
-                    ):
-                        native_text_owner = snapshot_entry.text_owner
+                    native_text_owner = snapshot_entry.text_owner
                     evidence = prepare_text_evidence(
                         pdf_page,
                         snapshot=snapshot_entry.get_full_snapshot(pdf_page),
@@ -640,6 +659,8 @@ def _fill_window_block_content_and_lines(
                         table_regions=table_regions,
                     )
                 else:
+                    if page_text_geometry is None:
+                        page_text_geometry = get_visible_chars_with_geometry(pdf_page)
                     evidence = prepare_text_evidence(
                         pdf_page,
                         geometry=page_text_geometry,
@@ -656,7 +677,7 @@ def _fill_window_block_content_and_lines(
                         pdf_page,
                         evidence.geometry,
                         page_snapshots[page_idx] if page_snapshots is not None else None,
-                        supplied_geometry=page_text_geometry is not None,
+                        supplied_geometry=supplied_geometry,
                     )
                 page_text_geometry = evidence.geometry
                 if page_text_geometries is not None:
@@ -704,14 +725,18 @@ def _fill_window_block_content_and_lines(
             [block_lines for _, block_lines, _, _evidence in page_block_line_results],
         )
 
-    for (
-        page_model_list,
-        block_lines,
-        page_size,
-        evidence,
-    ) in page_block_line_results:
+    for image_dict, (page_model_list, block_lines, page_size, evidence) in zip(
+        images_list, page_block_line_results, strict=True
+    ):
         if parse_mode == "txt":
             _replace_residual_private_use_text(block_lines)
+        record_inline_images(
+            page_model_list,
+            block_lines,
+            page_size,
+            image=image_dict["img_pil"],
+            ocr_context=local_model_context if parse_mode == "ocr" and effort in {"flash", "medium"} else None,
+        )
         _apply_block_content_and_line_metadata(
             page_model_list,
             block_lines,

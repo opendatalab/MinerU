@@ -54,15 +54,16 @@ class RecordingSession:
 
 def components(args: argparse.Namespace) -> dict[str, Any]:
     """用不同页面、翻转页、空图和真实印章比较逐项与批量输出。"""
-    from mineru.model.layout.pp_doclayout_v2_onnx import PPDocLayoutV2LayoutModelONNX
+    from mineru.model.layout.pp_doclayout_v4_onnx import PPDocLayoutV4LayoutModelONNX
     from mineru.model.ocr.pp_ocr_v6_onnx import TextDetectorONNX
+    from mineru.model.registry import MINERU_4_MODELS_ONNX
 
-    repo = args.models_dir / "MinerU-4_models_onnx"
+    repo = args.models_dir / "MinerU-4.5_models_onnx"
     pages = [
         Image.open(args.samples_dir / name).convert("RGB") for name in ("demo1-page1.png", "demo2-page3.png", "seal-page.png")
     ]
-    layout = PPDocLayoutV2LayoutModelONNX(
-        str(repo / "Layout/PP-DocLayoutV2/inference.onnx"), config_path=str(repo / "Layout/PP-DocLayoutV2/inference.yml")
+    layout = PPDocLayoutV4LayoutModelONNX(
+        str(repo / "Layout/PP-DocLayoutV4/inference.onnx"), config_path=str(repo / "Layout/PP-DocLayoutV4/inference.yml")
     )
     observer = RecordingSession(layout.session, "layout")
     layout.session = observer
@@ -122,10 +123,10 @@ def components(args: argparse.Namespace) -> dict[str, Any]:
     write_json(args.output_dir / "layout-single.json", single)
     write_json(args.output_dir / "layout-batch.json", batch)
     write_json(args.output_dir / "report.json", report)
-    for kind in ("ocr_det", "seal"):
+    for kind in ("ocr_det", "table_det", "seal"):
         seal = kind == "seal"
         detector = TextDetectorONNX(
-            str(repo / "OCR/paddleocr" / ("seal_PP-OCRv4_det_infer.onnx" if seal else "ch_PP-OCRv6_tiny_det_infer.onnx")),
+            str(repo / MINERU_4_MODELS_ONNX.paths["seal_det" if seal else kind]),
             **(
                 {
                     "limit_side_len": 736,
@@ -136,6 +137,8 @@ def components(args: argparse.Namespace) -> dict[str, Any]:
                     "box_type": "poly",
                 }
                 if seal
+                else {"unclip_ratio": 1.6}
+                if kind == "table_det"
                 else {}
             ),
         )
@@ -199,14 +202,18 @@ def integration(args: argparse.Namespace) -> dict[str, Any]:
     """对真实 Parser 临时安装会话观察器，证明 PDF 调用链实际合批且不加载 Torch。"""
     observers = []
 
-    def factory(model_path: str, device: str | None = None, intra_op_num_threads: int = 0) -> RecordingSession:
+    def factory(
+        model_path: str, device: str | None = None, intra_op_num_threads: int = 0, *, model_kind: str = ""
+    ) -> RecordingSession:
         """验证用会话工厂，生产会话配置原样透传。"""
-        observer = RecordingSession(ort_session(model_path, device, intra_op_num_threads), Path(model_path).name)
+        observer = RecordingSession(
+            ort_session(model_path, device, intra_op_num_threads, model_kind=model_kind), Path(model_path).name
+        )
         observers.append(observer)
         return observer
 
     with (
-        patch("mineru.model.layout.pp_doclayout_v2_onnx.ort_session", factory),
+        patch("mineru.model.layout.pp_doclayout_v4_onnx.ort_session", factory),
         patch("mineru.model.ocr.pp_ocr_v6_onnx.ort_session", factory),
     ):
         report = parse_documents(args)

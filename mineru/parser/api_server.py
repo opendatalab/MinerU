@@ -1815,9 +1815,8 @@ def _preload_local_models() -> None:
     context = HybridLocalModelContextSingleton().get_model()
     manager = context.atom_model_manager
     manager.get_atom_model(atom_model_name=AtomicModelName.TableOrientationCls)
-    manager.get_atom_model(atom_model_name=AtomicModelName.TableCls)
     # 表格模型语言与 HybridLocalModelContext 运行时的缓存键保持一致，确保预热的模型可被复用。
-    manager.get_atom_model(atom_model_name=AtomicModelName.WirelessTable, lang="ch")
+    manager.get_atom_model(atom_model_name=AtomicModelName.LynxTable, lang="ch")
     manager.get_atom_model(atom_model_name=AtomicModelName.WiredTable, lang="ch")
     manager.get_atom_model(atom_model_name=AtomicModelName.OCR, lang="seal")
 

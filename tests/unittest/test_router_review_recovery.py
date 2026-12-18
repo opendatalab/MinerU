@@ -20,7 +20,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from mineru.kit.gradio.client import ManagedLocalRouter, V1ArtifactClient, V1ArtifactError
+from mineru_webui.client import ManagedLocalRouter, V1ArtifactClient, V1ArtifactError
 from mineru.kit.router.app import create_app
 from mineru.kit.router.workers import ManagedLocalWorker, RouterSettings, WorkerPool, WorkerState
 from mineru.parser.managed_temp import create_managed_temp_dir

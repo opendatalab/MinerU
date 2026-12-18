@@ -92,7 +92,6 @@ def main() -> None:
         for prop, methods in {
             "layout_model": ["batch_predict"],
             "ocr_model": ["ocr"],
-            "table_cls_model": ["predict", "batch_predict"],
             "table_orientation_cls_model": ["batch_predict"],
             "mfr_model": ["batch_predict"],
         }.items():

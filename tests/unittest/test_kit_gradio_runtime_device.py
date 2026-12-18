@@ -14,8 +14,8 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from mineru.kit.gradio.app import build_gradio_app
-from mineru.kit.gradio.client import GradioArtifactClient, V1ArtifactClient, V1ServerCapabilities
+from mineru_webui.app import build_gradio_app
+from mineru_webui.client import GradioArtifactClient, V1ArtifactClient, V1ServerCapabilities
 
 
 @pytest.mark.parametrize(

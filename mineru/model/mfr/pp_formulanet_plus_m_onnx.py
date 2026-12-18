@@ -4,8 +4,8 @@
 与 ``FormulaRecognizer``（torch/transformers 后端）公开接口完全一致，
 内部用 ONNX Runtime 推理从 MinerU Torch 权重导出的 PP-FormulaNet_plus-M ONNX 模型。
 
-ONNX 模型输出 token IDs（int64），不是 logits——自回归循环已 bake 进计算图，
-一次前向推理即可得到完整 LaTeX token 序列。
+编码器一次计算所有交叉注意力 K/V，在选中的 NVIDIA GPU 上定长解码，其余设备使用 CPU 分段解码。
+仅导出对照工具直接加载历史单图。
 
 预处理/后处理参数与 RapidDoc ``inference.yml`` 一致。
 """
@@ -22,8 +22,17 @@ import yaml
 from loguru import logger
 from tqdm import tqdm
 
+from ..runtime.device_state import resolve_model_device
+from ..runtime.device_types import OnnxSelection
 from ..runtime.onnx import create_ort_session, ort_session
-from .pp_formulanet.processors import LatexImageFormat, UniMERNetDecode, UniMERNetImgDecode, UniMERNetTestTransform
+from ..runtime.onnx_mfr import try_create_fp16_encoder, try_create_gpu_decoder
+from .pp_formulanet.processors import (
+    LatexImageFormat,
+    UniMERNetDecode,
+    UniMERNetImgDecode,
+    UniMERNetTestTransform,
+    crop_formula_image,
+)
 
 __all__ = ["PPFormulaNetPlusMONNX", "CPU_BATCH_SIZE"]
 
@@ -40,8 +49,12 @@ class PPFormulaNetPlusMONNX:
     差异：
     - 构造函数接收 onnx 文件路径 + yml 配置路径，而非 HF 模型目录
     - 不依赖 torch / transformers，使用 onnxruntime、numpy 及共享图像预处理
-    - 模型输出 token IDs（非 logits），自回归循环已 bake 进 ONNX 图
+    - 统一输出 token IDs（非 logits），GPU 单步解码和 CPU 分段解码共享后处理
     """
+
+    _decoder_path = None
+    _decoder_session = None
+    _gpu_decoder = None
 
     def __init__(
         self,
@@ -49,15 +62,41 @@ class PPFormulaNetPlusMONNX:
         config_path: str,
         device: Optional[str] = None,
         intra_op_num_threads: int = 0,
+        *,
+        decoder_path: str | None = None,
     ) -> None:
         """初始化统一选型的公式模型，并复用 Plus-M 的纯 Python 处理器。"""
         self.device = "cpu"
-        self.session = ort_session(model_path, device, intra_op_num_threads, model_kind="mfr")
-        self.cpu_tail_enabled = self.session.get_providers()[0] in {"DmlExecutionProvider", "WebGpuExecutionProvider"}
+        # 导出对照脚本需要直接执行传入的原图，生产路径传入配套的双图。
+        self._selection = resolve_model_device("onnx", intra_op_num_threads=intra_op_num_threads).selection
+        assert isinstance(self._selection, OnnxSelection)
+        self._model_path = model_path
+        self._decoder_path = decoder_path
+        self._intra_op_num_threads = intra_op_num_threads
+        self._kv_cast = None
+        if decoder_path is None:
+            self.session = ort_session(model_path, device, intra_op_num_threads, model_kind="mfr", selection=self._selection)
+        else:
+            self._encoder_lock = threading.Lock()
+            half = try_create_fp16_encoder(model_path, self._selection, intra_op_num_threads)
+            if half is None:
+                self.session = self._fp32_encoder()
+            else:
+                self.session, self._kv_cast = half
+                self._gpu_decoder = try_create_gpu_decoder(decoder_path, self._selection)
+                logger.info(
+                    "Formula ONNX ready: {} FP16 encoder, {} decoder, gpu={}",
+                    self._selection.backend,
+                    "GPU FP16" if self._gpu_decoder is not None else "CPU FP32",
+                    self._selection.adapter,
+                )
+            self._cross_names = [item.name for item in self.session.get_outputs()]
+            if self._gpu_decoder is None:
+                self._load_cpu_decoder()
+        provider = self.session.get_providers()[0]
+        self.cpu_tail_enabled = decoder_path is None and provider in {"DmlExecutionProvider", "WebGpuExecutionProvider"}
         self._cpu_tail_session = None
         self._cpu_tail_lock = threading.Lock()
-        self._model_path = model_path
-        self._intra_op_num_threads = intra_op_num_threads
         self.input_name = self.session.get_inputs()[0].name
 
         # 从 yml 加载 tokenizer
@@ -160,8 +199,80 @@ class PPFormulaNetPlusMONNX:
     # ------------------------------------------------------------------
     # 推理
     # ------------------------------------------------------------------
+    def _fp32_encoder(self) -> Any:
+        """复用本次选型加载原精度编码器，GPU 初始化失败时由通用工厂回退 CPU。"""
+        return ort_session(
+            self._model_path, intra_op_num_threads=self._intra_op_num_threads, model_kind="mfr", selection=self._selection
+        )
+
+    def _load_cpu_decoder(self) -> None:
+        """按需加载并校验 CPU 解码器，GPU 路径无需同时驻留两套权重。"""
+        decoder = create_ort_session(self._decoder_path, intra_op_num_threads=self._intra_op_num_threads)
+        if [item.name for item in decoder.get_inputs()] != self._cross_names:
+            raise ValueError("Formula ONNX encoder and decoder cache names do not match")
+        self._decoder_session = decoder
+
+    def _encode(self, inputs: np.ndarray, step: int) -> dict[str, np.ndarray]:
+        """仅对 DirectML 补齐编码批宽，仅将有效 KV 交给解码器。"""
+        count = len(inputs)
+        if self.session.get_providers()[0] == "DmlExecutionProvider" and count < step:
+            inputs = np.pad(inputs, ((0, step - count), (0, 0), (0, 0), (0, 0)))
+        if self._kv_cast is not None:
+            inputs = inputs.astype(np.float16)
+        cross = self.session.run(None, {self.input_name: inputs})
+        feeds = {name: value[:count] for name, value in zip(self._cross_names, cross, strict=True)}
+        if self._kv_cast is not None and self._gpu_decoder is None:
+            values = self._kv_cast.run(None, feeds)
+            if not all(np.isfinite(value).all() for value in values):
+                raise FloatingPointError("Non-finite FP16 formula encoder output")
+            feeds = dict(zip(self._cross_names, values, strict=True))
+        return feeds
+
+    def _run_staged(self, inputs: np.ndarray, step: int) -> np.ndarray:
+        """半精度执行失败时释放会话并以 FP32 重试原批，CPU 解码异常直接传播。"""
+        feeds = None
+        if self._kv_cast is not None or self.session is None or self._decoder_session is None:
+            with self._encoder_lock:
+                if self._kv_cast is not None:
+                    try:
+                        feeds = self._encode(inputs, step)
+                        if self._gpu_decoder is not None:
+                            return self._gpu_decoder.decode(feeds)
+                    except Exception as error:
+                        logger.warning("Formula FP16 inference failed, retrying FP32 with CPU decoding: {}", error)
+                        feeds = None
+                        self._gpu_decoder = None
+                        self.session = None
+                        self._kv_cast = None
+                if self.session is None:
+                    self.session = self._fp32_encoder()
+                if self._decoder_session is None:
+                    self._load_cpu_decoder()
+        if feeds is None:
+            feeds = self._encode(inputs, step)
+        return self._decoder_session.run(None, feeds)[0]
+
+    def _run_batch(self, inputs: np.ndarray, step: int) -> np.ndarray:
+        """在批次内完成设备分流和解码，返回后立即释放本批的交叉注意力缓存。"""
+        count = len(inputs)
+        if self._decoder_path is not None:
+            preds = self._run_staged(inputs, step)
+        else:
+            session = self.session
+            if self.cpu_tail_enabled and count < CPU_BATCH_SIZE:
+                with self._cpu_tail_lock:
+                    if self._cpu_tail_session is None:
+                        self._cpu_tail_session = create_ort_session(
+                            self._model_path, intra_op_num_threads=self._intra_op_num_threads
+                        )
+                    session = self._cpu_tail_session
+            preds = session.run(None, {self.input_name: inputs})[0]
+        if preds.ndim != 2 or preds.shape[0] != count:
+            raise ValueError("Formula ONNX output batch does not match input batch")
+        return preds
+
     def _infer_batch(self, crops: List[np.ndarray], batch_size: int = CPU_BATCH_SIZE) -> List[str]:
-        """按原图面积排序，以最多 8 张合批；GPU 路线不足 8 张时用 CPU，最后恢复原顺序。"""
+        """按原图面积排序，最多 8 张合批。分段 DML 仅补齐编码输入，按真实行数解码和回填。"""
         if not crops:
             return []
 
@@ -183,17 +294,7 @@ class PPFormulaNetPlusMONNX:
             step = min(CPU_BATCH_SIZE, max(1, batch_size))
             for start in range(0, len(valid_inputs), step):
                 inputs = np.concatenate(valid_inputs[start : start + step], axis=0).astype(np.float32)
-                session = self.session
-                if self.cpu_tail_enabled and inputs.shape[0] < CPU_BATCH_SIZE:
-                    with self._cpu_tail_lock:
-                        if self._cpu_tail_session is None:
-                            self._cpu_tail_session = create_ort_session(
-                                self._model_path, intra_op_num_threads=self._intra_op_num_threads
-                            )
-                        session = self._cpu_tail_session
-                preds = session.run(None, {self.input_name: inputs})[0]
-                if preds.ndim != 2 or preds.shape[0] != inputs.shape[0]:
-                    raise ValueError("Formula ONNX output batch does not match input batch")
+                preds = self._run_batch(inputs, step)
                 for offset, tokens in enumerate(preds):
                     results[valid_indices[start + offset]] = self._decode_tokens(tokens)
                 pbar.update(inputs.shape[0])
@@ -245,8 +346,8 @@ class PPFormulaNetPlusMONNX:
                 interline_enable=interline_enable,
             )
 
-            for formula_item, (xmin, ymin, xmax, ymax) in crop_targets:
-                bbox_img = image[ymin:ymax, xmin:xmax]
+            for formula_item, bbox in crop_targets:
+                bbox_img = crop_formula_image(image, bbox, formula_item["label"])
                 all_crops.append(bbox_img)
                 crop_to_formula.append(formula_item)
 

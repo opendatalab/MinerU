@@ -4,9 +4,9 @@ import json
 
 import pytest
 
-from mineru.kit.gradio.conversion import ConversionRun, SessionConversions
+from mineru_webui.conversion import ConversionRun, SessionConversions
 
-from mineru.kit.gradio.status import (
+from mineru_webui.status import (
     STATUS_COMPLETED,
     STATUS_DOWNLOADING_RESULT,
     STATUS_PROCESSING_ON_SERVER,

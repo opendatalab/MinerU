@@ -7,13 +7,15 @@ from dataclasses import asdict, dataclass
 from typing import Any, Dict, List, Optional
 
 import numpy as np
-from bs4 import BeautifulSoup
 from docvortex.assets import calculate_contrast
+from docvortex.image import gray_image
 from loguru import logger
-from PIL import Image
 
+from .....types import BBox
 from ....ocr.image import rgb_to_bgr
 from ....registry import small_model_repo
+from ..cell_ocr import recognize_lines, side_image, text_lines
+from ..cell_symbols import SymbolCell, recover_cell_symbols
 from .table_recover import TableRecover
 from .table_structure_unet import TSRUnet
 from .utils import InputType, LoadImage
@@ -57,7 +59,7 @@ class WiredTableOutput:
 
 
 class WiredTableRecognition:
-    def __init__(self, config: WiredTableInput, ocr_engine=None):
+    def __init__(self, config: WiredTableInput, ocr_engine: Any = None):
         self.table_structure = TSRUnet(asdict(config))
         self.load_img = LoadImage()
         self.table_recover = TableRecover()
@@ -69,6 +71,8 @@ class WiredTableRecognition:
         ocr_result: list[list[Any]] | None = None,
         *,
         atomic_token_indices: frozenset[int] = frozenset(),
+        image_boxes: dict[int, BBox] | None = None,
+        structure: tuple[np.ndarray, np.ndarray] | None = None,
         **kwargs: Any,
     ) -> WiredTableOutput:
         """恢复有线表格结构，并在匹配时保持指定图片和公式 token 完整。"""
@@ -81,18 +85,15 @@ class WiredTableRecognition:
             col_threshold = kwargs.get("col_threshold", 15)
             row_threshold = kwargs.get("row_threshold", 10)
         img = self.load_img(img)
-        polygons, rotated_polygons = self.table_structure(img, **kwargs)
+        polygons, rotated_polygons = structure if structure is not None else self.table_structure(img, **kwargs)
         if polygons is None:
             # logging.warning("polygons is None.")
             return WiredTableOutput("", None, None, 0.0)
 
         try:
             table_res, logi_points = self.table_recover(rotated_polygons, row_threshold, col_threshold)
-            # 将坐标由逆时针转为顺时针方向，后续处理与无线表格对齐
-            polygons[:, 1, :], polygons[:, 3, :] = (
-                polygons[:, 3, :].copy(),
-                polygons[:, 1, :].copy(),
-            )
+            # 通过高级索引生成顺时针副本，保留预计算结构的原始顶点顺序。
+            polygons = polygons[:, [0, 3, 2, 1], :]
             if not need_ocr:
                 sorted_polygons, idx_list = sorted_ocr_boxes([box_4_2_poly_to_box_4_1(box) for box in polygons])
                 return WiredTableOutput(
@@ -101,13 +102,21 @@ class WiredTableRecognition:
                     logi_points[idx_list],
                     time.perf_counter() - s,
                 )
-            cell_box_det_map, not_match_orc_boxes = match_ocr_cell(
-                ocr_result, polygons, atomic_token_indices=atomic_token_indices
-            )
+            cell_box_det_map, unmatched = match_ocr_cell(ocr_result, polygons, atomic_token_indices=atomic_token_indices)
             # 如果有识别框没有ocr结果，直接进行rec补充
             cell_box_det_map = self.fill_blank_rec(img, polygons, cell_box_det_map)
+            if unmatched and not atomic_token_indices and self.ocr_engine is not None:
+                self._recover_cross_cell_text(img, polygons, ocr_result, unmatched, cell_box_det_map)
             # 转换为中间格式，修正识别框坐标,将物理识别框，逻辑识别框，ocr识别框整合为dict，方便后续处理
             t_rec_ocr_list = self.transform_res(cell_box_det_map, polygons, logi_points)
+            if image_boxes:
+                # match_ocr_cell 对原子对象保留原三元组，按身份关联，避免同图多次出现时串格。
+                objects = {id(ocr_result[i]): image_boxes.get(i) for i in atomic_token_indices}
+                for cell in t_rec_ocr_list:
+                    items = cell_box_det_map[cell["cell_idx"]]
+                    local = {i: objects[id(item)] for i, item in enumerate(items) if id(item) in objects}
+                    if local:
+                        cell["side_image"] = side_image([box for box, _ in cell["t_ocr_res"]], local)
             # 将每个单元格中的ocr识别结果排序和同行合并，输出的html能完整保留文字的换行格式
             t_rec_ocr_list = self.sort_and_gather_ocr_res(t_rec_ocr_list)
 
@@ -115,6 +124,17 @@ class WiredTableRecognition:
                 t_box_ocr["cell_idx"]: [ocr_box_and_text[1] for ocr_box_and_text in t_box_ocr["t_ocr_res"]]
                 for t_box_ocr in t_rec_ocr_list
             }
+            if not atomic_token_indices and ocr_result:
+                bounds = polygons[:, [0, 2]].reshape(-1, 4)
+                simple = {
+                    i: SymbolCell(row, col, "".join(cell_box_det_map.get(i, ())), bounds[i])
+                    for i, (row, last_row, col, last_col) in enumerate(logi_points)
+                    if row == last_row and col == last_col
+                }
+                heights = [abs(float(q[2][1] - q[0][1])) for q, text, _ in ocr_result if len(text) > 1]
+                text_height = float(np.median(heights)) if len(heights) >= 3 else None
+                for i, text in recover_cell_symbols(img, simple, text_height).items():
+                    cell_box_det_map[i] = [text]
             pred_html = plot_html_table(logi_points, cell_box_det_map, polygons)
             polygons = np.array(polygons).reshape(-1, 8)
             logi_points = np.array(logi_points)
@@ -124,6 +144,40 @@ class WiredTableRecognition:
             logging.warning(traceback.format_exc())
             return WiredTableOutput("", None, None, 0.0)
         return WiredTableOutput(pred_html, polygons, logi_points, elapse)
+
+    def _recover_cross_cell_text(
+        self,
+        image: np.ndarray,
+        polygons: np.ndarray,
+        tokens: list[list[Any]],
+        unmatched: list[list[Any]],
+        cells: dict[int, list[list[Any]]],
+    ) -> None:
+        """漏配框覆盖同一行多个格时，只有逐格结果能拼回整段文字才补入空格。"""
+        bounds = polygons[:, [0, 2]].reshape(-1, 4)
+        cx, cy = ((bounds[:, :2] + bounds[:, 2:]) / 2).T
+        heights = [abs(float(q[2][1] - q[0][1])) for q, _, _ in tokens]
+        height = float(np.median(heights)) if len(heights) >= 3 else None
+        grey = gray_image(image, color_order="bgr")
+        for quad, text, _ in unmatched:
+            points = np.asarray(quad).reshape(-1, 2)
+            left, top = points.min(0)
+            right, bottom = points.max(0)
+            indices = np.flatnonzero((cx >= left) & (cx <= right) & (cy >= top) & (cy <= bottom))
+            if len(indices) < 2 or bounds[indices, 1].max() >= bounds[indices, 3].min():
+                continue
+            indices = indices[np.argsort(cx[indices], kind="stable")]
+            blanks = [i for i in indices if not any(word[1].strip() for word in cells.get(i, []))]
+            lines = [list(text_lines(grey, bounds[i], height)) for i in blanks]
+            if not lines or any(len(line) != 1 for line in lines):
+                continue
+            results = recognize_lines(image, [line[0] for line in lines], self.ocr_engine)
+            if not results or not all(s and score >= 0.6 for s, score in results):
+                continue
+            extra = {i: [[polygons[i], s, score]] for i, (s, score) in zip(blanks, results, strict=True)}
+            whole = "".join(word[1] for i in indices for word in extra.get(i, cells.get(i, [])))
+            if "".join(whole.split()) == "".join(text.split()):
+                cells.update(extra)
 
     def transform_res(
         self,
@@ -153,15 +207,22 @@ class WiredTableRecognition:
             res.append(dict_res)
         return res
 
-    def sort_and_gather_ocr_res(self, res):
-        for i, dict_res in enumerate(res):
-            _, sorted_idx = sorted_ocr_boxes([ocr_det[0] for ocr_det in dict_res["t_ocr_res"]], threhold=0.3)
-            dict_res["t_ocr_res"] = [dict_res["t_ocr_res"][i] for i in sorted_idx]
-            dict_res["t_ocr_res"] = gather_ocr_list_by_row(dict_res["t_ocr_res"], threhold=0.3)
+    def sort_and_gather_ocr_res(self, res: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """先对文字排序并合并同行片段，再将独立图片放到段落前或后。"""
+        for cell in res:
+            items = cell["t_ocr_res"]
+            side = cell.pop("side_image", None)
+            if side:
+                picture = items.pop(side[0])
+            _, sorted_idx = sorted_ocr_boxes([item[0] for item in items], threhold=0.3)
+            lines = gather_ocr_list_by_row([items[i] for i in sorted_idx], threhold=0.3)
+            if side:
+                lines.insert(0 if side[1] == "left" else len(lines), picture)
+            cell["t_ocr_res"] = lines
         return res
 
     @staticmethod
-    def _should_drop_blank_cell_rec_result(text: str, score) -> bool:
+    def _should_drop_blank_cell_rec_result(text: str, score: object) -> bool:
         """判断空单元格二次 OCR-rec 结果是否应作为噪声过滤。"""
         try:
             if float(score) < 0.6:
@@ -244,26 +305,9 @@ class WiredTableRecognition:
                     box = sorted_polygons[i]
                     cell_box_map[i] = [[box, "", 0.1]]
                     continue
-                cell_box_map[i] = [[box, ocr_text, ocr_score]]
+                cell_box_map[i] = [[box, html.escape(ocr_text), ocr_score]]
 
         return cell_box_map
-
-
-def escape_html(input_string):
-    """Escape HTML Entities."""
-    return html.escape(input_string)
-
-
-def count_table_cells_physical(html_code):
-    """计算表格的物理单元格数量（合并单元格算一个）"""
-    if not html_code:
-        return 0
-
-    # 简单计数td和th标签的数量
-    html_lower = html_code.lower()
-    td_count = html_lower.count("<td")
-    th_count = html_lower.count("<th")
-    return td_count + th_count
 
 
 class UnetTableModel:
@@ -274,132 +318,21 @@ class UnetTableModel:
         self.wired_table_model = WiredTableRecognition(wired_input_args, ocr_engine)
         self.ocr_engine = ocr_engine
 
-    def predict(
+    def detect(self, rgb: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
+        """仅提取物理框，保留旋转框用于选中后恢复逻辑行列。"""
+        model = self.wired_table_model
+        boxes, rotated = model.table_structure(model.load_img(rgb))
+        return (boxes, rotated) if boxes is not None and len(boxes) else None
+
+    def render(
         self,
-        input_img: Image.Image | np.ndarray,
-        ocr_result: list[list[Any]] | None,
-        wireless_html_code: str,
-        return_metadata: bool = False,
+        rgb: np.ndarray,
+        structure: tuple[np.ndarray, np.ndarray],
+        tokens: list,
+        atomic: frozenset[int],
         *,
-        atomic_token_indices: frozenset[int] = frozenset(),
-    ) -> str | dict[str, Any]:
-        """传递不可拆分对象索引，并按现有规则选择有线或无线表格结果。"""
-        if isinstance(input_img, Image.Image):
-            np_img = np.asarray(input_img)
-        elif isinstance(input_img, np.ndarray):
-            np_img = input_img
-        else:
-            raise ValueError("Input must be a pillow object or a numpy array.")
-        bgr_img = rgb_to_bgr(np_img)
-
-        if ocr_result is None:
-            ocr_result = self.ocr_engine.ocr(bgr_img)[0]
-            ocr_result = [
-                [item[0], escape_html(item[1][0]), item[1][1]]
-                for item in ocr_result
-                if len(item) == 2 and isinstance(item[1], tuple)
-            ]
-
-        try:
-            wired_table_results = self.wired_table_model(np_img, ocr_result, atomic_token_indices=atomic_token_indices)
-            wired_structure_results = self.wired_table_model(np_img, need_ocr=False) if return_metadata else None
-
-            # viser = VisTable()
-            # save_html_path = f"outputs/output.html"
-            # save_drawed_path = f"outputs/output_table_vis.jpg"
-            # save_logic_path = (
-            #     f"outputs/output_table_vis_logic.jpg"
-            # )
-            # vis_imged = viser(
-            #     np_img, wired_table_results, save_html_path, save_drawed_path, save_logic_path
-            # )
-
-            wired_html_code = wired_table_results.pred_html
-            wired_len = count_table_cells_physical(wired_html_code)
-            wireless_len = count_table_cells_physical(wireless_html_code)
-            # 计算两种模型检测的单元格数量差异
-            gap_of_len = wireless_len - wired_len
-            # logger.debug(f"wired table cell bboxes: {wired_len}, wireless table cell bboxes: {wireless_len}")
-
-            # 使用OCR结果计算两种模型填入的文字数量
-            wireless_text_count = 0
-            wired_text_count = 0
-            for ocr_res in ocr_result:
-                if ocr_res[1] in wireless_html_code:
-                    wireless_text_count += 1
-                if ocr_res[1] in wired_html_code:
-                    wired_text_count += 1
-            # logger.debug(
-            #     f"wireless table ocr text count: {wireless_text_count}, "
-            #     f"wired table ocr text count: {wired_text_count}"
-            # )
-
-            # 使用HTML解析器计算空单元格数量
-            wireless_soup = (
-                BeautifulSoup(wireless_html_code, "html.parser") if wireless_html_code else BeautifulSoup("", "html.parser")
-            )
-            wired_soup = BeautifulSoup(wired_html_code, "html.parser") if wired_html_code else BeautifulSoup("", "html.parser")
-            # 计算空单元格数量(没有文本内容或只有空白字符)
-            wireless_blank_count = sum(1 for cell in wireless_soup.find_all(["td", "th"]) if not cell.text.strip())
-            wired_blank_count = sum(1 for cell in wired_soup.find_all(["td", "th"]) if not cell.text.strip())
-            # logger.debug(
-            #     f"wireless table blank cell count: {wireless_blank_count}, "
-            #     f"wired table blank cell count: {wired_blank_count}"
-            # )
-
-            # 计算非空单元格数量
-            wireless_non_blank_count = wireless_len - wireless_blank_count
-            wired_non_blank_count = wired_len - wired_blank_count
-            # 无线表非空格数量大于有线表非空格数量时，才考虑切换
-            switch_flag = False
-            if wireless_non_blank_count > wired_non_blank_count:
-                # 假设非空表格是接近正方表，使用非空单元格数量开平方作为表格规模的估计
-                wired_table_scale = round(wired_non_blank_count**0.5)
-                # logger.debug(
-                #     f"wireless non-blank cell count: {wireless_non_blank_count}, "
-                #     f"wired non-blank cell count: {wired_non_blank_count}, "
-                #     f"wired table scale: {wired_table_scale}"
-                # )
-                # 如果无线表非空格的数量比有线表多一列或以上，需要切换到无线表
-                wired_scale_plus_2_cols = wired_non_blank_count + (wired_table_scale * 2)
-                wired_scale_squared_plus_2_rows = wired_table_scale * (wired_table_scale + 2)
-                if (wireless_non_blank_count + 3) >= max(wired_scale_plus_2_cols, wired_scale_squared_plus_2_rows):
-                    switch_flag = True
-
-            # 判断是否使用无线表格模型的结果
-            selected_model = "wired"
-            if (
-                switch_flag
-                or (0 <= gap_of_len <= 5 and wired_len <= round(wireless_len * 0.75))  # 两者相差不大但有线模型结果较少
-                or (gap_of_len == 0 and wired_len <= 4)  # 单元格数量完全相等且总量小于等于4
-                or (
-                    wired_text_count <= wireless_text_count * 0.6 and wireless_text_count >= 10
-                )  # 有线模型填入的文字明显少于无线模型
-            ):
-                # logger.debug("fall back to wireless table model")
-                html_code = wireless_html_code
-                selected_model = "wireless"
-            else:
-                html_code = wired_html_code
-
-            if return_metadata:
-                return {
-                    "html": html_code,
-                    "selected_model": selected_model,
-                    "wired_cell_bboxes": None if wired_structure_results is None else wired_structure_results.cell_bboxes,
-                    "wired_logic_points": None if wired_structure_results is None else wired_structure_results.logic_points,
-                    "wired_html": wired_html_code,
-                }
-
-            return html_code
-        except Exception as e:
-            logger.warning(e)
-            if return_metadata:
-                return {
-                    "html": wireless_html_code,
-                    "selected_model": "wireless",
-                    "wired_cell_bboxes": None,
-                    "wired_logic_points": None,
-                    "wired_html": "",
-                }
-            return wireless_html_code
+        image_boxes: dict[int, BBox] | None = None,
+    ) -> str:
+        """复用已推理的结构做文字归格和空格补读，避免第二次运行 UNet。"""
+        output = self.wired_table_model(rgb, tokens, structure=structure, atomic_token_indices=atomic, image_boxes=image_boxes)
+        return output.pred_html or ""

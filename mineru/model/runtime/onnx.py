@@ -2,20 +2,25 @@
 """ONNX Runtime CPU 会话与自动选择设备的表格会话。"""
 
 import os
-import sys
-import time
 import threading
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from functools import cache
 from pathlib import Path
 from typing import Any
 
 import onnxruntime as ort
 from loguru import logger
 
-from .onnx_device import confirm_gpu_session, metacommands_enabled
+from ...config import get_config
+from .cpu_threads import effective_cpu_count
+from .device_state import current_model_device, resolve_model_backend, resolve_model_device
 from .device_types import OnnxSelection
-from .device_state import resolve_model_backend, resolve_model_device
-from .windows_gpu import GpuAdapter
+from .onnx_device import confirm_gpu_session, metacommands_enabled
+from .platform import is_apple_silicon_cpu, is_mac_environment
 from .webgpu import WEBGPU_PROVIDER, WebGPUDevice, attach_webgpu_provider, execution_lock, webgpu_session_scope
+from .windows_gpu import GpuAdapter
 
 
 class _SerializedSession:
@@ -28,6 +33,12 @@ class _SerializedSession:
     def run(self, output_names: list[str] | None, input_feed: dict[str, Any], run_options: Any = None) -> list[Any]:
         with self._lock:
             return self._session.run(output_names, input_feed, run_options)
+
+    @contextmanager
+    def locked_session(self) -> Iterator[ort.InferenceSession]:
+        """原生 I/O 绑定的多步调用必须与普通推理共用同一把执行锁。"""
+        with self._lock:
+            yield self._session
 
     def get_inputs(self) -> list[Any]:
         return self._session.get_inputs()
@@ -120,7 +131,7 @@ def ort_providers(device: str | None = None) -> list[tuple[str, dict[str, object
 
 
 def create_ort_session(
-    model_path: str,
+    model_path: str | bytes,
     *,
     adapter: GpuAdapter | WebGPUDevice | None = None,
     model_kind: str = "",
@@ -140,6 +151,9 @@ def create_ort_session(
             raise RuntimeError("DmlExecutionProvider is unavailable")
         opts.enable_mem_pattern = False
         opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+        if model_kind == "lynxtsr_splitter":
+            # LynxTSR 每次只传一张画布。固定原图 canvas 的批量维度，便于 DirectML 融合切分网络。
+            opts.add_free_dimension_override_by_name("DynamicDimension.0", 1)
         options: dict[str, object] = {"device_id": adapter.index}
         enabled = metacommands_enabled(adapter.vendor, model_kind)
         if enabled is not None:
@@ -175,8 +189,8 @@ def ort_session(
     selection: OnnxSelection | None = None,
     sess_options: ort.SessionOptions | None = None,
 ) -> ort.InferenceSession | DirectMLSession | WebGPUSession:
-    """Route supported models through DML/ WebGPU; detection is GPU-eligible only on Linux."""
-    eligible = model_kind in {"layout", "ocr_rec", "mfr", "unet"} or (model_kind == "ocr_det" and sys.platform == "linux")
+    """按模型和平台复用 ONNX 设备选型，未启用加速的模型直接使用 CPU。"""
+    eligible = model_kind in {"layout", "ocr_rec", "ocr_det", "table_det", "mfr", "unet", "lynxtsr_splitter"}
     selection_threads = intra_op_num_threads
     if selection_threads <= 0 and sess_options is not None:
         selection_threads = sess_options.intra_op_num_threads
@@ -192,9 +206,11 @@ def ort_session(
         )
         assert isinstance(route, OnnxSelection)
     adapter = route.adapter if route.device == "gpu" else None
-    if model_kind == "ocr_det" and not isinstance(adapter, WebGPUDevice):
-        adapter = None
-    fallback_opts = _cpu_fallback_options(sess_options) if isinstance(adapter, WebGPUDevice) else sess_options
+    # CPU 回退不携带 WebGPU 插件或 DirectML 的固定批量约束。
+    isolate_options = isinstance(adapter, WebGPUDevice) or (
+        isinstance(adapter, GpuAdapter) and model_kind == "lynxtsr_splitter"
+    )
+    fallback_opts = _cpu_fallback_options(sess_options) if isolate_options else sess_options
     started = time.perf_counter()
     try:
         session = create_ort_session(
@@ -224,6 +240,48 @@ def ort_session(
     return session
 
 
+@cache
+def _preload_table_cuda() -> None:
+    """由 ORT 查找 CUDA 和 cuDNN 动态库，纯 ONNX 进程无需预先导入 Torch。"""
+    ort.preload_dlls()
+
+
+def _cuda_table_session(model_path: str, opts: ort.SessionOptions) -> ort.InferenceSession:
+    """三个表格结构模型共用 CUDA 配置，关闭 TF32 以减少单元格边界变化。"""
+    _preload_table_cuda()
+    current = current_model_device()
+    # 使用当前模型的逻辑卡号，进程仅暴露单卡或未指定编号时沿用 0。
+    device = current.model_device if current is not None else ""
+    options = {
+        "device_id": int(device.removeprefix("cuda:")) if device.startswith("cuda:") else 0,
+        "use_tf32": 0,
+        "cudnn_conv_algo_search": "HEURISTIC",
+        "do_copy_in_default_stream": True,
+        "arena_extend_strategy": "kSameAsRequested",
+    }
+    return ort.InferenceSession(model_path, sess_options=opts, providers=[("CUDAExecutionProvider", options), *ort_providers()])
+
+
+def _apply_mps_table_defaults(opts: ort.SessionOptions, model_kind: str) -> None:
+    """MPS 负责 OCR 时增加两个结构模型的 CPU 线程，等待任务时让出 CPU。"""
+    if model_kind not in {"unet", "lynxtsr_splitter"}:
+        return
+    if opts.intra_op_num_threads > 0 or get_op_num_threads("MINERU_INTRA_OP_NUM_THREADS") > 0:
+        return
+    current = current_model_device()
+    if current is None or current.model_device.partition(":")[0] != "mps":
+        return
+    if not is_mac_environment() or not is_apple_silicon_cpu() or effective_cpu_count() < 12:
+        return
+    opts.intra_op_num_threads = 8
+    # ORT 读取未设置的键时抛出 RuntimeError，保留调用方显式指定的等待方式。
+    key = "session.intra_op.allow_spinning"
+    try:
+        opts.get_session_config_entry(key)
+    except RuntimeError:
+        opts.add_session_config_entry(key, "0")
+
+
 def table_ort_session(
     model_path: str,
     *,
@@ -231,62 +289,50 @@ def table_ort_session(
     small_backend: str | None = None,
     model_kind: str = "",
 ) -> ort.InferenceSession | DirectMLSession | WebGPUSession:
-    """ONNX 栈的 UNet 复用统一设备选择；其他表格保留原有 CPU/CUDA 策略。"""
-    onnx_backend = resolve_model_backend(small_backend) == "onnx"
-    unified_unet = onnx_backend and model_kind == "unet"
-    device = "cpu"
-    if not unified_unet:
-        device = os.getenv("MINERU_TABLE_DEVICE", "auto").strip().lower()
-        if device not in {"auto", "cpu", "cuda"}:
-            raise ValueError("MINERU_TABLE_DEVICE must be 'auto', 'cpu' or 'cuda'")
-    if onnx_backend:
-        device = "cpu"
+    """表格结构优先使用可用的 CUDA EP，未启用时沿用各后端原有的设备选择。"""
+    device = os.getenv("MINERU_TABLE_DEVICE", "auto").strip().lower()
+    if device not in {"auto", "cpu", "cuda"}:
+        raise ValueError("MINERU_TABLE_DEVICE must be 'auto', 'cpu' or 'cuda'")
     opts = sess_options if sess_options is not None else ort.SessionOptions()
     opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
     opts.log_severity_level = 3
+    onnx_backend = resolve_model_backend(small_backend) == "onnx"
+    if not onnx_backend:
+        _apply_mps_table_defaults(opts, model_kind)
     configure_ort_threads(opts)
     profile_dir = os.getenv("MINERU_ONNX_PROFILE_DIR")
     if profile_dir:
         Path(profile_dir).mkdir(parents=True, exist_ok=True)
         opts.enable_profiling = True
         opts.profile_file_prefix = str(Path(profile_dir) / f"{Path(model_path).stem}-{os.getpid()}")
-    if unified_unet:
-        return ort_session(model_path, model_kind="unet", sess_options=opts)
-    providers = ort_providers()
-    use_cuda = False
-    if device != "cpu":
-        use_cuda = "CUDAExecutionProvider" in ort.get_available_providers()
-        if use_cuda:
-            providers = [
-                (
-                    "CUDAExecutionProvider",
-                    {
-                        "device_id": 0,
-                        "cudnn_conv_algo_search": "HEURISTIC",
-                        "do_copy_in_default_stream": True,
-                        "arena_extend_strategy": "kSameAsRequested",
-                    },
-                ),
-                *providers,
-            ]
-        elif device == "cuda":
-            logger.warning("Table CUDA unavailable; falling back to CPU: {}", model_path)
+    allow_adapter = onnx_backend and model_kind in {"unet", "lynxtsr_splitter"}
+    if onnx_backend and get_config().model.onnx_device == "cpu":
+        device = "cpu"
     started = time.perf_counter()
-    try:
-        session = ort.InferenceSession(model_path, sess_options=opts, providers=providers)
-    except Exception as exc:
-        if not use_cuda:
-            raise
-        logger.warning("Table CUDA initialization failed; falling back to CPU: {}: {}", model_path, exc)
-        session = ort.InferenceSession(model_path, sess_options=opts, providers=ort_providers())
-    actual = session.get_providers()
-    if use_cuda and "CUDAExecutionProvider" not in actual:
-        logger.warning("Table requested CUDA but actual providers are {}: {}", actual, model_path)
+    session = None
+    if device != "cpu" and "CUDAExecutionProvider" in ort.get_available_providers():
+        try:
+            session = _cuda_table_session(model_path, opts)
+        except Exception as error:
+            logger.warning("Table CUDA initialization failed; using default fallback: {}: {}", model_path, error)
+        else:
+            # 驱动或动态库不可用时 ORT 可能静默回退，只有切分和 UNet 还可尝试 DML/WebGPU。
+            actual = session.get_providers()
+            if not actual or actual[0] != "CUDAExecutionProvider":
+                logger.warning("Table requested CUDA but actual providers are {}: {}", actual, model_path)
+                if allow_adapter:
+                    session = None
+    elif device == "cuda":
+        logger.warning("Table CUDA unavailable; using default fallback: {}", model_path)
+    if session is None:
+        if allow_adapter:
+            return ort_session(model_path, model_kind=model_kind, sess_options=opts)
+        session = create_ort_session(model_path, adapter=None, model_kind=model_kind, sess_options=opts)
     logger.info(
         "Table ONNX ready: model={}, requested={}, providers={}, init_s={:.3f}, pid={}",
         Path(model_path).name,
         device,
-        actual,
+        session.get_providers(),
         time.perf_counter() - started,
         os.getpid(),
     )

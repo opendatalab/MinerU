@@ -13,7 +13,7 @@ from urllib.request import urlopen
 VERSION = "6.3.289"
 TARBALL_URL = f"https://registry.npmjs.org/pdfjs-dist/-/pdfjs-dist-{VERSION}.tgz"
 INTEGRITY = "sha512-ZHjSVpDa3D6izMq8/04lvkhkATUmL9px6ChPaXc1k6nU2Mrhlg1/7F0bdUqCwUjw3NsPTfPZsMDUU6ZIcRaeQw=="
-DESTINATION = Path(__file__).resolve().parents[1] / "mineru/resources/pdf_preview/vendor/pdfjs"
+DESTINATION = Path(__file__).resolve().parents[1] / "webui/mineru_webui/resources/pdf_preview/vendor/pdfjs"
 FILES = {
     "LICENSE",
     "legacy/build/pdf.min.mjs",

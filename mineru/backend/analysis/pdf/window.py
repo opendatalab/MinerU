@@ -15,6 +15,7 @@ if TYPE_CHECKING:
     from ....model.vlm.contracts import VlmPredictor
     from ....model.vlm.text_recognition import TextRecognitionResult
     from .inline_recognition import InlineRecognitionBatch
+    from .tables import TableDetections
 
 import numpy as np
 from docvortex.assets import image_size as _normalize_page_size
@@ -140,6 +141,7 @@ def _process_flash_ocr(
     images_layout_res: list[list[dict[str, Any]]],
     *,
     np_images: list[np.ndarray] | None = None,
+    table_detections: TableDetections | None = None,
 ) -> list[list[dict[str, Any]]]:
     """使用本地 OCR 为 Flash layout block 填充正文和表格内容。"""
     from .ocr import _apply_ocr_rec_results, _ocr_det
@@ -183,6 +185,7 @@ def _process_flash_ocr(
         images_list,
         model_list,
         local_model_context,
+        **({"table_detections": table_detections} if table_detections else {}),
     )
     return model_list
 
@@ -200,6 +203,7 @@ def _process_text_and_formulas(
     page_vector_geometries: list[PDFPageVectorGeometry | None] | None = None,
     page_snapshots: PageSnapshotCache | None = None,
     np_images: list[np.ndarray] | None = None,
+    table_detections: TableDetections | None = None,
     recognized_inline_formulas: list[list[dict[str, Any]]] | None = None,
 ) -> list[list[dict[str, Any]]]:
     """在当前窗口内完成 OCR、公式、原生文本及 block 行信息回填。"""
@@ -211,7 +215,7 @@ def _process_text_and_formulas(
         optimize_hybrid_formula_number_blocks,
     )
     from .ocr import _apply_ocr_rec_results, _build_ocr_det_type_and_mfr_enable, _ocr_det
-    from .tables import _apply_medium_table_recognition
+    from .tables import _apply_medium_table_recognition, _filter_small_table_formulas
     from .text.content import _fill_window_block_content_and_lines, _validate_text_formula_window_inputs
 
 
@@ -235,28 +239,27 @@ def _process_text_and_formulas(
         np_images = [np.asarray(pil_image).copy() for pil_image in images_pil_list]
 
     mfd_res = _build_formula_inputs(images_layout_res)
+    # Basic 的 MFR 和 OCR 遮罩共用筛选结果，交给表格 OCR 的小框必须保留原图像素。
+    if mfr_enable:
+        mfd_res = [
+            _filter_small_table_formulas(formulas, blocks, image.size)
+            for formulas, blocks, image in zip(mfd_res, model_list, images_pil_list, strict=True)
+        ]
     images_formula_list = mfd_res
-    interline_enable = effort == "medium"
 
     # high/xhigh TXT 的 VLM 与局部 MFR 回退已在窗口阶段完成，不能重新识别成功切片。
     if effort in {"high", "xhigh"} and parse_mode == "txt":
         if recognized_inline_formulas is None:
             raise ValueError("High/Xhigh TXT requires window inline recognition results")
         images_formula_list = recognized_inline_formulas
-
-    # 只有 medium 在此阶段运行完整 MFR；OCR 遮罩始终使用原始 mfd_res。
-    if mfr_enable:
-        mfr_inputs = mfd_res
-        # 全部被过滤时保持逐页空结果，不能让原始表内公式重新进入正文 sidecar。
-        images_formula_list = [[] for _ in mfd_res]
-        if any(mfr_inputs):
-            with stage_timer("pdf.formulas"):
-                images_formula_list = local_model_context.mfr_model.batch_predict(
-                    mfr_inputs,
-                    np_images,
-                    batch_size=BATCH_RATIO * MFR_BASE_BATCH_SIZE,
-                    interline_enable=interline_enable,
-                )
+    elif mfr_enable and any(mfd_res):
+        with stage_timer("pdf.formulas"):
+            images_formula_list = local_model_context.mfr_model.batch_predict(
+                mfd_res,
+                np_images,
+                batch_size=BATCH_RATIO * MFR_BASE_BATCH_SIZE,
+                interline_enable=True,
+            )
 
     inline_formula_list, display_formula_list = _split_formula_results(images_formula_list)
     if effort == "medium":
@@ -267,6 +270,7 @@ def _process_text_and_formulas(
                 model_list,
                 inline_formula_list,
                 np_images,
+                table_detections,
             )
         # 将行间公式span回填入block
         _apply_medium_display_formula_results(
@@ -338,6 +342,7 @@ class _WindowInputs:
     page_snapshots: PageSnapshotCache | None = None
     inline_recognition: InlineRecognitionBatch | None = None
     inline_outputs: list[TextRecognitionResult] | None = None
+    table_detections: TableDetections | None = None
 
     def close(self) -> None:
         """推理及回填真正退出后关闭图片，仅清除本层拥有的容器。"""
@@ -350,6 +355,7 @@ class _WindowInputs:
         finally:
             self.inline_outputs = None
             self.inline_recognition = None
+            self.table_detections = None
             self.images_list.clear()
             self.images_pil_list.clear()
             self.np_images.clear()
@@ -378,6 +384,7 @@ def _prepare_pdf_window(
     images_pil_list = []
     np_images = []
     table_items = []
+    table_detections = None
     page_text_geometries: list[PDFPageTextGeometry | None] | None = None
     page_vector_geometries: list[PDFPageVectorGeometry | None] | None = None
     page_snapshots: PageSnapshotCache | None = None
@@ -412,10 +419,10 @@ def _prepare_pdf_window(
 
         # 使用小模型layout时对layout的表格做旋转检测
         if effort in ["flash", "medium", "high"]:
-            table_items = _collect_table_items(images_layout_res, np_images)
+            table_items = _collect_table_items(images_layout_res, np_images, use_ocr_crop=effort in {"flash", "medium"})
             if table_items:
                 with stage_timer("pdf.table_orientation"):
-                    _apply_table_orientations(
+                    table_detections = _apply_table_orientations(
                         table_items,
                         parse_mode,
                         window_pages,
@@ -486,6 +493,7 @@ def _prepare_pdf_window(
             page_text_geometries,
             page_vector_geometries,
             page_snapshots=page_snapshots,
+            table_detections=table_detections if effort in {"flash", "medium"} else None,
         )
     except BaseException:
         try:
@@ -571,6 +579,7 @@ def _finish_pdf_window(
             local_model_context,
             images_layout_res,
             np_images=np_images,
+            **({"table_detections": state.table_detections} if state.table_detections else {}),
         )
         # Flash OCR 在表内对象清理后复用统一公式编号合并，确保视觉裁图包含编号区域。
         for page_model_list in window_model_list:
@@ -588,6 +597,7 @@ def _finish_pdf_window(
             page_vector_geometries=state.page_vector_geometries,
             **({"page_snapshots": state.page_snapshots} if state.page_snapshots is not None else {}),
             np_images=np_images,
+            **({"table_detections": state.table_detections} if state.table_detections else {}),
             **inline_options,
         )
 

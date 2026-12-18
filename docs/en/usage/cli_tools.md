@@ -128,6 +128,7 @@ The wrapper defaults to port 8003, accepts multipart, and calls upstream Tasks; 
 ### Gradio WebUI
 
 ```bash
+uv pip install -U "mineru[webui]>=4.0,<5"
 mineru-kit webui --server-name 127.0.0.1 --server-port 7860
 ```
 
@@ -160,7 +161,7 @@ Set `--admin-api-key` or `MINERU_ROUTER_ADMIN_API_KEY` to enable independently a
 - `MINERU_PROCESSING_WINDOW_SIZE`: processing window size used for large documents. Flash native text parsing renders only pages with visual blocks, preserving this window boundary, rendering timeout, and worker settings. A 32 MiB pixel budget can split batches further. OCR and other tiers still render entire windows.
 - `MINERU_MALLOC_TRIM`: disabled by default; only `1/true/yes/on` enable it, ignoring case and surrounding whitespace. On Linux, when available, it attempts to return the current process's free glibc heap pages after inference windows and PDF document cleanup. Flash native parsing only attempts trimming at document completion. Unsupported platforms or missing symbols are a no-op. It does not release live objects, GPU memory, or render-worker memory. See [memory benchmarking](./pdf_memory.md).
 - `MINERU_MODEL_ONNX_DEVICE`: 4.1 ONNX device choice, `auto/cpu/gpu`, overriding file configuration. Torch and VLM devices are configured independently.
-- `MINERU_INTRA_OP_NUM_THREADS` / `MINERU_INTER_OP_NUM_THREADS`: Per-session ONNX intra-op / inter-op thread counts, defaulting to `4` / `1`, including CPU operators in GPU sessions. Explicit positive arguments or session thread settings take precedence over environment variables; missing, non-integer, or non-positive environment values use the defaults. These settings do not cap the process's total thread count or automatically detect container CPU quotas.
+- `MINERU_INTRA_OP_NUM_THREADS` and `MINERU_INTER_OP_NUM_THREADS` set intra-op and inter-op thread counts per ONNX session, including CPU operators in GPU sessions. The usual defaults are `4` and `1`. On Apple Silicon Macs with at least 12 available CPU cores, using Torch MPS for table OCR sets the UNet and LynxTSR splitter defaults to `8` intra-op threads with spinning disabled. The LynxTSR merge head keeps `4`. Setting an explicit intra-op thread count skips this optimization. Explicit positive arguments or session settings take precedence over environment variables. Missing, non-integer, or non-positive environment values use the defaults. These settings do not cap the process's total thread count or automatically detect container CPU quotas.
 
 Prefer each command's `--help` output and [model source documentation](./model_source.md) for current defaults.
 

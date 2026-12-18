@@ -21,6 +21,7 @@ from loguru import logger
 from .....model.ocr.image import rgb_to_bgr
 from .....types import BBox, BlockType, ContentType
 from ..images import get_crop_img
+from ..snapshots import get_visible_chars_with_geometry
 from .models import _AnalyzeSpan
 
 MAX_NATIVE_TEXT_CHARS_PER_PAGE = 65535
@@ -70,7 +71,21 @@ def __replace_unicode(text: str) -> str:
     return re.sub("|".join(map(re.escape, ligatures.keys())), lambda m: ligatures[m.group()], text)
 
 
-"""pdf_text dict方案 char级别"""
+def _vertical_fragment_space(
+    left: Char, right: Char, spaces: dict[int, Char], origins: dict[int, tuple[float, float]] | None
+) -> Char | None:
+    """仅找回同一竖排基线上两个片段之间被单独分行的源空格，不跨缺字或换行补空。"""
+    index = _char_geometry_key(left)
+    if index is None or _char_geometry_key(right) != index + 2 or left["rotation"] != right["rotation"]:
+        return None
+    space = spaces.get(index + 1)
+    if space is None or not left["char"].strip() or not right["char"].strip():
+        return None
+    start = (origins or {}).get(index, left.get("origin"))
+    end = (origins or {}).get(index + 2, right.get("origin"))
+    if start is None or end is None or not math.isclose(start[0], end[0], abs_tol=0.1):
+        return None
+    return space
 
 
 def txt_spans_extract(
@@ -101,7 +116,7 @@ def txt_spans_extract(
         return _prepare_post_ocr_spans(need_ocr_spans, spans, pil_img, scale)
 
     if page_chars is None:
-        page_text_geometry = pdf_page.get_chars_with_geometry()
+        page_text_geometry = get_visible_chars_with_geometry(pdf_page)
         page_chars = page_text_geometry.chars
         tight_bboxes = page_text_geometry.tight_bboxes
         origins = page_text_geometry.origins
@@ -172,12 +187,26 @@ def txt_spans_extract(
     vertical_ocr_spans = []
     if len(vertical_spans) > 0:
         pdf_lines = [line for line in get_page_lines() if _is_supported_rotation(line["rotation"])]
+        # PDFium 生成的空格可能是独立的零面积行，无法靠面积命中检测框。
+        spaces = {
+            index: char
+            for char in page_all_chars
+            if char.get("char") == " " and (index := _char_geometry_key(char)) is not None
+        }
+        pending: list[list[Char]] = [[] for _ in vertical_spans]
         for pdf_line in pdf_lines:
-            for span in vertical_spans:
+            for span, run in zip(vertical_spans, pending):
                 if calculate_overlap_area_in_bbox1_area_ratio(pdf_line["bbox"].bbox, span.bbox) > 0.5:
-                    line_chars = [char for part in pdf_line["spans"] for char in part.get("chars", [])]
+                    line_chars = _iter_line_chars(pdf_line)
+                    if run:
+                        space = _vertical_fragment_space(run[-1], line_chars[0], spaces, origins) if line_chars else None
+                        if space is None:
+                            span.content += join_tight_text(run, tight_bboxes=tight_bboxes, origins=origins)
+                            run.clear()
+                        else:
+                            run.append(space)
                     if line_chars and span.metadata.get("_native_tight_spacing", True):
-                        span.content += join_tight_text(line_chars, tight_bboxes=tight_bboxes, origins=origins)
+                        run.extend(line_chars)
                     else:
                         for pdf_span in pdf_line["spans"]:
                             span.content += pdf_span["text"]
@@ -185,7 +214,9 @@ def txt_spans_extract(
                         span.metadata.setdefault("chars", []).extend(line_chars)
                     break
 
-        for span in vertical_spans:
+        for span, run in zip(vertical_spans, pending):
+            if run:
+                span.content += join_tight_text(run, tight_bboxes=tight_bboxes, origins=origins)
             assigned_chars = span.metadata.pop("chars", [])
             if len(span.content) == 0:
                 spans.remove(span)

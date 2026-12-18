@@ -69,7 +69,7 @@ def test_explicit_cross_backend_downloads_without_installed_engines(
     monkeypatch.setattr(device, "get_device", unavailable)
     monkeypatch.setattr(selector, "get_device", unavailable)
     repos = registry.model_repos_for_tier("standard", small_backend=small, vlm_engine=vlm)
-    assert repos[0].name == f"MinerU-4_models_{small}"
+    assert repos[0].name == f"MinerU-4.5_models_{small}"
     assert repos[1].name.endswith("-GGUF") == (vlm == "llama-cpp")
     assert registry.model_repos_for_tier("basic", small_backend=small, vlm_engine=vlm) == repos[:1]
 
@@ -231,13 +231,15 @@ def _resolved_direct_dependencies(platform: str, machine: str, extra: str, pytho
     [("darwin", "arm64"), ("darwin", "x86_64"), ("linux", "x86_64"), ("linux", "aarch64"), ("win32", "AMD64"),
      ("win32", "amd64"), ("win32", "x86_64"), ("win32", "ARM64")],
 )
-@pytest.mark.parametrize("extra", ["", "torch", "full", "all"])
+@pytest.mark.parametrize("extra", ["", "webui", "torch", "full", "all"])
 @pytest.mark.parametrize("python", ["3.11", "3.12", "3.13", "3.14"])
 def test_package_markers(platform: str, machine: str, extra: str, python: str) -> None:
     """ARM 基础包引入完整 Torch 依赖，其他平台基础包保持 ONNX 与 llama。"""
     names = _resolved_direct_dependencies(platform, machine, extra, python)
     runtime = "onnxruntime-directml" if platform == "win32" and machine in {"AMD64", "amd64", "x86_64"} else "onnxruntime"
-    assert {"docvortex", "gradio", runtime, "mineru-llama-cpp"} <= names
+    assert {"docvortex", runtime, "mineru-llama-cpp"} <= names
+    assert not {"gradio", "beautifulsoup4", "tinycss2"} & names
+    assert ("mineru-webui" in names) == (extra in {"webui", "all"})
     assert not {"onnxruntime", "onnxruntime-directml"} <= names
     assert ("onnxruntime-ep-webgpu" in names) == (platform == "linux" and machine in {"x86_64", "aarch64"})
     # lxml 由 DocVortex 声明，不在 MinerU 运行时 extras 中重复维护。

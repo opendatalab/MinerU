@@ -11,7 +11,7 @@ This page includes 4.1 device-selection and service-tier behavior. Existing depl
 | `standard` | Complex layouts and high-quality parsing | Small models + VLM |
 | `advanced` | More demanding quality requirements | Standard models and runtime, with more inference computation |
 
-Flash TXT reads a native layout confidence score per page from DocVortex. MinerU runs PP-DocLayoutV2 when the score is below 1 and strictly below `flash.layout_confidence_threshold`. The default is `0.90`. Set `MINERU_FLASH_LAYOUT_CONFIDENCE_THRESHOLD` in the parsing process to override it with a value from 0 to 1. Selected pages use PP regions, types, and reading order filled with native PDF content. Pages with failed inference keep their native layout. Documents with no selected pages and DocVortex versions without confidence scores use native layout throughout.
+Flash TXT reads a native layout confidence score per page from DocVortex. MinerU runs PP-DocLayoutV4 when the score is below 1 and strictly below `flash.layout_confidence_threshold`. The default is `0.90`. Set `MINERU_FLASH_LAYOUT_CONFIDENCE_THRESHOLD` in the parsing process to override it with a value from 0 to 1. Selected pages use PP regions, types, and reading order filled with native PDF content. Pages with failed inference keep their native layout. Documents with no selected pages and DocVortex versions without confidence scores use native layout throughout.
 
 PDF and images support all four tiers. Office, OpenDocument, RTF, EPUB, OFD, HTML/MHTML, and CSV/TSV use local Flash and whole-document parsing. Pass `tier="flash"` explicitly for these formats in the local Python SDK. MHTML web archives (`.mhtml`, `.mht`) are parsed as whole documents. Plain text is not parsed, but can be indexed and read by the document library.
 
@@ -49,7 +49,13 @@ The base package installs DirectML on Windows x64 and the Vulkan-backed WebGPU p
 
 Valid automatic choices can be saved to configuration. Set `model.onnx_device` back to auto and restart to recalibrate. Hardware changes invalidate old performance evidence; explicit or saved cpu choices are not overwritten when a discrete GPU is later connected. First calibration may download the recognition model; `hardware info` does not trigger it.
 
-ONNX layout, OCR recognition, MFR, and UNet share device selection. Ordinary OCR detection uses CPU on Windows and may use WebGPU on Linux; seal detection, table classification, and SLANet Plus use CPU. GPU MFR handles full batches of eight, with remaining tails on CPU. The old `MINERU_TABLE_DEVICE` does not override ONNX UNet; Torch table models retain their CPU/CUDA policy. This ONNX path does not require manually replacing the runtime with `onnxruntime-gpu`.
+If an Intel DirectML session starts slowly during automatic calibration on Windows, MinerU checks which shader cache the worker is reading. If a cache of at least 100 MiB meets the recovery criteria, MinerU renames it to `<original filename>.mineru.bak` in the same directory and retries once. Both attempts share a 15-second budget. Other programs using that cache may need to recompile shaders on their next run.
+
+ONNX layout analysis, body text detection (Tiny Det), table text detection (Small Det), OCR recognition, and MFR share the same device selection. When selected, the GPU runs these models through DirectML on Windows or WebGPU on Linux. Seal detection always uses the CPU. MFR uses the GPU only for batches of eight and runs smaller batches on the CPU.
+
+Table structure models always run through ONNX Runtime. With either small model backend, UNet, the LynxTSR splitter, and the merge head prefer the CUDA execution provider when the installed runtime can load it. All three CUDA sessions disable TF32. Torch is optional. Set `MINERU_TABLE_DEVICE=cpu` to skip CUDA for tables. The ONNX backend also respects `model.onnx_device=cpu`.
+
+When CUDA is skipped or fails to initialize, the Torch backend runs table structure models on the CPU. With the ONNX backend, UNet and the LynxTSR splitter follow the existing DirectML, WebGPU, or CPU selection, and the merge head runs on the CPU. Grid decoding always runs on the CPU.
 
 Intel XPU is excluded from automatic LMDeploy selection. Linux prefers an installed XPU-compatible vLLM and otherwise falls back to llama.cpp; Windows uses llama.cpp.
 

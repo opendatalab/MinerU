@@ -6,7 +6,7 @@
 
 -   :material-monitor:{ .lg .middle } **本机交互解析**
 
-    `mineru-kit webui` 默认托管本地解析 worker。打开启动时打印的地址，转换一个文件。
+    安装 `mineru[webui]` 后，`mineru-kit webui` 默认托管本地解析 worker。打开启动时打印的地址，转换一个文件。
 
     :octicons-arrow-right-24: [WebUI 指南](../usage/webui.md)
 

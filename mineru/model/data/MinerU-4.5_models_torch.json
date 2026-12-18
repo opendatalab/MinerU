@@ -1,0 +1,70 @@
+{
+  "repository": "MinerU-4.5_models_torch",
+  "files": [
+    {
+      "path": "Layout/PP-DocLayoutV4/config.json",
+      "size": 4811,
+      "sha256": "e127db48760be55219b4873cd0e01e2284f4a6539193967b50dbf81014cf0aae"
+    },
+    {
+      "path": "Layout/PP-DocLayoutV4/inference.yml",
+      "size": 1482,
+      "sha256": "12073ce49d0f7c96fc5ad5ebda2098267913b6b4a21fe453a9085765034ee408"
+    },
+    {
+      "path": "Layout/PP-DocLayoutV4/model.safetensors",
+      "size": 137713624,
+      "sha256": "93a2f6c7a0bdfe5c1d362d8494f042529fe62418967adeaa9126450a48cc38ee"
+    },
+    {
+      "path": "Layout/PP-DocLayoutV4/preprocessor_config.json",
+      "size": 323,
+      "sha256": "48755e11ce7ce77d0a9438cc85d1f2350ec3d37d2fbacff82f38e0150d747f29"
+    },
+    {
+      "path": "MFR/pp_formulanet_plus_m/PP-FormulaNet_plus-M.pth",
+      "size": 617465525,
+      "sha256": "bd9d40fd9c7759805e93cb54f14f5e91448a80b14aadc2bfb25c4c948b2974e8"
+    },
+    {
+      "path": "MFR/pp_formulanet_plus_m/PP-FormulaNet_plus-M_inference.yml",
+      "size": 2243888,
+      "sha256": "e57ba132b657d08d52d6c19bee94f1eefe12190fddc23e9b1f6a54b8f31e051f"
+    },
+    {
+      "path": "OCR/paddleocr/ch_PP-OCRv6_small_det_infer.safetensors",
+      "size": 9938124,
+      "sha256": "89a96a8adc4e9cd0c994098edc76022e496d35844392562b4694c8fbc583f2da"
+    },
+    {
+      "path": "OCR/paddleocr/ch_PP-OCRv6_small_rec_infer.safetensors",
+      "size": 21204736,
+      "sha256": "f65a332afe5aa663f0b9d5706f4ae8457b5b4058a842d5c1eb22df505c27d642"
+    },
+    {
+      "path": "OCR/paddleocr/ch_PP-OCRv6_tiny_det_infer.safetensors",
+      "size": 1786412,
+      "sha256": "cae3c88d2a9902fd0293e6b17990428f54bfa7ec98f800a4368e95423a754d16"
+    },
+    {
+      "path": "OCR/paddleocr/seal_PP-OCRv4_det_infer.pth",
+      "size": 14506268,
+      "sha256": "a7777ca66448ab90948ce5a3257e4c959d6eacf0489fbadd5133dbe8f89662ae"
+    },
+    {
+      "path": "Table/LynxTSR/eyes_splitter.onnx",
+      "size": 43789130,
+      "sha256": "49fce9ac7aed286352c6590e5e3fd954039b309ada764f92d6a0c49566402198"
+    },
+    {
+      "path": "Table/LynxTSR/head.onnx",
+      "size": 4194299,
+      "sha256": "f1e88cd6255c7083ce0a49fbd0210949686a0be921984e21e5507d9b114103bb"
+    },
+    {
+      "path": "Table/unet.onnx",
+      "size": 8335007,
+      "sha256": "0ea48d3a17e35ef5c2e498a5e799566073234d39b1079ca21d9f4fafe73c6d20"
+    }
+  ]
+}

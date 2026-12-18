@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import asdict, dataclass, field
 from importlib.metadata import version
 import hashlib
@@ -167,6 +168,7 @@ def measure_rec(
     inter_op_num_threads: int = 0,
     gpu_first: bool = False,
     threshold: float | None = None,
+    monitor_dml: bool = False,
 ) -> dict[str, Any]:
     """Start with 1+3, extending the same sessions to 3+7 for uncertain measurements."""
     import onnxruntime as ort
@@ -201,15 +203,22 @@ def measure_rec(
     }
     measurements: dict[str, _RecMeasurement] = {}
     for device in ("gpu", "cpu") if gpu_first else ("cpu", "gpu"):
-        started = time.perf_counter()
-        session = create_ort_session(
-            compact.path,
-            adapter=adapter if device == "gpu" else None,
-            model_kind="ocr_rec",
-            intra_op_num_threads=options.intra_op_num_threads,
-            inter_op_num_threads=options.inter_op_num_threads,
-        )
-        init_s = time.perf_counter() - started
+        if monitor_dml and device == "gpu":
+            from .windows_dml_calibration import signal_init
+
+            stage = signal_init()
+        else:
+            stage = nullcontext()
+        with stage:
+            started = time.perf_counter()
+            session = create_ort_session(
+                compact.path,
+                adapter=adapter if device == "gpu" else None,
+                model_kind="ocr_rec",
+                intra_op_num_threads=options.intra_op_num_threads,
+                inter_op_num_threads=options.inter_op_num_threads,
+            )
+            init_s = time.perf_counter() - started
         expected = (
             (WEBGPU_PROVIDER if backend == "webgpu" else "DmlExecutionProvider") if device == "gpu" else "CPUExecutionProvider"
         )
@@ -290,6 +299,7 @@ def run_calibration(
     inter_op_num_threads: int = 0,
     gpu_first: bool = False,
     threshold: float | None = None,
+    recover_intel_cache: bool = False,
 ) -> dict[str, Any]:
     """Run a fresh, hidden worker and kill it on timeout; failed measurements are never decisions."""
     from .onnx_calibration_cache import invalidate_calibration_record, save_calibration_record
@@ -309,17 +319,23 @@ def run_calibration(
         "threshold": threshold,
     }
     environment = {**os.environ, "PYTHONUTF8": "1", "MINERU_MODEL_ONNX_DEVICE": "cpu"}
+    command = [sys.executable, "-B", "-m", "mineru.model.runtime.onnx_calibration"]
     started = time.perf_counter()
-    process = subprocess.run(
-        [sys.executable, "-B", "-m", "mineru.model.runtime.onnx_calibration"],
-        input=json.dumps(request),
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        env=environment,
-        timeout=CALIBRATION_TIMEOUT_SECONDS,
-        creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
-    )
+    if recover_intel_cache and sys.platform == "win32" and isinstance(adapter, GpuAdapter) and adapter.vendor == "intel":
+        from .windows_dml_calibration import run_intel_calibration
+
+        process = run_intel_calibration(command, request, environment, CALIBRATION_TIMEOUT_SECONDS)
+    else:
+        process = subprocess.run(
+            command,
+            input=json.dumps(request),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            env=environment,
+            timeout=CALIBRATION_TIMEOUT_SECONDS,
+            creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+        )
     if process.returncode:
         raise RuntimeError(f"ONNX calibration worker failed ({process.returncode}): {process.stderr[-1500:]}")
     result = json.loads(process.stdout)

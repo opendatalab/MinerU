@@ -1,0 +1,19 @@
+{
+  "versions": {
+    "@exav/viewer": "0.0.3",
+    "@silurus/ooxml": "0.91.2",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "mathjax": "4.1.2",
+    "@mathjax/mathjax-newcm-font": "4.1.2",
+    "@mathjax/mathjax-stix2-font": "4.1.2",
+    "prismjs": "1.30.0",
+    "mermaid": "11.16.1"
+  },
+  "integrity": {
+    "mathjax/startup.js": "sha384-8tWzs5Q3ELZc2MHvT1EHGCpki8eApKKSyEHiGslCWPJhrQuzI4T9NW3a1bKQoG7k",
+    "prismjs/components/prism-core.min.js": "sha384-zLRFO4dwowZvh8kzutOb5AWhH7f39HeJp+N7PtHF1SQtTBnifRx0AtmvTYs3F4YV",
+    "prismjs/prism-autoloader.min.js": "sha384-Uq05+JLko69eOiPr39ta9bh7kld5PKZoU+fF7g0EXTAriEollhZ+DrN8Q/Oi8J2Q",
+    "mermaid/mermaid.min.js": "sha384-aBQXj4hK6Jm05i7aQAsUV3bLdSUrHX1BGYfMB0166TtWt/RRaw+h0Eelme9OCOvy"
+  }
+}

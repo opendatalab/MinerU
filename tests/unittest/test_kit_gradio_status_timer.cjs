@@ -4,7 +4,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 const messages = JSON.parse(fs.readFileSync(0, "utf8"));
-const resource = (name) => fs.readFileSync(path.join(__dirname, "../../mineru/resources/", name), "utf8");
+const resource = (name) => fs.readFileSync(path.join(__dirname, "../../webui/mineru_webui/resources/", name), "utf8");
 const makeSpan = () => {
     const attributes = new Map([["data-mineru-i18n-key", "status_message"]]);
     return {

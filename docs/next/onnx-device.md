@@ -15,7 +15,7 @@ llama.cpp 自动模式复用这里的 CPU/GPU 结论。
 ### 共享 GPU 分类与选型
 
 OCR 和硬件诊断共用 `discrete / integrated / virtual / unknown` 分类；auto tier 直接复用 OCR 设备选择的最终结果。
-Windows 的分类依据为 D3D12 UMA，Linux 为 Vulkan 原生设备类型，macOS 复用现有系统显示设备信息。
+Windows 优先读取渲染设备的集显标志，必要时查询 D3D12 UMA。Linux 使用 Vulkan 原生设备类型，macOS 复用系统显示设备信息。
 统一内存属性单独保存，不将 Apple Silicon 的集显分类解释为低性能设备。
 
 ONNX 先应用显式配置、设备可见性及兼容限制，再按“确认独显 → 确认集显 → 虚拟 GPU → 类型未知”排序；
@@ -38,9 +38,11 @@ MinerU 不在启动推荐或模型构造时枚举 ggml、匹配 ONNX/llama 显�
 
 独显容量不足、为零或读取失败时直接返回 CPU，不下载校准模型、不执行集显/CPU OCR 测速，也不继续尝试集显；CPU 结果只缓存于当前进程，不写回配置。显式或历史保存的 `cpu/gpu` 不增加显存门槛。Torch 及 macOS 的既有设备选择保持不变。
 
-Windows 使用 DXGI 高性能顺序、D3D12 UMA 属性和 LUID 匹配；适配器编号不写入配置。
-已保存的 `gpu` 使用 Windows 高性能排序及无设备创建的 D3D12 能力检查，避免逐张创建设备查询 UMA；
-`auto` 才需要 UMA 分类。旧系统缺少高性能排序接口时仍执行分类以保证独显优先。
+Windows 保留 DXGI 高性能顺序和适配器 LUID，适配器编号不写入配置。
+已保存的 `gpu` 只做无需创建设备的 D3D12 能力检查。自动选型、硬件诊断和缺少高性能排序接口的旧系统需要分类。
+分类时按 LUID 查询 `KMTQAITYPE_ADAPTERTYPE_RENDER`，间接显示设备也以对应渲染设备为准。
+系统明确标记为硬件集显且通过 D3D12 能力检查时，记录 `kind_source=d3dkmt`，跳过创建和释放临时设备。
+此时未查询 UMA，`unified_memory` 为 `null`。其余情形沿用 D3D12 UMA 查询，包括无法读取标志或标志冲突的情况。
 `gpu` 模式下移除显卡会在本次使用 CPU，仍保留配置中的 `gpu`。
 其他操作系统、驱动探测错误、运行时缺少所需 EP 或 GPU 会话初始化失败时，日志会说明 CPU 回退原因。
 
@@ -70,7 +72,7 @@ WebGPU 0.4 的 ORT 设备枚举项用于注册 EP，并不绑定 Dawn 的物理�
 
 例如 `8086:4680`、`8086:a780`、`8086:9a49` 直接走 CPU；`8086:7d51`、`8086:7d55`、
 `8086:56a0`、`8086:64a0`、`8086:e20b`、`8086:b080` 进入 GPU 选型，其中确认的独显免校准。
-AMD/NVIDIA 不参与 Intel 分类；Windows DML 的设备规则和 metacommands 保持原样。
+这张架构表只用于 Linux WebGPU 的 Intel 设备。Windows DirectML 的选型和 metacommands 设置见下方模型预设。
 这是 MinerU 的产品支持策略，不是宣称旧 Intel 硬件不支持 WebGPU。
 
 检查发生在下载校准模型、创建推理会话和校准之前，覆盖 auto、显式 gpu 以及已经保存的 gpu。
@@ -158,29 +160,64 @@ MinerU 才在初始化期间补充 `GGML_VK_SERIALIZE_SUBMISSIONS=1`。依据来
 档位推荐只消费小模型后端的 GPU/CPU 结论和进程可用逻辑核数，不受 llama 专用后端参数或诊断失败影响。
 GPU 开放全部四档；CPU 至少 12 核开放到 Standard，至少 4 核开放到 Basic，否则只开放 Flash。存在 Standard 时请求默认仍为 Standard。
 
-## 模型预设
+## 模型预设 {#model-presets}
+
+表格结构模型单独检查 ONNX Runtime 的 `CUDAExecutionProvider`。无论小模型使用 Torch 还是 ONNX，
+UNet、LynxTSR 切分模型和合并头都优先使用可加载的 CUDA EP，三个会话均设置 `use_tf32=0`。
+Torch 模型指定 `cuda:N` 时，三个会话使用同一逻辑卡号 `N`。未指定编号时使用逻辑卡 `0`。
+CUDA EP 负责其支持的算子，网格解码仍由 CPU 完成。该选择不改写全局 ONNX 设备配置。
+
+`MINERU_TABLE_DEVICE` 默认为 `auto`，设为 `cpu` 会跳过 CUDA，`cuda` 在 EP 缺失时还会输出警告。
+ONNX 栈的 `model.onnx_device=cpu` 同样禁止表格使用 CUDA。跳过 CUDA、初始化失败或实际会话未启用 CUDA 时，
+Torch 栈使用 CPU，ONNX 栈沿用下表或 CPU 策略。
+
+Windows DirectML 和 Linux WebGPU 使用同一份模型列表。Plus-M 根据选中适配器的厂商决定解码设备。
+Linux 的 Intel 架构限制在选设备时生效，影响该设备上的全部 ONNX 模型。
 
 | 模型 | Windows DML | Linux WebGPU |
 |---|---|---|
-| layout / OCR rec / MFR / UNet | GPU | GPU |
-| 普通 OCR det | CPU | GPU |
-| 印章检测 / 表格分类 / SLANet Plus | CPU | CPU |
+| layout / OCR rec / UNet | GPU | GPU |
+| MFR（Plus-M） | GPU 优先 FP16 编码，NVIDIA 优先 GPU 解码，其余 CPU 解码 | 同左，NVIDIA 需确认 Vulkan 设备绑定 |
+| 正文 OCR 检测（Tiny Det） | GPU | GPU |
+| 表格 OCR 检测（Small Det） | GPU | GPU |
+| LynxTSR 切分（`eyes_splitter.onnx`） | GPU | GPU |
+| LynxTSR 合并（`head.onnx`） / 印章检测 | CPU | CPU |
 
-普通文字检测和印章检测在模型入口通过 `ocr_det` / `seal_det` 明确区分。
-UNet 与其他模型共享 `RuntimeDevice` 中的 ONNX 选型，不单独测速；ONNX 栈的 UNet 不受旧 `MINERU_TABLE_DEVICE` 覆盖。
-Torch 栈中的表格仍使用其原有 CPU/CUDA 策略。旧实验引擎和实验开关已经移除。
+正文、表格和印章检测在模型入口分别标记为 `ocr_det`、`table_det` 和 `seal_det`。
+Tiny Det、Small Det 以及未使用 CUDA 的 UNet 和 LynxTSR 切分模型共享 `RuntimeDevice` 中的 ONNX 选型，不单独测速。
+DirectML 或 WebGPU 会话初始化失败时，当前模型回退到 CPU。
+Windows 上的 LynxTSR 切分模型沿用 ORT 默认的 DirectML metacommands 设置。
 
-| 厂商 | layout | MFR | rec | UNet |
-|---|---|---|---|---|
-| Intel | 关 | 开 | 关 | 关 |
-| AMD | 开 | 开 | 开 | 开 |
-| NVIDIA | 开 | 开 | 关 | 关 |
-| 其他 | ORT 默认 | ORT 默认 | ORT 默认 | ORT 默认 |
+| 厂商 | layout | MFR | rec | UNet | Tiny Det / Small Det |
+|---|---|---|---|---|---|
+| Intel | 关 | 开 | 关 | 关 | 关 |
+| AMD | 开 | 开 | 开 | 开 | 关 |
+| NVIDIA | 开 | 开 | 关 | 关 | 关 |
+| 其他 | ORT 默认 | ORT 默认 | ORT 默认 | ORT 默认 | ORT 默认 |
 
-厂商表中的开关只适用于 DML 的 metacommands，关闭对应 `disable_metacommands=true`；WebGPU 不使用这些预设。
+厂商表中的开关只控制 DML 的 metacommands。关闭时传入 `disable_metacommands=true`，模型仍由 DML 加速。WebGPU 不使用这些预设。
 Intel layout 优先首轮响应；NVIDIA layout 采用后续补测结论。
-MFR 只有实际批量为 8 时使用 DML/WebGPU，1–7 张使用惰性创建、复用的 CPU 会话，不补齐。
-自定义批量小于 8 时全部使用 CPU；依据实际 EP 判断是否分流，GPU 初始化已回退 CPU 时不创建多余尾批会话。
+
+### Plus-M 公式识别
+
+对已验证的 [Plus-M 模型](model-assets.md#plus-m)，DirectML 和 WebGPU 优先用 FP16 编码。
+DirectML 按选中适配器的 DXGI 厂商 ID 判断。Linux WebGPU 在 Vulkan 设备绑定与所选适配器一致时启用 NVIDIA 路径。
+多卡机器只看本次选中的设备，其他模型的选型和用户的 CPU 设置保持不变。
+
+- NVIDIA（`0x10DE`）优先在同一 GPU 上用 FP16 解码。解码批宽固定为 8，预分配约 240 MiB 的自注意力缓存，
+  按有效长度复用。每批交叉注意力缓存经主机中转一次，逐步解码时只回读预测 ID。
+- AMD、Intel、其他厂商和未确认绑定的 WebGPU 设备使用 CPU FP32 分段解码。单线程 ONNX Cast
+  将 12 路有效交叉注意力缓存一次转为 FP32。GPU 解码器派生或初始化失败时也走这条路径。
+
+DirectML 尾批编码补零至指定批宽（默认 8），WebGPU 和 CPU 编码按实际行数执行。
+只返回真实行的预测。未拆分的旧图沿用原策略，使用 GPU 时 1–7 张的尾批复用惰性创建的 CPU 会话。
+
+编码器未匹配或半精度编码器初始化失败时使用 FP32 编码器。半精度执行失败或交叉注意力特征含非有限值时，
+该批用原始输入重试一次，后续保持 FP32 编码、CPU 分段解码。FP32 编码器仍优先使用选中的 GPU，
+初始化失败时回退 CPU。CPU 解码异常直接上报。
+
+### 会话执行与回退
+
 每个 DML 会话的 `run` 都串行化，不依赖宿主是否打开全局推理锁。
 WebGPU 的所有会话创建和 `run` 共用进程内锁，因为多个会话共享 Dawn 状态；CPU 会话不使用此锁。
 参见 [上游并发问题](https://github.com/microsoft/onnxruntime/issues/32561)。
@@ -197,11 +234,12 @@ CTC 去重、blank 删除、置信度平均和输入顺序还原继续由识别�
 对于 `[6,3,48,320]` 输入，原始 `[6,40,18710]` 概率输出约 17.13 MiB，精简输出仅 2.81 KiB。
 
 原始下载权重不被修改。首次使用时惰性加载 `onnx`，在 `model.base_dir/.derived/ocr-rec/` 中按
-源文件 SHA256 和输出格式版本生成派生模型；文件锁、校验值和原子替换保护并发创建与缓存复用，
-损坏的缓存会重建。当前转换支持内嵌权重的 float32、三维概率输出、固定字符数和 opset ≥ 11 的 rec 图。
+源文件 SHA256 和输出格式版本生成派生模型，使用文件锁和原子替换保护并发创建。
+已安装的 4.5 模型直接使用发布清单中的摘要定位缓存，命中时只检查元数据和文件大小。旧缓存缺少大小记录或文件截断时会重建。
+外部传入的模型仍按文件内容计算摘要。当前转换支持内嵌权重的 float32、三维概率输出、固定字符数和 opset ≥ 11 的 rec 图。
 正常会话和 CPU 回退都使用同一输出契约；精简模型不是 ORT 特定 EP 的预编译文件。
 
-自动选型也使用该派生图，图转换发生在 15 秒 worker 预算之外。报告记录源模型、派生模型 SHA256
+自动选型也使用该派生图，图转换不计入校准子进程的时限。报告记录源模型、派生模型 SHA256
 及 `output_format`，阈值工具拒绝混合完整概率输出和精简输出的报告。已有保存的 cpu/gpu 不会被覆盖；
 需要重新测速时设置 `auto`。历史完整概率输出测速保留作为优化前对照，不据此重新推导精简图阈值。
 本机阶段耗时、输出一致性和 EP 验证见 [精简 rec 生产验证](https://github.com/opendatalab/MinerU/blob/master/docs/archive/performance/onnx-compact-rec-validation.md)。
@@ -212,16 +250,17 @@ CTC 去重、blank 删除、置信度平均和输入顺序还原继续由识别�
 重新生成工具 `scripts.make_onnx_calibration_samples` 需要显式提供字体；部署时直接读取固定 PNG，
 不需要系统字体。输入复用生产 rec 的 BGR、动态宽度和归一化逻辑；CPU/GPU 使用同一份 batch6。
 
-CPU/GPU 先各预热 1 次、计时 3 次，顺序为 CPU→GPU；默认线程为 4/1，生产显式线程配置同时应用于测速。
+CPU/GPU 先各预热 1 次、计时 3 次。通常先测 CPU，Windows Intel DirectML 的首次自动校准先测 GPU。
+默认线程为 4/1，生产显式线程配置同时应用于测速。
 初步比值为 GPU 三次中位数 / CPU 三次中位数。以下任一条件触发追加：
 
 - 比值与当前后端阈值的绝对距离 ≤ 0.1（阈值 0.8 时为 0.7–0.9，含边界）；
 - 任一后端的 `(max-min)/median > 0.15`；
 - 观测范围 `[min(gpu)/max(cpu), max(gpu)/min(cpu)]` 包含阈值。该范围不是统计置信区间。
 
-追加时复用原来的两个会话，继续按 CPU→GPU 串行各运行 6 次，使每端总计 10 次：
+追加时复用原来的两个会话，按首轮顺序串行各运行 6 次，使每端总计 10 次：
 前 3 次重新归为预热，后 7 次取中位数。已有第 4 次调用保留，不重新建会话或丢弃整个短测。
-校准工具的 GPU-first 对照对两个阶段都使用相反顺序；生产始终 CPU-first。
+校准工具的 GPU-first 对照也在两个阶段都先测 GPU。
 
 长测使用包含端点的四分位距 / 中位数衡量波动，并比较前3、后3个正式样本的中位数变化 / 整段中位数。
 两者均须 ≤ 0.15。一个孤立慢采样不会自动否决中位数，但持续漂移或大幅波动会令 `decision_valid=false`：
@@ -242,9 +281,26 @@ Linux 8060S 六图预检比值为 0.420、0.502、0.523，解码一致；目前�
 原三机校准推导值为 0.69639683662382，保留为历史参考；已有 24 次记录按 0.8 判断仍得到相同选择。
 详细数据见 [DML 三机校准报告](https://github.com/opendatalab/MinerU/blob/master/docs/archive/performance/onnx-selection-validation.md) 和 [Linux WebGPU 生产验证](https://github.com/opendatalab/MinerU/blob/master/docs/archive/performance/onnx-webgpu-validation.md)。
 
-下载和设备发现不计入 worker 预算。独立隐藏子进程的总超时为 15 秒，包含解释器启动、加载及推理；
-1–2 秒只是小样本推理目标。结果记录 backend、模型/输入校验值、ORT/EP 版本、参数、provider、初始化、预热和正式计时。
+所有设备的校准子进程共用 15 秒时限，包含解释器启动、会话初始化和推理。下载、模型准备和设备发现不计入时限。
+1–2 秒是小样本推理目标，选型仍只比较预热后的推理时间。总时限耗尽时本进程使用 CPU，保留 `auto`，不保存测速结论。
+结果记录 backend、模型/输入校验值、ORT/EP 版本、参数、provider、初始化、预热和正式计时。
 CPU/GPU 解码 token 必须一致，整会话回退 CPU 或计时无效都视为失败。
+
+### Windows Intel DirectML 慢启动恢复 {#intel-dml-recovery}
+
+仅当默认值或配置文件中的 `model.onnx_device=auto` 需要校准 Intel DirectML 且成功获取选型锁时启用。
+未获取选型锁时仍可测速，跳过缓存维护。环境变量覆盖（包括
+`MINERU_MODEL_ONNX_DEVICE=auto`）、显式或已保存的 `cpu/gpu`、独立测速工具均不触发缓存维护。
+
+从开始创建 DML 会话起满 1 秒仍未完成时，MinerU 检查校准进程实际打开的 Intel 着色器缓存。
+只有识别到唯一文件、大小至少 100 MiB 且本阶段读取量不低于该大小时，才中止本次校准。
+工作进程退出后，以独占句柄复核文件标识、大小、修改时间和格式，原地改名为 `<原文件名>.mineru.bak`，
+由驱动在下次使用时重建。不会覆盖已有备份。文件身份不明、被占用或已改变时保留原件。
+
+中断后仅在剩余时间内重新校准一次，恢复 CPU 优先顺序，继续核对解码结果和采样稳定性。
+两轮合计 15 秒，其中预留 0.5 秒收尾。备份失败也不延长时限。
+共用该缓存的其他 Python 程序首次调用 GPU 时可能需要重新编译着色器。
+如需恢复备份，请先退出使用该缓存的程序，将新生成的同名文件移到别处，再去掉备份名末尾的 `.mineru.bak`。
 
 ### 发布前校准
 
