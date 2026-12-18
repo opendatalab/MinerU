@@ -4,11 +4,35 @@ from unittest.mock import Mock
 
 import numpy as np
 import pytest
+from docvortex.image import minimum_rectangle
 
 from mineru.model.table.rec.lynxtsr.grid import build_cells
 from mineru.model.table.rec.lynxtsr.main import LynxStructure, LynxTSR
 from mineru.model.table.rec.unet_table.main import WiredTableRecognition
 from mineru.model.table.rec.unet_table.utils import LoadImage
+from mineru.model.table.rec.unet_table.utils_table_line_rec import (
+    _iter_connected_component_coords,
+    min_area_rect_box,
+    min_area_rect_box_from_components,
+)
+
+
+def test_unet_cell_rectangles_match_full_pixel_geometry() -> None:
+    """斜边、孔洞、窄条和孤立点均须保持原有外接框、角度及过滤结果。"""
+    mask = np.zeros((80, 120), dtype=np.uint8)
+    for row in range(10, 50):
+        mask[row, row : row + 36] = 1
+    mask[24:32, 36:48] = 0
+    mask[10:50, 96] = 1
+    mask[62, 115] = 1
+    components = list(_iter_connected_component_coords(mask))
+    assert len(components) == 3
+    for component in components:
+        points = component.rectangle_points()
+        assert minimum_rectangle(points) == minimum_rectangle(component.coords[:, ::-1])
+    expected = min_area_rect_box(components, W=120, H=80, filtersmall=True)
+    assert len(expected) == 1
+    assert min_area_rect_box_from_components(components, W=120, H=80, filtersmall=True) == expected
 
 
 def _word(x: int, y: int, r: int, b: int, text: str, *, atomic: bool = False) -> dict:

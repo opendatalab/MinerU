@@ -7,7 +7,8 @@ from unittest.mock import Mock
 import pytest
 
 from mineru.config import get_config
-from mineru.model.runtime import onnx, onnx_device
+from mineru.model.runtime import device_state, onnx, onnx_device
+from mineru.model.runtime.device_types import RuntimeDevice, TorchDeviceSelection
 from mineru.model.runtime.gpu import classify_d3d12_gpu, with_gpu_classification
 
 
@@ -218,6 +219,78 @@ def test_all_table_wrappers_use_shared_factory(monkeypatch: pytest.MonkeyPatch, 
     assert factory.call_count == 3
     assert all(call.args == (str(path),) for call in factory.call_args_list)
     assert [call.kwargs["model_kind"] for call in factory.call_args_list] == ["lynxtsr_splitter", "lynxtsr_head", "unet"]
+
+
+@pytest.mark.parametrize(
+    ("device", "cores", "mac", "arm", "expected"),
+    [
+        ("mps", 12, True, True, 8),
+        ("mps:0", 16, True, True, 8),
+        ("mps", 10, True, True, 4),
+        ("mps", 12, True, False, 4),
+        ("mps", 12, False, True, 4),
+        ("cpu", 12, True, True, 4),
+        ("cuda:0", 12, True, True, 4),
+    ],
+)
+def test_table_threads_follow_model_device(
+    monkeypatch: pytest.MonkeyPatch, device: str, cores: int, mac: bool, arm: bool, expected: int
+) -> None:
+    """只按当前模型的实际设备调整两个结构会话，不继承进程的另一种设备。"""
+    from mineru.model.table.rec.lynxtsr.main import LynxTSR
+    from mineru.model.table.rec.unet_table.utils import OrtInferSession
+
+    monkeypatch.setenv("MINERU_TABLE_DEVICE", "cpu")
+    monkeypatch.setattr(onnx, "effective_cpu_count", lambda: cores)
+    monkeypatch.setattr(onnx, "is_mac_environment", lambda: mac)
+    monkeypatch.setattr(onnx, "is_apple_silicon_cpu", lambda: arm)
+    default = RuntimeDevice(TorchDeviceSelection("cpu" if device.startswith("mps") else "mps"))
+    monkeypatch.setattr(device_state, "cached_runtime_device", lambda: default)
+    factory = Mock(return_value=SimpleNamespace(get_providers=lambda: ["CPUExecutionProvider"]))
+    monkeypatch.setattr(onnx.ort, "InferenceSession", factory)
+    with device_state.model_device_scope(RuntimeDevice(TorchDeviceSelection(device))):
+        OrtInferSession({"model_path": "unet.onnx", "small_backend": "torch"})
+        LynxTSR("splitter.onnx", "head.onnx", None, small_backend="torch")
+    opts = [call.kwargs["sess_options"] for call in factory.call_args_list]
+    assert [o.intra_op_num_threads for o in opts] == [expected, expected, 4]
+    assert all(o.inter_op_num_threads == 1 for o in opts)
+    for option in opts:
+        if option.intra_op_num_threads == 8:
+            assert option.get_session_config_entry("session.intra_op.allow_spinning") == "0"
+        else:
+            with pytest.raises(RuntimeError):
+                option.get_session_config_entry("session.intra_op.allow_spinning")
+    assert device_state.current_model_device() is default
+
+
+def test_mps_table_threads_respect_overrides_and_onnx_backend(monkeypatch: pytest.MonkeyPatch) -> None:
+    """显式参数和环境配置继续优先，嵌套的 ONNX 后端不能沿用 MPS 线程策略。"""
+    from mineru.model.table.rec.unet_table.utils import OrtInferSession
+
+    monkeypatch.setenv("MINERU_TABLE_DEVICE", "cpu")
+    monkeypatch.setattr(onnx, "effective_cpu_count", lambda: 12)
+    monkeypatch.setattr(onnx, "is_mac_environment", lambda: True)
+    monkeypatch.setattr(onnx, "is_apple_silicon_cpu", lambda: True)
+    factory = Mock(return_value=SimpleNamespace(get_providers=lambda: ["CPUExecutionProvider"]))
+    monkeypatch.setattr(onnx.ort, "InferenceSession", factory)
+    monkeypatch.setattr(onnx, "resolve_model_device", Mock(return_value=RuntimeDevice(onnx_device.OnnxSelection())))
+    with device_state.model_device_scope(RuntimeDevice(TorchDeviceSelection("mps"))):
+        onnx.table_ort_session("splitter.onnx", model_kind="lynxtsr_splitter", small_backend="onnx")
+        explicit = onnx.ort.SessionOptions()
+        explicit.add_session_config_entry("session.intra_op.allow_spinning", "1")
+        onnx.table_ort_session("splitter.onnx", model_kind="lynxtsr_splitter", sess_options=explicit)
+        assert explicit.get_session_config_entry("session.intra_op.allow_spinning") == "1"
+        monkeypatch.setenv("MINERU_INTER_OP_NUM_THREADS", "3")
+        monkeypatch.setenv("MINERU_INTRA_OP_NUM_THREADS", "invalid")
+        OrtInferSession({"model_path": "unet.onnx"})
+        monkeypatch.setenv("MINERU_INTRA_OP_NUM_THREADS", "2")
+        onnx.table_ort_session("splitter.onnx", model_kind="lynxtsr_splitter")
+        OrtInferSession({"model_path": "unet.onnx", "intra_op_num_threads": 4})
+    opts = [call.kwargs["sess_options"] for call in factory.call_args_list]
+    assert [(o.intra_op_num_threads, o.inter_op_num_threads) for o in opts] == [(4, 1), (8, 1), (8, 3), (2, 3), (4, 3)]
+    for option in opts[-2:]:
+        with pytest.raises(RuntimeError):
+            option.get_session_config_entry("session.intra_op.allow_spinning")
 
 
 @pytest.mark.parametrize("explicit", [False, True])

@@ -14,9 +14,11 @@ import onnxruntime as ort
 from loguru import logger
 
 from ...config import get_config
-from .device_state import resolve_model_backend, resolve_model_device
+from .cpu_threads import effective_cpu_count
+from .device_state import current_model_device, resolve_model_backend, resolve_model_device
 from .device_types import OnnxSelection
 from .onnx_device import confirm_gpu_session, metacommands_enabled
+from .platform import is_apple_silicon_cpu, is_mac_environment
 from .webgpu import WEBGPU_PROVIDER, WebGPUDevice, attach_webgpu_provider, execution_lock, webgpu_session_scope
 from .windows_gpu import GpuAdapter
 
@@ -257,6 +259,26 @@ def _cuda_table_session(model_path: str, opts: ort.SessionOptions) -> ort.Infere
     return ort.InferenceSession(model_path, sess_options=opts, providers=[("CUDAExecutionProvider", options), *ort_providers()])
 
 
+def _apply_mps_table_defaults(opts: ort.SessionOptions, model_kind: str) -> None:
+    """MPS 负责 OCR 时增加两个结构模型的 CPU 线程，等待任务时让出 CPU。"""
+    if model_kind not in {"unet", "lynxtsr_splitter"}:
+        return
+    if opts.intra_op_num_threads > 0 or get_op_num_threads("MINERU_INTRA_OP_NUM_THREADS") > 0:
+        return
+    current = current_model_device()
+    if current is None or current.model_device.partition(":")[0] != "mps":
+        return
+    if not is_mac_environment() or not is_apple_silicon_cpu() or effective_cpu_count() < 12:
+        return
+    opts.intra_op_num_threads = 8
+    # ORT 读取未设置的键时抛出 RuntimeError，保留调用方显式指定的等待方式。
+    key = "session.intra_op.allow_spinning"
+    try:
+        opts.get_session_config_entry(key)
+    except RuntimeError:
+        opts.add_session_config_entry(key, "0")
+
+
 def table_ort_session(
     model_path: str,
     *,
@@ -271,13 +293,15 @@ def table_ort_session(
     opts = sess_options if sess_options is not None else ort.SessionOptions()
     opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
     opts.log_severity_level = 3
+    onnx_backend = resolve_model_backend(small_backend) == "onnx"
+    if not onnx_backend:
+        _apply_mps_table_defaults(opts, model_kind)
     configure_ort_threads(opts)
     profile_dir = os.getenv("MINERU_ONNX_PROFILE_DIR")
     if profile_dir:
         Path(profile_dir).mkdir(parents=True, exist_ok=True)
         opts.enable_profiling = True
         opts.profile_file_prefix = str(Path(profile_dir) / f"{Path(model_path).stem}-{os.getpid()}")
-    onnx_backend = resolve_model_backend(small_backend) == "onnx"
     allow_adapter = onnx_backend and model_kind in {"unet", "lynxtsr_splitter"}
     if onnx_backend and get_config().model.onnx_device == "cpu":
         device = "cpu"

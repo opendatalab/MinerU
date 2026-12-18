@@ -4,6 +4,7 @@ import copy
 import json
 import os
 import warnings
+from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +30,8 @@ DEFAULT_SEAL_DEBUG_DIR = os.path.join(
 
 
 class PytorchPaddleOCR(TextSystem):
+    table_ocr_lock: AbstractContextManager = nullcontext()
+
     def __init__(self, *args: Any, table_ocr: bool = False, **kwargs: Any) -> None:
         """初始化所选设备的 Torch OCR，并使用跨后端共享字符表。"""
         parser = utility.init_args()
@@ -151,7 +154,7 @@ class PytorchPaddleOCR(TextSystem):
             exit(0)
         img = check_img(img)
         imgs = [img]
-        with warnings.catch_warnings():
+        with self.table_ocr_lock, warnings.catch_warnings():
             warnings.simplefilter("ignore", category=RuntimeWarning)
             if det and rec:
                 ocr_res = []

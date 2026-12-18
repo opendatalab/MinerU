@@ -6,7 +6,11 @@ from __future__ import annotations
 import html
 import math
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from dataclasses import dataclass
+from itertools import groupby, pairwise
+from operator import itemgetter
 from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
@@ -888,16 +892,10 @@ def _run_table_ocr(model: Any, image: np.ndarray, det_boxes: np.ndarray | None) 
 
 
 def _prepare_medium_table_ocr_results(
-    local_model_context: HybridLocalModelContext,
+    table_ocr_model: Any,
     table_tasks: list[dict[str, Any]],
 ) -> None:
     """遮盖表内图片和公式后逐表执行 OCR，并合并内联对象 token。"""
-    table_ocr_model = None
-    try:
-        table_ocr_model = local_model_context.table_ocr_model
-    except Exception as exc:
-        logger.warning(f"Hybrid medium table OCR model initialization failed: {exc}")
-
     for table_task in table_tasks:
         ocr_result: list[list[Any]] = []
         objects: dict[int, dict[str, Any]] = {}
@@ -966,14 +964,25 @@ def _apply_medium_table_recognition(
 ) -> None:
     """基于共享 OCR 和物理格证据选择 UNet 或 LynxTSR，只有不确定的表格才双跑。"""
     table_tasks = _collect_medium_table_tasks(model_list, inline_formula_list, np_images, table_detections)
-    if not table_tasks:
-        return
+    if table_tasks:
+        _recognize_medium_tables(local_model_context, table_tasks)
 
-    _prepare_medium_table_ocr_results(local_model_context, table_tasks)
 
+def _recognize_medium_tables(
+    local_model_context: HybridLocalModelContext,
+    table_tasks: list[dict[str, Any]],
+) -> None:
+    """同页相邻表格交叠主 OCR 和结构识别，按原顺序完成回填。"""
     from ....model.table.selection import recognize_table
 
-    for task in table_tasks:
+    try:
+        table_ocr_model = local_model_context.table_ocr_model
+    except Exception as exc:
+        logger.warning(f"Hybrid medium table OCR model initialization failed: {exc}")
+        table_ocr_model = None
+
+    def render(task: dict[str, Any]) -> None:
+        """每次只写入当前表格，补读仍由结构模型按原有顺序触发。"""
         html_code = recognize_table(
             local_model_context,
             task["table_img"],
@@ -983,6 +992,31 @@ def _apply_medium_table_recognition(
         )
         if html_code:
             task["table_block"]["content"] = _trim_medium_table_html(html_code)
+
+    overlap = (
+        table_ocr_model is not None
+        and getattr(local_model_context, "enable_table_overlap", False)
+        and any(a["page_idx"] == b["page_idx"] for a, b in pairwise(table_tasks))
+    )
+    if not overlap:
+        _prepare_medium_table_ocr_results(table_ocr_model, table_tasks)
+        for task in table_tasks:
+            render(task)
+        return
+
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="table-structure") as worker:
+        for _, page in groupby(table_tasks, key=itemgetter("page_idx")):
+            current = next(page)
+            _prepare_medium_table_ocr_results(table_ocr_model, [current])
+            for following in page:
+                # 传递模型租约和计时上下文。只提前处理下一张，不在持有 OCR 锁时等待结构任务。
+                pending = worker.submit(copy_context().run, render, current)
+                try:
+                    _prepare_medium_table_ocr_results(table_ocr_model, [following])
+                finally:
+                    pending.result()
+                current = following
+            render(current)
 
 
 def _remove_flash_ocr_table_inner_blocks(

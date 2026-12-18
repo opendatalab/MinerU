@@ -1,6 +1,7 @@
 # Copyright (c) Opendatalab. All rights reserved.
 
 from collections import defaultdict
+from contextlib import AbstractContextManager, nullcontext
 import inspect
 from typing import Any, Dict, List
 
@@ -24,8 +25,10 @@ ORIENTATION_SCORE_LABELS = ("0", "90", "270")
 
 
 class MineruTableOrientationClsModel:
-    def __init__(self, ocr_engine):
+    def __init__(self, ocr_engine: Any, *, det_lock: AbstractContextManager | None = None) -> None:
+        """方向初筛直接进入检测器，需与表格 OCR 入口共用实例锁。"""
         self.ocr_engine = ocr_engine
+        self._det_lock = det_lock if det_lock is not None else nullcontext()
 
     def predict(self, input_img):
         np_img = self._to_numpy_image(input_img)
@@ -365,7 +368,8 @@ class MineruTableOrientationClsModel:
         if "tqdm_progress_bar" in params or accepts_var_kwargs:
             progress_kwargs["tqdm_progress_bar"] = progress_bar
 
-        batch_results = batch_predict(img_list, max_batch_size, **progress_kwargs)
+        with self._det_lock:
+            batch_results = batch_predict(img_list, max_batch_size, **progress_kwargs)
 
         if progress_bar is not None and "tqdm_progress_bar" not in progress_kwargs:
             progress_bar.update(len(img_list))

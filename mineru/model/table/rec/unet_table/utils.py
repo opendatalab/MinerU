@@ -11,7 +11,7 @@ import numpy as np
 from onnxruntime import GraphOptimizationLevel, SessionOptions
 from PIL import Image, ImageDraw, UnidentifiedImageError
 
-from ....runtime.onnx import configure_ort_threads, table_ort_session
+from ....runtime.onnx import table_ort_session
 
 root_dir = Path(__file__).resolve().parent
 InputType = Union[str, np.ndarray, bytes, Path]
@@ -38,11 +38,9 @@ class OrtInferSession:
         sess_opt.enable_cpu_mem_arena = False
         sess_opt.graph_optimization_level = GraphOptimizationLevel.ORT_ENABLE_ALL
 
-        configure_ort_threads(
-            sess_opt,
-            intra_op_num_threads=config.get("intra_op_num_threads", 0),
-            inter_op_num_threads=config.get("inter_op_num_threads", 0),
-        )
+        # 只传显式值，避免提前写入通用默认值，覆盖表格工厂按设备选择的线程数。
+        sess_opt.intra_op_num_threads = max(0, config.get("intra_op_num_threads", 0))
+        sess_opt.inter_op_num_threads = max(0, config.get("inter_op_num_threads", 0))
 
         return sess_opt
 

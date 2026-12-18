@@ -45,6 +45,9 @@ Layout、正文检测（Tiny Det）、表格文本检测（Small Det）、OCR �
 环境变量为 `MINERU_MODEL_ONNX_DEVICE`。自动模式复用六图 rec 校准与输出检查；Linux 还执行 Intel 架构策略。
 公式尾批次按有效行解码，设备选择以日志中的实际 provider 为准。
 CPU 算子线程读取 `MINERU_INTRA_OP_NUM_THREADS` 和 `MINERU_INTER_OP_NUM_THREADS`，默认 4/1。
+在至少有 12 个可用 CPU 核心的 Apple Silicon Mac 上，若表内 OCR 使用 Torch MPS，UNet 与 LynxTSR
+切分模型的 ONNX CPU 会话默认使用 8/1，并关闭算子内线程空转。合并头仍用 4/1。
+显式指定算子内线程数或设置有效的 `MINERU_INTRA_OP_NUM_THREADS` 可跳过这项优化。
 llama.cpp 自动模式直接复用小模型后端的 CPU/GPU 结论：ONNX 使用进程快照中的 DirectML/WebGPU 具体选型，
 Torch 使用已验证的加速器可用性。兼容独显优先和集显 OCR 校准由 ONNX 统一处理；不增加 VLM 测速。
 MinerU 不再枚举 ggml、匹配跨后端身份、过滤显卡或重映射设备名；GPU 模式下由原生引擎选择具体显卡，

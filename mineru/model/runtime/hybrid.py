@@ -101,8 +101,7 @@ def table_orientation_cls_model_init(
         device=device,
         lang="ch",
     )
-    cls_model = MineruTableOrientationClsModel(ocr_engine)
-    return cls_model
+    return MineruTableOrientationClsModel(ocr_engine, det_lock=ocr_engine.table_ocr_lock)
 
 
 def wired_table_model_init(
@@ -248,7 +247,11 @@ def atom_model_init(model_name: str, **kwargs: Any) -> Any:
     """将原子模型名称分派到具体初始化函数，并校验初始化结果。"""
     decision = resolve_model_device(kwargs.get("small_backend"), kwargs.get("device"))
     with model_device_scope(decision):
-        return _create_atom_model(model_name, **{**kwargs, "small_backend": decision.backend, "device": decision.model_device})
+        model = _create_atom_model(model_name, **{**kwargs, "small_backend": decision.backend, "device": decision.model_device})
+        if model_name == AtomicModelName.TableOCR and decision.supports_table_overlap:
+            # 方向初筛、表内主识别和结构补读共享同一个原子模型，锁随模型创建和释放。
+            model.table_ocr_lock = threading.Lock()
+        return model
 
 
 def _create_atom_model(model_name: str, **kwargs: Any) -> Any:
@@ -419,6 +422,7 @@ class HybridLocalModelContext:
         self._device_decision = resolve_model_device(small_backend, device)
         self.small_backend = self._device_decision.backend
         self.device = self._device_decision.model_device
+        self.enable_table_overlap = self._device_decision.supports_table_overlap
         with model_device_scope(self._device_decision):
             self.enable_ocr_det_batch = True if self.small_backend == "onnx" else ocr_det_batch_setting()
 

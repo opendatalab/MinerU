@@ -18,6 +18,7 @@ import copy
 import time
 import warnings
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
 from typing import Any, List, Literal, Optional, Tuple, Union
 
@@ -391,6 +392,8 @@ class PPOCRv6ONNX:
     普通文字和印章分别使用显式检测配置，识别器与字符表共用。
     """
 
+    table_ocr_lock: AbstractContextManager = nullcontext()
+
     def __init__(
         self,
         det_model_path: str,
@@ -465,7 +468,7 @@ class PPOCRv6ONNX:
         img = check_img(img)
         imgs = [img]
 
-        with warnings.catch_warnings():
+        with self.table_ocr_lock, warnings.catch_warnings():
             warnings.simplefilter("ignore", category=RuntimeWarning)
 
             if det and rec:

@@ -48,7 +48,7 @@ def test_orientation_reuses_all_boxes_of_winning_angle(backend: str, angle: int)
         blocks = layout._build_vl_style_layout_blocks(raw, [image])
     tasks = tables._collect_medium_table_tasks(blocks, [[]], [page], detections)
     assert tasks[0]["det_boxes"] is boxes[angle]
-    tables._prepare_medium_table_ocr_results(ctx, tasks)
+    tables._prepare_medium_table_ocr_results(ctx.table_ocr_model, tasks)
     assert len(tasks[0]["ocr_result"]) == len(boxes[angle]) - 1
     assert [len(c.args[0]) for c in engine.text_detector.batch_predict.call_args_list] == [1, 2]
     # 初筛没有发现任何文字时，合法的空框集合也能避免重复推理。
@@ -82,6 +82,6 @@ def test_upright_detection_reuse_and_fallback() -> None:
     formula = {"bbox": [10, 40, 30, 60], "latex": "x"}
     tasks = tables._collect_medium_table_tasks([[table]], [[formula]], [page], detections)
     assert tasks[0]["det_boxes"] is None
-    tables._prepare_medium_table_ocr_results(ctx, tasks)
+    tables._prepare_medium_table_ocr_results(ctx.table_ocr_model, tasks)
     assert engine.ocr.call_args.kwargs == {}
     assert np.all(engine.ocr.call_args.args[0][10:30, 10:30] == 255)
