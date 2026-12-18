@@ -21,9 +21,10 @@ from .....types import BBox, BlockType, ContentType
 from ..constants import (
     CODE_CONTENT_BLOCK_TYPES,
     LINE_METADATA_BLOCK_TYPES,
+    NATURAL_LANGUAGE_CONTENT_BLOCK_TYPES,
     TITLE_BLOCK_TYPES,
 )
-from ..model_inputs import _basic_inline_math_parts, _bbox_to_pixel_bbox, _sidecar_bbox_to_page_bbox
+from ..model_inputs import _basic_inline_math_parts, _bbox_to_pixel_bbox, _sidecar_bbox_to_page_bbox, _unescape_text_dollars
 from ..snapshots import (
     PageSnapshotCache,
     get_page_snapshot_entry,
@@ -554,6 +555,15 @@ def _apply_block_content_and_line_metadata(
             block_item["lines"] = _build_ocr_det_line_items(lines, page_size)
 
 
+def _unescape_vlm_text_spans(spans: list[dict[str, Any]]) -> None:
+    """只还原 VLM 普通文字和链接显示文字中的美元符号，保留公式、代码和链接地址。"""
+    for span in spans:
+        if span["type"] == ContentType.TEXT:
+            span["content"] = _unescape_text_dollars(span["content"])
+        elif span["type"] == ContentType.HYPERLINK:
+            _unescape_vlm_text_spans(span["content"])
+
+
 def _fill_window_block_content_and_lines(
     images_list: list[dict[str, Any]],
     pdf_pages: list[PDFPage],
@@ -737,12 +747,26 @@ def _fill_window_block_content_and_lines(
             image=image_dict["img_pil"],
             ocr_context=local_model_context if parse_mode == "ocr" and effort in {"flash", "medium"} else None,
         )
+        # 原生文本和 OCR 行回填前，只有 VLM 整块识别的自然语言块已有正文。
+        vlm_dollar_blocks = []
+        if effort in {"high", "xhigh"}:
+            vlm_dollar_blocks = [
+                block
+                for block in page_model_list
+                if block.get("type") in NATURAL_LANGUAGE_CONTENT_BLOCK_TYPES
+                and isinstance(block.get("content"), str)
+                and r"\$" in block["content"]
+                # 脚注、题注等可能保留未拆分的方括号公式，整块保留以免改写 LaTeX。
+                and r"\[" not in block["content"]
+            ]
         _apply_block_content_and_line_metadata(
             page_model_list,
             block_lines,
             page_size,
         )
         apply_text_evidence(page_model_list, evidence)
+        for block in vlm_dollar_blocks:
+            _unescape_vlm_text_spans(block["content"])
     return model_list
 
 

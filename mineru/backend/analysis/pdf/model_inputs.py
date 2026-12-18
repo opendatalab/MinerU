@@ -11,6 +11,8 @@ from docvortex.geometry import convert_bbox, normalize_to_int_bbox
 
 from ....types import BBox
 
+_TEXT_DOLLAR_ESCAPE = re.compile(r"(?<!\\)(?P<pairs>(?:\\\\)*)\\\$")
+
 
 def _bbox_to_pixel_bbox(bbox: BBox | None, page_size: tuple[int, int]) -> BBox | None:
     """在模型输入边界解释归一化或像素框，再调用共享的显式坐标转换。"""
@@ -59,6 +61,11 @@ def _normalize_medium_content(value: Any) -> str:
     if isinstance(value, str):
         return value.strip()
     return ""
+
+
+def _unescape_text_dollars(text: str) -> str:
+    """仅解除 VLM 普通文本中美元前的单层转义，保留成对反斜杠和其他命令。"""
+    return _TEXT_DOLLAR_ESCAPE.sub(r"\g<pairs>$", text)
 
 
 def _basic_inline_math_parts(latex: str) -> list[str] | None:
