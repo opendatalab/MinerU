@@ -6,7 +6,6 @@
     "react-dom": "19.3.1",
     "mathjax": "4.1.2",
     "@mathjax/mathjax-newcm-font": "4.1.2",
-    "@mathjax/mathjax-stix2-font": "4.1.2",
     "prismjs": "1.30.0",
     "mermaid": "11.16.1"
   },

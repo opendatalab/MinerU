@@ -10,12 +10,18 @@ import pytest
 from bs4 import BeautifulSoup
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from mineru_webui import preview_assets
 from mineru_webui.artifacts import create_run_artifacts, render_html_preview
-from mineru_webui.preview_assets import preview_assets_route
 from test_kit_gradio import _middle_json
 
 from mineru.parser.base import ParseResult
 from mineru.types import CodeBlock, EquationBlock, ImageBlock
+
+
+def test_render_assets_without_web_fonts() -> None:
+    """两个预览共用 SVG 字形，发行包无需携带 WOFF2 字体。"""
+    render = Path(preview_assets.__file__).resolve().parent / "resources" / "render"
+    assert not list(render.rglob("*.woff2"))
 
 
 @pytest.mark.parametrize("prefix", ["", "/mineru"])
@@ -54,14 +60,19 @@ def test_local_render_assets(tmp_path: Path, prefix: str) -> None:
     wrapper = BeautifulSoup(render_html_preview(artifacts, public_base_url=base), "html.parser")
     assert "allow-same-origin" not in wrapper.iframe["sandbox"]
     preview = BeautifulSoup(wrapper.iframe["srcdoc"], "html.parser")
-    assert "jsdelivr.net" not in str(preview.head)
-    assert "ui/safe" in str(preview.head) and "mathjax-newcm" in str(preview.head)
+    head = str(preview.head)
+    assert "jsdelivr.net" not in head
+    assert "ui/safe" in head
+    assert "output/svg" in head
+    assert "mathjax-newcm" in head
+    assert 'fontCache: "none"' in head
+    assert "output/chtml" not in head
     scripts = preview.select("head script[src]")
     assert len(scripts) == 4
     root = base + "/_mineru/render/"
     assert preview.select_one("[data-autoloader-path]")["data-autoloader-path"] == root + "prismjs/components/"
     app = FastAPI()
-    app.mount(prefix or "/", FastAPI(routes=[preview_assets_route()]))
+    app.mount(prefix or "/", FastAPI(routes=[preview_assets.preview_assets_route()]))
     with TestClient(app, headers={"Origin": "null"}) as client:
         for script in scripts:
             assert script["src"].startswith(root)
@@ -75,12 +86,17 @@ def test_local_render_assets(tmp_path: Path, prefix: str) -> None:
             "mathjax/input/mml.js",
             "mathjax/input/tex.js",
             "mathjax/output/svg.js",
-            "mathjax/output/chtml.js",
             "mathjax/input/tex/extensions/cancel.js",
-            "fonts/mathjax-stix2-font/svg.js",
-            "fonts/mathjax-newcm-font/chtml/woff2/mjx-ncm-n.woff2",
+            "fonts/mathjax-newcm-font/svg.js",
+            "fonts/mathjax-newcm-font/svg/dynamic/math.js",
             "prismjs/components/prism-python.min.js",
         ):
             assert client.get(root + path).status_code == 200
+        for path in (
+            "mathjax/output/chtml.js",
+            "fonts/mathjax-stix2-font/svg.js",
+            "fonts/mathjax-newcm-font/chtml/woff2/mjx-ncm-n.woff2",
+        ):
+            assert client.get(root + path).status_code == 404
         assert client.get(root + "%2E%2E/gradio_header.html").status_code == 404
         assert "access-control-allow-origin" not in client.get(base + "/openapi.json").headers
