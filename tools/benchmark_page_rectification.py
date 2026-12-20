@@ -14,6 +14,8 @@ image folder and use its matching annotations. Example on Linux with TeX Live in
         --use-cdm --output-dir runs/real5_skew
 
 Use --infer-only without OmniDocBench, then --eval-only with the same inputs and output directory.
+Add --compare-image-analysis to run Advanced with image analysis enabled and score both
+the product Markdown and a source view of the same inference. Other tiers are unchanged.
 Evaluation needs PyYAML in the driving Python and OmniDocBench dependencies in --eval-python.
 The proxy uses formula edit similarity and per-table TEDS. Official CDM scoring uses page averages.
 """
@@ -30,7 +32,10 @@ import time
 from itertools import product
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from mineru.parser import ParseResult
 
 __all__ = ["main"]
 
@@ -64,6 +69,9 @@ def _parse_args() -> argparse.Namespace:
     cli.add_argument("--eval-python", default=sys.executable, help="Evaluation Python (default: current interpreter).")
     cli.add_argument("--omnidocbench-dir", type=Path, help="OmniDocBench checkout containing pdf_validation.py.")
     cli.add_argument("--allow-llm-aided", action="store_true", help="Respect configured LLM title and table features.")
+    cli.add_argument(
+        "--compare-image-analysis", action="store_true", help="Score Advanced with and without supplemental image descriptions."
+    )
     cli.add_argument("--use-cdm", action="store_true", help="Evaluate formulas with official CDM (requires TeX Live).")
     cli.add_argument("--eval-workers", type=int, default=4, help="Workers for matching, TEDS and CDM (default: 4).")
     cli.add_argument("--resume", action="store_true", help="Reuse nonempty Markdown predictions and their timings.")
@@ -142,6 +150,34 @@ def _timing_summary(images: list[Path], seconds: dict[str, float]) -> dict[str, 
     }
 
 
+def _source_markdown(result: ParseResult) -> str:
+    """只在评测副本移除与原图并存的解读，保留图题、脚注、独立表格及无图的文字。"""
+    from mineru.parser import ParseResult
+    from mineru.types import ChartBlock, ChartBodyBlock, ImageBlock, ImageBodyBlock
+
+    source = ParseResult(result.middle_json.model_copy(deep=True))
+    for page in source.pages:
+        for block in page.blocks:
+            if isinstance(block, (ImageBlock, ChartBlock)):
+                for child in block.content:
+                    if isinstance(child, (ImageBodyBlock, ChartBodyBlock)) and (
+                        child.image_path or child.image_url or child.image_base64
+                    ):
+                        child.content = ""
+    return source.markdown()
+
+
+def _run_paths(args: argparse.Namespace, tier: str, mode: str, split: str) -> tuple[Path, dict[str, Path]]:
+    """对照组共享一次推理计时，与关闭图片解读的历史结果分目录保存。"""
+    name = f"{tier}__{mode}"
+    paired = tier == "advanced" and args.compare_image_analysis
+    if paired:
+        name += "__analysis"
+    pred = args.output_dir / "preds" / f"{split}__{name}"
+    views = {"product": pred, "source": pred.with_name(pred.name + "__source")} if paired else {"default": pred}
+    return args.output_dir / "timing" / f"{name}.json", views
+
+
 def _infer(args: argparse.Namespace, tier: str, mode: str) -> None:
     """在独立进程中先设置环境再加载模型，跨分组复用解析器。"""
     os.environ["MINERU_MODEL_PAGE_RECTIFICATION"] = "true" if mode == "on" else "false"
@@ -151,24 +187,30 @@ def _infer(args: argparse.Namespace, tier: str, mode: str) -> None:
 
     from mineru.parser import MinerUParser
 
-    timing = args.output_dir / "timing" / f"{tier}__{mode}.json"
-    timing.parent.mkdir(parents=True, exist_ok=True)
-    stats = _timing(timing)
-    with MinerUParser(tier=tier, parse_mode="ocr", image_analysis=False) as parser:
+    paired = tier == "advanced" and args.compare_image_analysis
+    with MinerUParser(tier=tier, parse_mode="ocr", image_analysis=paired) as parser:
         for split, images in args.images.items():
-            pred = args.output_dir / "preds" / f"{split}__{tier}__{mode}"
-            pred.mkdir(parents=True, exist_ok=True)
+            timing, views = _run_paths(args, tier, mode, split)
+            timing.parent.mkdir(parents=True, exist_ok=True)
+            stats = _timing(timing)
+            for pred in views.values():
+                pred.mkdir(parents=True, exist_ok=True)
             previous = stats.get(split, {})
             seconds = previous.get("seconds_by_image", {})
             names = {p.name for p in images}
             errors = [error for error in previous.get("errors", []) if error["image"] not in names]
             pending = []
             for image in images:
-                md = pred / f"{image.stem}.md"
-                if args.resume and md.is_file() and md.stat().st_size:
+                paths = {view: folder / f"{image.stem}.md" for view, folder in views.items()}
+                # 双视图要等两份文件都写完并记录耗时，避免中断后混用两次推理的结果。
+                if (
+                    args.resume
+                    and (not paired or image.name in seconds)
+                    and all(md.is_file() and md.stat().st_size for md in paths.values())
+                ):
                     continue
                 seconds.pop(image.name, None)
-                pending.append((image, md))
+                pending.append((image, paths))
 
             # 重跑前先使旧计时失效，即使中断也不会把上轮耗时配给新产物。
             record = stats[split] = {
@@ -180,23 +222,27 @@ def _infer(args: argparse.Namespace, tier: str, mode: str) -> None:
                 **_timing_summary(images, seconds),
             }
             _write_json(timing, stats)
-            for index, (image, md) in enumerate(pending, 1):
+            for index, (image, paths) in enumerate(pending, 1):
                 start = time.perf_counter()
                 try:
-                    markdown = parser.parse(image).markdown()
+                    result = parser.parse(image)
+                    markdown = result.markdown()
+                    source = _source_markdown(result) if paired else None
                 except Exception as exc:
                     errors.append({"image": image.name, "error": f"{type(exc).__name__}: {exc}"})
                     seconds.pop(image.name, None)
-                    md.write_text("", encoding="utf-8")
+                    for md in paths.values():
+                        md.write_text("", encoding="utf-8")
                     status = f"ERROR: {exc}"
                 else:
-                    md.write_text(markdown, encoding="utf-8")
+                    for view, md in paths.items():
+                        md.write_text(source if view == "source" else markdown, encoding="utf-8")
                     seconds[image.name] = time.perf_counter() - start
                     status = f"{seconds[image.name]:.2f}s"
                     record["processed"] += 1
                 record.update(_timing_summary(images, seconds))
                 _write_json(timing, stats)
-                print(f"[{pred.name}] {index}/{len(pending)} {image.name} {status}", flush=True)
+                print(f"[{split}__{timing.stem}] {index}/{len(pending)} {image.name} {status}", flush=True)
 
 
 def _subset_gt(source: Path, images: list[Path], target: Path) -> Path:
@@ -296,6 +342,7 @@ def _summarize(output: Path, rows: list[dict[str, Any]]) -> None:
         "split": "Split",
         "tier": "Tier",
         "mode": "Mode",
+        "view": "View",
         "pages": "Pages",
         "timed_pages": "Timed",
         "errors": "Errors",
@@ -340,20 +387,25 @@ def main() -> None:
             if not args.infer_only:
                 gt = _subset_gt(gt, images, Path(tmp) / "gt.json")
             for tier, mode in runs:
-                pred = args.output_dir / "preds" / f"{split}__{tier}__{mode}"
-                if args.eval_only:
-                    for image in images:
-                        md = pred / f"{image.stem}.md"
-                        if not md.is_file():
-                            raise FileNotFoundError(md)
-                stats = _timing(args.output_dir / "timing" / f"{tier}__{mode}.json").get(split, {})
+                timing, views = _run_paths(args, tier, mode, split)
+                stats = _timing(timing).get(split, {})
                 seconds = stats.get("seconds_by_image", {})
                 row = {"split": split, "tier": tier, "mode": mode, "pages": len(images)}
                 row.update(_timing_summary(images, seconds))
                 row["errors"] = sum(e["image"] in names for e in stats.get("errors", []))
-                if not args.infer_only:
-                    row.update(_evaluate(args, pred, gt))
-                rows.append(row)
+                if args.eval_only and "source" in views:
+                    # 已记录的失败页仍按空预测计分，未完成的配对需要先续跑。
+                    pending = names - seconds.keys() - {e["image"] for e in stats.get("errors", [])}
+                    if pending:
+                        raise ValueError(f"Incomplete paired output for {min(pending)}, run with --resume before evaluation.")
+                for view, pred in views.items():
+                    if args.eval_only:
+                        for image in images:
+                            md = pred / f"{image.stem}.md"
+                            if not md.is_file():
+                                raise FileNotFoundError(md)
+                    metrics = {} if args.infer_only else _evaluate(args, pred, gt)
+                    rows.append({**row, "view": view, **metrics})
     _summarize(args.output_dir, rows)
 
 

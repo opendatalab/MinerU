@@ -12,6 +12,7 @@ from docvortex.assets import image_size as _normalize_page_size
 from docvortex.geometry import normalize_to_int_bbox
 from PIL import Image
 
+from ....model.vlm.formula import recover_repeated_array
 from ....types import BlockType
 from .constants import (
     VLM_LAYOUT_LABEL_MAP,
@@ -103,13 +104,20 @@ def _convert_vlm_results_to_model_list(
     vlm_results: Iterable[Iterable[Mapping[str, Any]]],
 ) -> list[list[dict[str, Any]]]:
     """将 VLM 结果投影为允许进入 Analyze 的字段，丢弃未采用的外部属性。"""
-    return [
+    pages = [
         [
             {field_name: deepcopy(value) for field_name, value in dict(block).items() if field_name in VLM_MODEL_LIST_FIELDS}
             for block in page_blocks
         ]
         for page_blocks in vlm_results
     ]
+    for page in pages:
+        for block in page:
+            content = block.get("content")
+            if block.get("type") == BlockType.EQUATION and isinstance(content, str):
+                if recovered := recover_repeated_array(content):
+                    block["content"] = recovered
+    return pages
 
 
 def _normalize_xhigh_vlm_blocks(model_list: list[list[dict[str, Any]]]) -> None:

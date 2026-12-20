@@ -51,6 +51,7 @@ from .layout import (
     _convert_vlm_results_to_model_list,
     _normalize_xhigh_vlm_blocks,
 )
+from .layout_review import review_advanced_layout
 from .normalization import _apply_layout_title_split
 from .snapshots import PageSnapshotCache, clear_page_snapshot_cache, create_page_snapshot_cache
 from .visual_containers import supplement_missing_image_block_containers as _supplement_missing_image_block_containers
@@ -617,6 +618,10 @@ def _prepare_window_result(
         window_model_list = _convert_vlm_results_to_model_list(window_model_list)
     if effort == "xhigh" and (indices := state.vlm_layout_pages()):
         pages = [window_model_list[i] for i in indices]
+        # TXT 仍需回填原生文字，不能将未识别的页眉或已有的表格改成 OCR 正文。
+        if parse_mode == "ocr":
+            for i in indices:
+                review_advanced_layout(window_model_list[i], state.vl_style_layout_blocks[i])
         _normalize_xhigh_vlm_blocks(pages)
         _apply_layout_title_split(
             pages,

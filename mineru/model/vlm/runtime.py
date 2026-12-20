@@ -329,7 +329,8 @@ class ModelSingleton:
                 try:
                     from vllm.config import CompilationConfig
                     from vllm.engine.arg_utils import AsyncEngineArgs
-                    from vllm.v1.engine.async_llm import AsyncLLM
+
+                    from .vllm_formula import FormulaAwareAsyncLLM
                 except ImportError:
                     raise ImportError("Please install vllm to use the vllm-async-engine backend.")
 
@@ -356,7 +357,7 @@ class ModelSingleton:
 
                     kwargs["logits_processors"] = [MinerULogitsProcessor]
                 # 使用kwargs为 vllm初始化参数
-                vllm_async_llm = AsyncLLM.from_engine_args(AsyncEngineArgs(**kwargs))
+                vllm_async_llm = FormulaAwareAsyncLLM.from_engine_args(AsyncEngineArgs(**kwargs))
                 close_engine = vllm_async_llm.shutdown
             elif backend == "lmdeploy-engine":
                 try:
