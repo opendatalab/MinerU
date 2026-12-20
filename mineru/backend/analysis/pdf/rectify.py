@@ -36,6 +36,9 @@ _MIN_DENOM = 0.15
 _MAX_TILT = 1.5
 _MAX_RECTIFIED_SIDE = 4096
 _ALIGNED_LAYOUT_DEG = 0.5  # 百像素内偏移不足一像素，才认为版面已端正。
+_MIN_EDGE_SPAN = 0.08  # 按页宽高归一化，排除短边上少量像素偏差造成的角度噪声。
+_MIN_PERSPECTIVE_DEG = 1.0  # 透视或残余偏角不足一度时，无需继续调整。
+_Frame = tuple[np.ndarray, tuple[int, int], float]
 
 
 class PageCorrection(NamedTuple):
@@ -43,6 +46,7 @@ class PageCorrection(NamedTuple):
 
     homography: np.ndarray | None = None
     rot90_k: int = 0
+    shear_dominant: bool = False  # 只有剪切达到阈值，仍执行原预测的整组变换。
 
 
 class RectifiedGeometry(NamedTuple):
@@ -143,10 +147,11 @@ def plan_page_correction(
     if conf < conf_thresh:
         return None
     q, residual = split_roll(roll)
-    if abs(residual) >= min_roll or abs(shear) >= min_shear or keystone_deg(shape, kx, ky) >= min_keystone:
+    strong_roll_or_tilt = abs(residual) >= min_roll or keystone_deg(shape, kx, ky) >= min_keystone
+    if strong_roll_or_tilt or abs(shear) >= min_shear:
         matrix = build_page_homography(shape, warp_params, min_roll=0.0, min_shear=0.0, min_tilt=0.0)
         if matrix is not None:
-            return PageCorrection(homography=matrix, rot90_k=(-q) % 4)
+            return PageCorrection(homography=matrix, rot90_k=(-q) % 4, shear_dominant=not strong_roll_or_tilt)
     return PageCorrection(rot90_k=(-q) % 4) if q else None
 
 
@@ -167,26 +172,89 @@ def _quad_areas(quads: np.ndarray) -> np.ndarray:
     return 0.5 * np.abs((x * np.roll(y, -1, axis=1) - y * np.roll(x, -1, axis=1)).sum(axis=1))
 
 
-def _would_skew_aligned_layout(quads: np.ndarray, warped: np.ndarray) -> bool:
+def _mean_axis_angle(sides: np.ndarray, weights: np.ndarray) -> float:
+    """按固定权重计算各边与最近水平轴或垂直轴的平均夹角。"""
+    sides = np.abs(sides)
+    angles = np.arctan2(sides.min(axis=-1), sides.max(axis=-1))
+    return math.degrees(float(np.average(angles, weights=weights)))
+
+
+def _would_skew_aligned_layout(quads: np.ndarray, warped: np.ndarray, shape: Sequence[int], *, shear_dominant: bool) -> bool:
     """只拦截把原本端正的版面拉歪的投影。按原边长加权，直角旋转不影响偏角。"""
-    edges = np.abs(np.roll(quads, -1, axis=1) - quads)
+    edges = np.roll(quads, -1, axis=1) - quads
     weights = np.linalg.norm(edges, axis=-1)
 
-    def mean_angle(sides: np.ndarray) -> float:
-        """计算各边与最近的水平轴或垂直轴的平均夹角。"""
-        angles = np.arctan2(sides.min(axis=-1), sides.max(axis=-1))
-        return math.degrees(float(np.average(angles, weights=weights)))
-
-    before = mean_angle(edges)
+    before = _mean_axis_angle(edges, weights)
     if before > _ALIGNED_LAYOUT_DEG:
         return False
-    projected = np.abs(np.roll(warped, -1, axis=1) - warped)
-    return mean_angle(projected) > before
+    projected = np.roll(warped, -1, axis=1) - warped
+    if _mean_axis_angle(projected, weights) <= before:
+        return False
+    if shear_dominant:
+        # 横向剪切不改变水平线方向。按直角回正后的方向筛选竖边，比较同一组长边是否变直。
+        h, w = shape[:2]
+        span = np.linalg.norm(edges / (w, h), axis=-1)
+        vertical = (np.abs(projected[..., 1]) > np.abs(projected[..., 0])) & (span >= _MIN_EDGE_SPAN)
+        if vertical.any():
+            lengths = weights[vertical]
+            return _mean_axis_angle(projected[vertical], lengths) >= _mean_axis_angle(edges[vertical], lengths)
+    return True
+
+
+def _moderate_perspective(
+    shape: Sequence[int], matrix: np.ndarray, rot90_k: int, quads: np.ndarray, labels: np.ndarray
+) -> np.ndarray | None:
+    """只为已通过整页检查的透视变换选择较弱的候选，证据不足时保留原预测。"""
+    h, w = shape[:2]
+    # 未定框矩阵的末行保存了按页宽高缩放的实际透视系数。
+    if len(quads) < 2 or keystone_deg(shape, matrix[2, 0] * w, matrix[2, 1] * h) < _MIN_PERSPECTIVE_DEG:
+        return None
+    from ....model.layout.pp_doclayout_v4_base import PP_DOCLAYOUT_V4_LABEL_TO_ID
+
+    # 图案的方向未必与页面一致，行内公式与正文重复计票。
+    excluded = ("image", "chart", "header_image", "footer_image", "seal", "inline_formula")
+    ignore = np.isin(labels, [PP_DOCLAYOUT_V4_LABEL_TO_ID[name] for name in excluded])
+    quads = quads[~ignore & np.isfinite(quads).all(axis=(1, 2))]
+    edges = np.roll(quads, -1, axis=1) - quads
+    span = np.linalg.norm(edges / (w, h), axis=-1)
+    long = span >= _MIN_EDGE_SPAN
+    centers = quads[long.any(axis=1)].mean(axis=1) / (w, h)
+    # 局部倾斜不能代表整页，至少需要两个相隔四分之一页的结构框。
+    if len(centers) < 2 or np.ptp(centers, axis=0).max() < 0.25:
+        return None
+    weights = span[long]
+
+    def projected_angle(transform: np.ndarray) -> float:
+        """始终比较原图上的同一组长边，不能靠丢掉投影无效的框降低偏角。"""
+        points, valid = transform_points_projective(quads, transform)
+        if not valid.all():
+            return math.inf
+        return _mean_axis_angle((np.roll(points, -1, axis=1) - points)[long], weights)
+
+    full = projected_angle(matrix)
+    if not math.isfinite(full) or full < _MIN_PERSPECTIVE_DEG:
+        return None
+    # 两个矩阵在页中心的齐次分母都是 1，取中点保留直角旋转，只减弱剩余形变。
+    upright = build_page_homography(shape, (90 * ((-rot90_k) % 4), 1))
+    half = ((np.eye(3) if upright is None else upright) + matrix) * 0.5
+    best = min(_mean_axis_angle(edges[long], weights), full)
+    reduced = projected_angle(half)
+    # 同时优于原图和完整投影，且改善超过角度噪声，才改变整页变换。
+    if not (reduced < 0.8 * best and best - reduced > 0.1):
+        return None
+    if reduced >= _MIN_PERSPECTIVE_DEG:
+        # 仍有明显偏斜时比较页中心的一阶仿射近似，透视项收益有限时避免局部拉伸。
+        center = (h / 2, w / 2) if rot90_k % 2 else (w / 2, h / 2)
+        affine = half - np.outer((*center, 1.0), half[2] - (0.0, 0.0, 1.0))
+        linear = projected_angle(affine)
+        if linear < best and reduced >= 0.8 * linear:
+            return affine
+    return half
 
 
 def _frame_homography(
-    shape: Sequence[int], matrix: np.ndarray, quads: np.ndarray | None
-) -> tuple[np.ndarray, tuple[int, int], float] | None:
+    shape: Sequence[int], matrix: np.ndarray, quads: np.ndarray | None, *, shear_dominant: bool = False
+) -> _Frame | None:
     """按整页投影定框，复用投影后的版面框检查倾斜并补偿文字缩小。"""
     h, w = shape[:2]
     side = max(w, h)
@@ -205,7 +273,7 @@ def _frame_homography(
         src_area, dst_area = _quad_areas(quads), _quad_areas(warped)
         nonempty = (src_area > 0) & (dst_area > 0)
         if nonempty.any():
-            if _would_skew_aligned_layout(quads[nonempty], warped[nonempty]):
+            if _would_skew_aligned_layout(quads[nonempty], warped[nonempty], shape, shear_dominant=shear_dominant):
                 return None
             ratio = float(np.median(np.sqrt(src_area[nonempty] / dst_area[nonempty])))
             if ratio > 1.05:
@@ -218,12 +286,32 @@ def _frame_homography(
     return frame @ matrix, size, scale
 
 
+def _select_projection(
+    shape: Sequence[int], correction: PageCorrection, quads: np.ndarray | None, labels: np.ndarray | None
+) -> tuple[PageCorrection, _Frame | None]:
+    """完整投影和减弱候选都须通过画布与版面检查，只对最终选定的变换采样一次。"""
+    matrix = correction.homography
+    if matrix is None:
+        return correction, None
+    frame = _frame_homography(shape, matrix, quads, shear_dominant=correction.shear_dominant)
+    if frame is None or quads is None or labels is None:
+        return correction, frame
+    candidate = _moderate_perspective(shape, matrix, correction.rot90_k, quads, labels)
+    if candidate is not None:
+        alternative = _frame_homography(shape, candidate, quads, shear_dominant=correction.shear_dominant)
+        if alternative is not None:
+            return correction._replace(homography=candidate), alternative
+    return correction, frame
+
+
 def rectify_page_image(
     pil_image: Image.Image,
     np_image: np.ndarray,
     scale: float,
     correction: PageCorrection,
     quads: np.ndarray | None = None,
+    *,
+    labels: np.ndarray | None = None,
 ) -> RectifiedPage | None:
     """同步更新整页 RGB 像素、几何映射和渲染比例，联合变换被否决时保留可信的直角旋转。"""
     h, w = np_image.shape[:2]
@@ -232,9 +320,7 @@ def rectify_page_image(
     if np_image.ndim != 3 or np_image.shape[2] != 3 or np_image.dtype != np.uint8:
         np_image = np.asarray(pil_image.convert("RGB"))
     new_scale = float(scale)
-    frame = None
-    if correction.homography is not None:
-        frame = _frame_homography(np_image.shape, correction.homography, quads)
+    correction, frame = _select_projection(np_image.shape, correction, quads, labels)
     if frame is None:
         k = correction.rot90_k % 4
         if not k:

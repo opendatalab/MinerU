@@ -19,7 +19,11 @@ from reportlab.pdfgen.canvas import Canvas
 from mineru.backend.analysis.pdf import pipeline, rectify, window
 from mineru.backend.analysis.pdf.text.content import _fill_window_block_content_and_lines
 from mineru.config import Config, load_config
-from mineru.model.layout.pp_doclayout_v4_base import LayoutPagePrediction, PPDocLayoutV4PostProcessor
+from mineru.model.layout.pp_doclayout_v4_base import (
+    PP_DOCLAYOUT_V4_LABEL_TO_ID,
+    LayoutPagePrediction,
+    PPDocLayoutV4PostProcessor,
+)
 from mineru.model.layout.pp_doclayout_v4_onnx import PPDocLayoutV4LayoutModelONNX
 
 __all__: list[str] = []
@@ -92,6 +96,34 @@ def test_real_shear_retains_joint_correction() -> None:
     assert abs(warped[0, 0, 0] - warped[0, 3, 0]) < 0.1
 
 
+@pytest.mark.parametrize("quarter", [0, 1, 2, 3])
+def test_long_vertical_edges_confirm_shear_after_rotation(quarter: int) -> None:
+    """长横边会放大轻微偏转的影响，仍应允许单独达标的剪切拉直回正后的长竖边。"""
+    pixels = np.zeros((100, 160, 3), dtype=np.uint8)
+    quad = np.array([[[10, 10], [150, 10], [148.88, 20], [8.88, 20]]])
+    for _ in range(quarter):
+        quad = np.stack((quad[..., 1], pixels.shape[1] - quad[..., 0]), axis=-1)
+        pixels = np.rot90(pixels)
+    plan = rectify.plan_page_correction(pixels.shape, (90 * quarter + 1.2, 1, 4))
+    assert plan is not None
+    image = Image.fromarray(pixels)
+    result = rectify.rectify_page_image(image, pixels, 1, plan, quad)
+    assert result is not None and result.geometry(image.size).joint
+    warped, _ = rectify.transform_points_projective(quad, result.matrix)
+    assert abs(warped[0, 0, 0] - warped[0, 3, 0]) < 0.4
+
+
+@pytest.mark.parametrize("height,roll,kx", [(6, 1.2, 0), (10, 2, 0), (10, 1.2, 0.12)])
+def test_long_vertical_exception_is_limited_to_dominant_shear(height: int, roll: float, kx: float) -> None:
+    """短竖边或同时达标的偏转、透视不能绕过端正版面保护。"""
+    image = Image.new("RGB", (160, 100))
+    offset = height * 0.112
+    quad = np.array([[[10, 10], [150, 10], [150 - offset, 10 + height], [10 - offset, 10 + height]]])
+    plan = rectify.plan_page_correction((100, 160), (roll, 1, 4, kx, 0))
+    assert plan is not None and plan.homography is not None
+    assert rectify.rectify_page_image(image, np.asarray(image), 1, plan, quad) is None
+
+
 def test_uncertain_layout_keeps_model_prediction() -> None:
     """明显倾斜的版面即使边框角度有冲突，也不据此推翻模型的联合预测。"""
     image = Image.new("RGB", (100, 100))
@@ -100,6 +132,58 @@ def test_uncertain_layout_keeps_model_prediction() -> None:
     assert plan is not None
     result = rectify.rectify_page_image(image, np.asarray(image), 1, plan, quads)
     assert result is not None and result.geometry(image.size).joint
+
+
+def _sloping_lines(top: int, bottom: int) -> np.ndarray:
+    """构造相距半页的两行正文，分别指定左右端点的高度差。"""
+    return np.array(
+        [[[15, y], [145, y + dy], [145, y + dy + 6], [15, y + 6]] for y, dy in ((24, top), (80, bottom))], dtype=float
+    )
+
+
+@pytest.mark.parametrize("quarter", [0, 1, 2, 3])
+@pytest.mark.parametrize("affine", [False, True])
+def test_moderate_perspective_preserves_quarter_turn(quarter: int, affine: bool) -> None:
+    """平行行减弱透视，倾斜程度不同的两行退到仿射，均保留非方页的直角回正和页中心。"""
+    quads = _sloping_lines(-3, -6) if affine else _sloping_lines(-4, -4)
+    pixels = np.zeros((100, 160, 3), dtype=np.uint8)
+    kx, ky = 0.1, 0.0
+    for _ in range(quarter):
+        quads = np.stack((quads[..., 1], pixels.shape[1] - quads[..., 0]), axis=-1)
+        pixels = np.rot90(pixels)
+        kx, ky = ky, -kx
+    plan = rectify.plan_page_correction(pixels.shape, (90 * quarter + 7, 1, 0, kx, ky))
+    assert plan is not None and plan.homography is not None
+    labels = np.full(2, PP_DOCLAYOUT_V4_LABEL_TO_ID["text"])
+    result = rectify.rectify_page_image(Image.fromarray(pixels), pixels, 1, plan, quads, labels=labels)
+    assert result is not None and result.correction.homography is not None
+    # 去掉透视后，中心处的局部线性变换应等于原偏转和直角回正的中点。
+    base = rectify.build_page_homography(pixels.shape, (90 * quarter, 1))
+    full = rectify.build_page_homography(pixels.shape, (90 * quarter + 7, 1)) if affine else plan.homography
+    expected = ((np.eye(3) if base is None else base) + full) / 2
+    np.testing.assert_allclose(result.correction.homography, expected, atol=1e-12)
+    projected, valid = rectify.transform_points_projective(quads, result.matrix)
+    assert valid.all()
+    assert np.all(projected[:, 1, 0] > projected[:, 0, 0])
+    assert projected[0, 0, 1] < projected[1, 0, 1]
+
+
+@pytest.mark.parametrize(
+    "roll,kx,second_label",
+    [
+        (4, 0.06, "text"),  # 完整投影后仅剩约 0.89°，即使减半还能改善，也不再干预。
+        (7, 0.01, "text"),  # 透视分量很小，不调整偏转。
+        (7, 0.10, "image"),  # 只有一处有效正文，图片不能充当第二处证据。
+    ],
+)
+def test_keep_full_projection(roll: int, kx: float, second_label: str) -> None:
+    """端正、弱透视或结构证据不足时保留已通过检查的整页预测。"""
+    image = Image.new("RGB", (160, 100))
+    plan = rectify.plan_page_correction((100, 160), (roll, 1, 0, kx, 0))
+    assert plan is not None and plan.homography is not None
+    labels = np.array([PP_DOCLAYOUT_V4_LABEL_TO_ID[name] for name in ("text", second_label)])
+    result = rectify.rectify_page_image(image, np.asarray(image), 1, plan, _sloping_lines(-4, -3), labels=labels)
+    assert result is not None and result.correction is plan
 
 
 def test_homography_order_and_denominator() -> None:
@@ -326,6 +410,49 @@ def test_mixed_window_lifecycle(monkeypatch: pytest.MonkeyPatch) -> None:
     np.testing.assert_array_equal(pixels[1], images[1])
     model.batch_predict.assert_not_called()
     assert list(results[1][0]["bbox"]) == [50, 20, 70, 60]
+    window._close_images(items)
+
+
+def test_window_uses_selected_projection_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """窗口只进行一次推理和采样，减半后的图像、版面和逆映射共用同一矩阵。"""
+    monkeypatch.setattr(window, "get_config", Config)
+    model = _Layout()
+    quads = _sloping_lines(-4, -4)
+    raw = {
+        "quads": quads,
+        "boxes": np.concatenate([quads.min(axis=1), quads.max(axis=1)], axis=1),
+        "labels": np.full(2, PP_DOCLAYOUT_V4_LABEL_TO_ID["text"]),
+        "scores": np.full(2, 0.95),
+        "order_seq": np.arange(2),
+        "warp_params": np.array([7, 1, 0, 0.1, 0]),
+    }
+    prediction = model._build_page_prediction(raw, (100, 160), use_paddlex_filter_boxes=True)
+    predict = Mock(return_value=[prediction])
+    monkeypatch.setattr(model, "batch_predict_with_geometry", predict)
+    warp = Mock(wraps=rectify.warp_image)
+    monkeypatch.setattr(rectify, "warp_image", warp)
+    images = [Image.new("RGB", (160, 100))]
+    items = [{"img_pil": images[0], "scale": 1}]
+    sizes = {}
+    results = window._predict_window_layout_and_rectify(
+        model,
+        items,
+        images,
+        [np.asarray(images[0])],
+        window=window._ProcessingWindow(0, 1, 0, 0),
+        parse_mode="ocr",
+        rectified_pages=sizes,
+    )
+    predict.assert_called_once()
+    warp.assert_called_once()
+    full = rectify.build_page_homography((100, 160), prediction.warp_params)
+    matrix, size, _ = rectify._frame_homography((100, 160), (np.eye(3) + full) / 2, quads)
+    assert images[0].size == size
+    expected = rectify.project_raw_layout_prediction(raw, matrix)
+    assert results[0] == model.postprocess_prediction(expected, size[::-1])
+    restored, valid = rectify.transform_points_projective(expected["quads"] / size, sizes[0].to_source)
+    assert valid.all()
+    np.testing.assert_allclose(restored, quads / (160, 100))
     window._close_images(items)
 
 

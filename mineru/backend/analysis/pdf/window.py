@@ -403,7 +403,12 @@ def _predict_window_layout_and_rectify(
             continue
         original = images_pil_list[offset]
         rectified = rectify_page_image(
-            original, pixels, float(image_dict["scale"]), correction, page.raw_prediction.get("quads")
+            original,
+            pixels,
+            float(image_dict["scale"]),
+            correction,
+            page.raw_prediction.get("quads"),
+            labels=page.raw_prediction.get("labels"),
         )
         if rectified is None:
             continue
