@@ -281,6 +281,7 @@ def _apply_ocr_rec_results(
         img_crop_list,
         det=False,
         tqdm_enable=True,
+        split_wide_batches=True,
     )[0]
 
     if len(ocr_result_list) != len(need_ocr_list):

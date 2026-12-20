@@ -318,6 +318,7 @@ def test_unet_first_model_shares_selection_and_persistence(
     onnx.ort_session("layout.onnx", model_kind="layout")
     onnx.ort_session("tiny.onnx", model_kind="ocr_det")
     onnx.ort_session("small.onnx", model_kind="table_det")
+    onnx.ort_session("seal.onnx", model_kind="seal_det")
     onnx.ort_session("rec.onnx", model_kind="ocr_rec")
     assert all(call.kwargs["providers"][0][0] == provider for call in factory.call_args_list)
     lynx = LynxTSR("split.onnx", "head.onnx", None, small_backend="onnx")

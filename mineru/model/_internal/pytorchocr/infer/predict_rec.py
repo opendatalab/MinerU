@@ -2,7 +2,7 @@
 
 from docvortex.image import gray_image, resize_image
 from PIL import Image
-from ....ocr.image import resize_text_recognition_batch, resize_text_recognition_image
+from ....ocr.image import recognition_batches, resize_text_recognition_batch, resize_text_recognition_image
 import numpy as np
 import math
 import time
@@ -285,19 +285,28 @@ class TextRecognizer(BaseOCRV20):
 
         return img
 
-    def __call__(self, img_list, tqdm_enable=False, tqdm_desc="OCR-rec Predict", tqdm_progress_bar=None):
+    def __call__(
+        self,
+        img_list: list[np.ndarray],
+        tqdm_enable: bool = False,
+        tqdm_desc: str = "OCR-rec Predict",
+        tqdm_progress_bar: tqdm | None = None,
+        *,
+        split_wide_batches: bool = False,
+    ) -> tuple[list[tuple[str, float]], float]:
+        """按批推理并恢复输入顺序，正文识别可独立拆出补零过多的短行。"""
         img_num = len(img_list)
-        # Calculate the aspect ratio of all text bars
-        width_list = []
-        for img in img_list:
-            width_list.append(img.shape[1] / float(img.shape[0]))
-        # Sorting can speed up the recognition process
-        indices = np.argsort(np.array(width_list))
-
-        # rec_res = []
-        rec_res = [['', 0.0]] * img_num
-        batch_num = self.rec_batch_num
-        # 只在 v6 的原始 CTC 输出路径延迟回读，批次大小和输入宽度保持不变。
+        width_list = [img.shape[1] / float(img.shape[0]) for img in img_list]
+        batches = recognition_batches(
+            width_list,
+            self.rec_batch_num,
+            split_wide_batches=split_wide_batches,
+            image_shape=tuple(self.rec_image_shape),
+            min_width=self.limited_min_width,
+            max_width=self.limited_max_width,
+        )
+        rec_res = [("", 0.0)] * img_num
+        # 只在 v6 的原始 CTC 输出路径延迟回读。
         head = getattr(self.net, "head", None)
         device_type = str(self.device).partition(":")[0]
         defer_ctc = (
@@ -317,9 +326,7 @@ class TextRecognizer(BaseOCRV20):
             should_close_pbar = True
 
         try:
-            for beg_img_no in range(0, img_num, batch_num):
-                end_img_no = min(img_num, beg_img_no + batch_num)
-                batch_indices = indices[beg_img_no:end_img_no]
+            for batch_no, batch_indices in enumerate(batches, 1):
                 max_wh_ratio = width_list[batch_indices[-1]]
                 if defer_ctc and device_type == "cuda":
                     norm_img_batch = resize_text_recognition_batch(
@@ -331,10 +338,10 @@ class TextRecognizer(BaseOCRV20):
                     )
                 else:
                     norm_img_batch = []
-                    for ino in range(beg_img_no, end_img_no):
+                    for ino in batch_indices:
                         if self.rec_algorithm == "SAR":
                             norm_img, _, _, valid_ratio = self.resize_norm_img_sar(
-                                img_list[indices[ino]], self.rec_image_shape)
+                                img_list[ino], self.rec_image_shape)
                             norm_img = norm_img[np.newaxis, :]
                             valid_ratio = np.expand_dims(valid_ratio, axis=0)
                             valid_ratios = []
@@ -342,12 +349,12 @@ class TextRecognizer(BaseOCRV20):
                             norm_img_batch.append(norm_img)
 
                         elif self.rec_algorithm == "SVTR":
-                            norm_img = self.resize_norm_img_svtr(img_list[indices[ino]],
+                            norm_img = self.resize_norm_img_svtr(img_list[ino],
                                                                  self.rec_image_shape)
                             norm_img = norm_img[np.newaxis, :]
                             norm_img_batch.append(norm_img)
                         elif self.rec_algorithm == "SRN":
-                            norm_img = self.process_image_srn(img_list[indices[ino]],
+                            norm_img = self.process_image_srn(img_list[ino],
                                                               self.rec_image_shape, 8,
                                                               self.max_text_length)
                             encoder_word_pos_list = []
@@ -360,7 +367,7 @@ class TextRecognizer(BaseOCRV20):
                             gsrm_slf_attn_bias2_list.append(norm_img[4])
                             norm_img_batch.append(norm_img[0])
                         elif self.rec_algorithm == "CAN":
-                            norm_img = self.norm_img_can(img_list[indices[ino]],
+                            norm_img = self.norm_img_can(img_list[ino],
                                                          max_wh_ratio)
                             norm_img = norm_img[np.newaxis, :]
                             norm_img_batch.append(norm_img)
@@ -371,7 +378,7 @@ class TextRecognizer(BaseOCRV20):
                             norm_img_mask_batch.append(norm_image_mask)
                             word_label_list.append(word_label)
                         else:
-                            norm_img = self.resize_norm_img(img_list[indices[ino]],
+                            norm_img = self.resize_norm_img(img_list[ino],
                                                             max_wh_ratio)
                             norm_img = norm_img[np.newaxis, :]
                             norm_img_batch.append(norm_img)
@@ -451,7 +458,7 @@ class TextRecognizer(BaseOCRV20):
                     if defer_ctc:
                         pending.append((batch_indices, *self.postprocess_op.reduce_logits(preds["ctc_logits"])))
                         del preds
-                        if len(pending) == 4 or end_img_no == img_num:
+                        if len(pending) == 4 or batch_no == len(batches):
                             for rows, probs, ids in pending:
                                 scores = probs.float().cpu().numpy()
                                 results = self.postprocess_op.decode(ids.cpu().numpy(), scores, is_remove_duplicate=True)

@@ -23,8 +23,10 @@ _devices: dict[str, _DeviceExecution] = {}
 
 def _device_execution(device: str) -> _DeviceExecution:
     """首次真实使用设备时创建执行状态。"""
+    # MPS 默认设备与显式的 mps:0 共用同一把锁和文档租约。
+    key = "mps" if str(device) == "mps:0" else str(device)
     with _registry_lock:
-        return _devices.setdefault(str(device), _DeviceExecution())
+        return _devices.setdefault(key, _DeviceExecution())
 
 
 @contextmanager
@@ -44,6 +46,16 @@ def acquire_document(device: str) -> None:
         state.documents += 1
 
 
+def complete_intermediate_window(device: str) -> None:
+    """在本地模型锁内回收非末窗口的 Torch 加速器缓存，末窗随文档退出清理。"""
+    # ONNX 的 model_device 也为 cpu，二者均保留原有的文档级 GC。
+    if str(device).partition(":")[0] == "cpu":
+        return
+    from .memory import clean_memory
+
+    clean_memory(device)
+
+
 def release_document(device: str, cleanup: Callable[[str], None]) -> None:
     """仅最后一份文档退出时回收共享缓存，并防止新文档与回收交错。"""
     state = _device_execution(device)
@@ -53,4 +65,4 @@ def release_document(device: str, cleanup: Callable[[str], None]) -> None:
             cleanup(device)
 
 
-__all__ = ["acquire_document", "local_model_stage", "release_document"]
+__all__ = ["acquire_document", "complete_intermediate_window", "local_model_stage", "release_document"]

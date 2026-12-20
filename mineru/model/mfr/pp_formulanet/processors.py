@@ -14,10 +14,35 @@ from tokenizers import Tokenizer as TokenizerFast
 from ..post_process import post_process_formula
 
 
+def _brighten_speckled_formula(crop: np.ndarray) -> np.ndarray:
+    """只提亮有密集孤立灰点的白底行间公式，避免灰点干扰后续去白边和识别。"""
+    if crop.dtype != np.uint8 or crop.ndim != 3 or crop.shape[2] != 3 or min(crop.shape[:2]) < 3:
+        return crop
+
+    gray = gray_image(crop)
+    # 八邻域都为空白才算孤立点，不计连笔、深色标点和邻域不完整的边缘。
+    blank = gray >= 200
+    blank_runs = blank[:, :-2] & blank[:, 1:-1] & blank[:, 2:]
+    isolated = blank_runs[:-2] & blank_runs[2:] & blank[1:-1, :-2] & blank[1:-1, 2:]
+    center = gray[1:-1, 1:-1]
+    dots = np.count_nonzero(isolated & (center >= 128) & (center < 200))
+    if dots < 8 or dots < gray.size * 0.0025:
+        return crop
+    # 缺少白底或深色笔画时保留原图，避免抹掉浅色公式。
+    if np.count_nonzero(gray >= 245) * 2 < gray.size or np.count_nonzero(gray < 96) < dots:
+        return crop
+
+    # 将白点移到 180，保留笔画边缘的灰度过渡，不修改原页图。
+    lut = np.rint(np.arange(256) * (255 / 180)).clip(max=255).astype(np.uint8)
+    return lut[crop]
+
+
 def crop_formula_image(image: np.ndarray, bbox: tuple[int, int, int, int], label: str) -> np.ndarray:
-    """仅在行内公式顶缘混入上一行残笔时收窄 MFR 切片，保留页图和原始检测框。"""
+    """行间公式按需提亮，行内公式仅裁去顶缘残笔，保留页图和原始检测框。"""
     x0, y0, x1, y1 = bbox
     crop = image[y0:y1, x0:x1]
+    if label == "display_formula":
+        return _brighten_speckled_formula(crop)
     if label != "inline_formula" or y0 == 0 or crop.shape[0] <= 4 or image.dtype != np.uint8:
         return crop
 

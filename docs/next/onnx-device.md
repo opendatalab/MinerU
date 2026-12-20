@@ -1,6 +1,6 @@
 # ONNX 设备选择、DirectML 与 WebGPU
 
-`model.onnx_device` 控制 ONNX 小模型栈的 CPU / Windows DirectML / Linux WebGPU 选择：
+`model.onnx_device` 控制 ONNX 小模型栈的 CPU/GPU 选择。Windows 使用 DirectML 选卡，正文、表格和印章文本检测优先使用 WebGPU。Linux 的 GPU 路径使用 WebGPU。
 
 ```yaml
 model:
@@ -168,27 +168,36 @@ Torch 模型指定 `cuda:N` 时，三个会话使用同一逻辑卡号 `N`。未
 CUDA EP 负责其支持的算子，网格解码仍由 CPU 完成。该选择不改写全局 ONNX 设备配置。
 
 `MINERU_TABLE_DEVICE` 默认为 `auto`，设为 `cpu` 会跳过 CUDA，`cuda` 在 EP 缺失时还会输出警告。
-ONNX 栈的 `model.onnx_device=cpu` 同样禁止表格使用 CUDA。跳过 CUDA、初始化失败或实际会话未启用 CUDA 时，
-Torch 栈使用 CPU，ONNX 栈沿用下表或 CPU 策略。
+ONNX 栈的 `model.onnx_device=cpu` 同样禁止表格使用 CUDA。未启用 CUDA 时，ONNX 栈沿用下表或 CPU 策略。
 
-Windows DirectML 和 Linux WebGPU 使用同一份模型列表。Plus-M 根据选中适配器的厂商决定解码设备。
+在 Apple Silicon 上使用 Torch MPS 做表内 OCR 时，`auto` 让 UNet 和 LynxTSR 切分模型优先使用 WebGPU，
+合并头保留在 CPU。macOS 不传 `dawnBackendType`，由 Dawn 自动选择 Metal。插件不可用或会话初始化失败时，
+相应模型回退到 CPU。设置 `MINERU_TABLE_DEVICE=cpu` 可让这三个结构模型都使用 CPU，OCR 继续使用 MPS。
+其他 Torch 设备未启用 CUDA 时，表格结构使用 CPU。
+
+选中 GPU 后，Windows 默认使用 DirectML，Linux 使用 WebGPU。Plus-M 根据选中适配器的厂商决定解码设备。
 Linux 的 Intel 架构限制在选设备时生效，影响该设备上的全部 ONNX 模型。
 
-| 模型 | Windows DML | Linux WebGPU |
+| 模型 | Windows | Linux WebGPU |
 |---|---|---|
 | layout / OCR rec / UNet | GPU | GPU |
 | MFR（Plus-M） | GPU 优先 FP16 编码，NVIDIA 优先 GPU 解码，其余 CPU 解码 | 同左，NVIDIA 需确认 Vulkan 设备绑定 |
-| 正文 OCR 检测（Tiny Det） | GPU | GPU |
-| 表格 OCR 检测（Small Det） | GPU | GPU |
+| 正文和表格 OCR 检测（Small Det） | WebGPU 优先，DirectML 备用 | GPU |
+| 印章 OCR 检测（PP-OCRv4） | WebGPU 优先，DirectML 备用 | GPU |
 | LynxTSR 切分（`eyes_splitter.onnx`） | GPU | GPU |
-| LynxTSR 合并（`head.onnx`） / 印章检测 | CPU | CPU |
+| LynxTSR 合并（`head.onnx`） | CPU | CPU |
 
 正文、表格和印章检测在模型入口分别标记为 `ocr_det`、`table_det` 和 `seal_det`。
-Tiny Det、Small Det 以及未使用 CUDA 的 UNet 和 LynxTSR 切分模型共享 `RuntimeDevice` 中的 ONNX 选型，不单独测速。
-DirectML 或 WebGPU 会话初始化失败时，当前模型回退到 CPU。
+正文按 `RuntimeDevice` 的选型加载权重，CPU 使用 Tiny Det，GPU 使用 Small Det。表格始终使用 Small Det。
+印章检测按需加载专用的 PP-OCRv4 模型，保留多边形后处理和弯曲文字裁剪。
+三类检测共享设备选型，不单独测速，各自保留独立的参数和会话。选中 CPU 时均使用 CPU，单个会话初始化降级时沿用已选权重。
+
+Windows GPU 上，三类检测按 DXGI LUID、厂商和设备 ID 匹配 WebGPU 注册项。Vulkan 按型号过滤后，
+仅在唯一可见显卡的 LUID 与所选适配器一致时启用 WebGPU。插件不可用、无法确认同卡或会话初始化失败时，使用原适配器的 DirectML。
+若 DirectML 初始化也失败，仅该会话回退到 CPU。OCR 识别仍按 DirectML 选型运行。
 Windows 上的 LynxTSR 切分模型沿用 ORT 默认的 DirectML metacommands 设置。
 
-| 厂商 | layout | MFR | rec | UNet | Tiny Det / Small Det |
+| 厂商 | layout | MFR | rec | UNet | 正文、表格和印章检测 |
 |---|---|---|---|---|---|
 | Intel | 关 | 开 | 关 | 关 | 关 |
 | AMD | 开 | 开 | 开 | 开 | 关 |
@@ -222,7 +231,7 @@ DirectML 尾批编码补零至指定批宽（默认 8），WebGPU 和 CPU 编码
 WebGPU 的所有会话创建和 `run` 共用进程内锁，因为多个会话共享 Dawn 状态；CPU 会话不使用此锁。
 参见 [上游并发问题](https://github.com/microsoft/onnxruntime/issues/32561)。
 GPU 会话必须实际启用目标 EP，关闭 Python 层整会话静默回退；不支持的图中算子仍可由 ORT 分配给 CPU。
-WebGPU 初始化失败时使用未绑定插件的新 SessionOptions 创建 CPU 会话，并保留线程、内存及 profiling 设置。
+WebGPU 初始化失败时，Windows 检测使用原会话选项重试 DirectML，Linux 和 macOS 使用独立选项创建 CPU 会话。回退保留线程、内存及 profiling 设置，隔离插件绑定。
 
 ## 六图测速和阈值
 
@@ -343,11 +352,13 @@ WebGPU 阈值为 `None` 时，需要校准的 auto 路径保留 `auto` 并临时
 
 ## 安装
 
-Windows x64 的直接依赖为 `onnxruntime-directml>=1.24.4,<2`，其他平台使用 `onnxruntime>=1.24.4,<2`，
-不按 Python 版本拆分条件。DirectML 包本身包含 CPU provider。
+Windows x64 安装 `onnxruntime-directml>=1.24.4,<2`，包中已包含 CPU provider。
+macOS 安装 `onnxruntime>=1.24.4,<=1.30.0`，其他平台使用 `onnxruntime>=1.24.4,<2`。
+macOS 上实测 ORT 1.31.1 和 1.32.0 注册 WebGPU 0.6.0 时会触发 Objective-C 类重名警告。
+若已有环境的 ORT 超过上限，MPS 表格路径会跳过插件注册并使用 CPU 执行结构模型。
 
-项目要求 Python >=3.11。Linux x86_64 和 aarch64 同时安装 `onnxruntime-ep-webgpu>=0.4.0,<1`；
-这是与 ORT 并存的插件，不替换 `onnxruntime`。macOS 和 Windows 不安装此插件。
+各平台统一安装 `onnxruntime-ep-webgpu>=0.6.0,<1`，插件与已有的 ONNX Runtime 共用运行时。
+实际安装取决于上游是否为目标系统提供 wheel。0.6.0 的 macOS 插件需要 Apple Silicon 和 macOS 14 或更新版本。
 Linux 还需系统提供 `libvulkan.so.1` 和可用的 GPU Vulkan 驱动。使用 uv 管理环境：
 
 ```bash
@@ -355,7 +366,9 @@ Linux 还需系统提供 `libvulkan.so.1` 和可用的 GPU Vulkan 驱动。使�
 .venv/bin/uv pip check --python .venv/bin/python
 ```
 
-插件注册前，`ort.get_available_providers()` 不一定列出 WebGPU；用上面的 `devices` 命令检查插件发现能力。
+插件注册前，`ort.get_available_providers()` 不一定列出 WebGPU。Windows 上可查看 `ONNX session ready` 日志，
+核对 `ocr_det`、`table_det` 和 `seal_det` 的首选 provider 是否为 `WebGpuExecutionProvider`。在使用 MPS 的 Mac 上，
+可通过同一日志核对 `unet` 和 `lynxtsr_splitter`。
 
 已有环境从 CPU 包迁移时，先卸载 `onnxruntime`，再安装 DirectML，避免两个发行包覆盖同一模块。
 安装后用 `import onnxruntime; print(onnxruntime.__version__, onnxruntime.get_available_providers())` 检查实际能力。

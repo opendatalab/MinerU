@@ -25,12 +25,14 @@ from .gpu import (
 
 if TYPE_CHECKING:
     import onnxruntime as ort
+    from .windows_gpu import GpuAdapter
 
 WEBGPU_PROVIDER = "WebGpuExecutionProvider"
 WEBGPU_OPTIONS: dict[str, str] = {
     "preferredLayout": "NHWC",
     "enableGraphCapture": "0",
-    "dawnBackendType": "Vulkan",
+    # macOS 由 Dawn 自动选择 Metal，插件不接受显式的 Metal 参数。
+    **({} if sys.platform == "darwin" else {"dawnBackendType": "Vulkan"}),
     "powerPreference": "high-performance",
 }
 
@@ -56,7 +58,7 @@ class WebGPUDevice(GpuClassification):
 _lock = threading.RLock()
 _registered_pid: int | None = None
 _runtime_pid: int | None = None
-_runtime_device: tuple[int, int] | None = None
+_runtime_device: tuple[int, int, str | None] | None = None
 
 
 def execution_lock() -> threading.RLock:
@@ -89,6 +91,25 @@ def discover_webgpu_devices() -> tuple[WebGPUDevice, ...]:
     """Return hashable hardware identities without starting a model or writing config."""
     with execution_lock():
         return tuple(_describe(ep) for ep in _devices())
+
+
+def _webgpu_luid(luid: str) -> str:
+    """将 DXGI 和 Vulkan 共用的十六进制 high:low 转成 WebGPU 注册项的十进制 LUID。"""
+    return str(int(luid.replace(":", ""), 16))
+
+
+def windows_webgpu_device(adapter: GpuAdapter) -> WebGPUDevice:
+    """按完整 DXGI LUID 匹配注册项，并对 Dawn 应用与主选显卡相同的 Vulkan 型号约束。"""
+    luid = _webgpu_luid(adapter.luid)
+    identity = (adapter.vendor_id, adapter.device_id)
+    matches = [
+        device
+        for device in discover_webgpu_devices()
+        if (device.vendor_id, device.device_id) == identity and dict(device.metadata).get("LUID") == luid
+    ]
+    if len(matches) != 1:
+        raise RuntimeError(f"No unique WebGPU device for DXGI adapter {adapter.luid}")
+    return replace(matches[0], vulkan_device=identity)
 
 
 def select_webgpu_device(devices: tuple[WebGPUDevice, ...], *, check_memory: bool = False) -> WebGPUDevice | None:
@@ -142,9 +163,11 @@ def webgpu_session_scope(device: WebGPUDevice) -> Iterator[None]:
         raise RuntimeError("Linux WebGPU requires Intel Xe-LPG/Xe-HPG or a recognized later architecture")
     if device.vulkan_device is not None and device.vulkan_device != (device.vendor_id, device.device_id):
         raise ValueError("WebGPU registration identity and Vulkan restriction differ")
+    luid = dict(device.metadata).get("LUID") if sys.platform == "win32" else None
+    binding = (*device.vulkan_device, luid) if device.vulkan_device is not None else None
     with execution_lock():
         if _runtime_pid == os.getpid():
-            if _runtime_device != device.vulkan_device:
+            if _runtime_device != binding:
                 raise RuntimeError("WebGPU physical adapter cannot change after initialization; use a new process")
         if device.vulkan_device is None:
             _runtime_pid, _runtime_device = os.getpid(), None
@@ -154,10 +177,15 @@ def webgpu_session_scope(device: WebGPUDevice) -> Iterator[None]:
 
         # Reapply on every creation: the EP can release its context after the
         # last session is destroyed, even though our process identity is cached.
-        with restrict_vulkan_device(*device.vulkan_device):
+        with restrict_vulkan_device(*device.vulkan_device) as visible:
+            # Dawn 按型号过滤后仍可能看见同款的另一张卡，Windows 需再核对物理身份。
+            if sys.platform == "win32":
+                physical = visible[0].luid if len(visible) == 1 else None
+                if physical is None or _webgpu_luid(physical) != luid:
+                    raise RuntimeError("Vulkan could not isolate the selected DXGI adapter")
             # Keep this identity even after a failed session creation: native
             # context initialization may have partially completed already.
-            _runtime_pid, _runtime_device = os.getpid(), device.vulkan_device
+            _runtime_pid, _runtime_device = os.getpid(), binding
             yield
 
 
@@ -181,4 +209,5 @@ __all__ = [
     "execution_lock",
     "select_webgpu_device",
     "webgpu_session_scope",
+    "windows_webgpu_device",
 ]

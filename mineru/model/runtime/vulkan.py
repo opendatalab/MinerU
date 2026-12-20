@@ -221,7 +221,7 @@ def _environment(values: dict[str, str]) -> Iterator[None]:
 
 
 @contextmanager
-def restrict_vulkan_device(vendor_id: int, device_id: int) -> Iterator[None]:
+def restrict_vulkan_device(vendor_id: int, device_id: int) -> Iterator[tuple[VulkanDevice, ...]]:
     """Verify a restriction before Dawn initialization; never infer success from env vars.
 
     Loader filters require Vulkan-Loader >= 1.4.326. Mesa device-select is an
@@ -239,7 +239,7 @@ def restrict_vulkan_device(vendor_id: int, device_id: int) -> Iterator[None]:
         with _environment(values):
             filtered = enumerate_vulkan_devices()
             if filtered and all((d.vendor_id, d.device_id) == (vendor_id, device_id) for d in filtered):
-                yield
+                yield filtered
                 return
     raise RuntimeError("Cannot restrict Dawn to the supported GPU; update Vulkan loader or enable Mesa device-select")
 

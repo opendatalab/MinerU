@@ -28,7 +28,7 @@ from loguru import logger
 from ....config import get_config
 from ....utils.timing import stage_timer
 
-from ....model.runtime.execution import local_model_stage
+from ....model.runtime.execution import complete_intermediate_window, local_model_stage
 from ....utils.async_utils import drain_future, run_sync
 from ....model.runtime.memory import trim_process_heap
 from ..contracts import AnalyzeEffort
@@ -517,7 +517,9 @@ def _prepare_pdf_window(
                         **({"page_snapshots": page_snapshots} if page_snapshots is not None else {}),
                     )
 
-        vl_style_layout_blocks = _build_vl_style_layout_blocks(images_layout_res, images_pil_list)
+        vl_style_layout_blocks = _build_vl_style_layout_blocks(
+            images_layout_res, images_pil_list, preserve_vertical=effort == "medium" and parse_mode == "ocr"
+        )
 
         if parse_mode == "txt" and effort in {"medium", "high"}:
             with stage_timer("pdf.native_tables"):
@@ -705,6 +707,8 @@ def _finish_pdf_window(
             images_list,
             page_start_index=window.start,
         )
+    if window.index + 1 < window.total:
+        complete_intermediate_window(hybrid_model.device)
     return window_model_list
 
 

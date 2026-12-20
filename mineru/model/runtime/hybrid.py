@@ -314,7 +314,10 @@ def _create_atom_model(model_name: str, **kwargs: Any) -> Any:
         if small_backend == "onnx":
             from ..ocr.pp_ocr_v6_onnx import PPOCRv6ONNX
 
-            detector = ocr_detector(MINERU_4_MODELS_ONNX, lang, table=table_ocr)
+            # ONNX 包装层的 device 字符串始终是 cpu，权重必须跟随当前作用域中的实际选型。
+            detector = ocr_detector(
+                MINERU_4_MODELS_ONNX, lang, table=table_ocr, accelerated=not resolve_model_device("onnx").is_cpu
+            )
 
             atom_model = PPOCRv6ONNX(
                 det_model_path=str(detector.ensure()),

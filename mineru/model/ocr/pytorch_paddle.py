@@ -41,9 +41,10 @@ class PytorchPaddleOCR(TextSystem):
         self.is_seal = requested_lang in ["seal", "seal_lite"]
         self.enable_merge_det_boxes = kwargs.get("enable_merge_det_boxes", True)
 
-        device = resolve_model_device("torch", kwargs.get("device")).model_device
+        decision = resolve_model_device("torch", kwargs.get("device"))
+        device = decision.model_device
         self.lang = normalize_ocr_model_lang(requested_lang, device=device, supported_langs=("ch", "seal"))
-        detector = ocr_detector(MINERU_4_MODELS_TORCH, self.lang, table=table_ocr)
+        detector = ocr_detector(MINERU_4_MODELS_TORCH, self.lang, table=table_ocr, accelerated=not decision.is_cpu)
         kwargs["det_model_path"] = str(detector.ensure())
         kwargs["rec_model_path"] = str(MINERU_4_MODELS_TORCH.ocr_rec.ensure())
         kwargs["rec_char_dict_path"] = str(PPOCRV6_DICT_PATH)
@@ -146,6 +147,7 @@ class PytorchPaddleOCR(TextSystem):
         tqdm_progress_bar: Any = None,
         *,
         det_boxes: np.ndarray | None = None,
+        split_wide_batches: bool = False,
     ) -> list[list[Any] | None] | None:
         """按模式执行 OCR，印章裁剪同步过滤无效轮廓并保持调试数据对应。"""
         assert isinstance(img, (np.ndarray, list, str, bytes))
@@ -202,6 +204,7 @@ class PytorchPaddleOCR(TextSystem):
                         tqdm_enable=tqdm_enable,
                         tqdm_desc=tqdm_desc,
                         tqdm_progress_bar=tqdm_progress_bar,
+                        split_wide_batches=split_wide_batches,
                     )
                     # logger.debug("rec_res num  : {}, elapsed : {}".format(len(rec_res), elapse))
                     ocr_res.append(rec_res)

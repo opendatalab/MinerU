@@ -237,11 +237,10 @@ def test_package_markers(platform: str, machine: str, extra: str, python: str) -
     """ARM 基础包引入完整 Torch 依赖，其他平台基础包保持 ONNX 与 llama。"""
     names = _resolved_direct_dependencies(platform, machine, extra, python)
     runtime = "onnxruntime-directml" if platform == "win32" and machine in {"AMD64", "amd64", "x86_64"} else "onnxruntime"
-    assert {"docvortex", runtime, "mineru-llama-cpp"} <= names
+    assert {"docvortex", runtime, "onnxruntime-ep-webgpu", "mineru-llama-cpp"} <= names
     assert not {"gradio", "beautifulsoup4", "tinycss2"} & names
     assert ("mineru-webui" in names) == (extra in {"webui", "all"})
     assert not {"onnxruntime", "onnxruntime-directml"} <= names
-    assert ("onnxruntime-ep-webgpu" in names) == (platform == "linux" and machine in {"x86_64", "aarch64"})
     # lxml 由 DocVortex 声明，不在 MinerU 运行时 extras 中重复维护。
     assert "lxml" not in names
     expected_torch = (platform, machine) == ("darwin", "arm64") or extra in {"torch", "full", "all"}

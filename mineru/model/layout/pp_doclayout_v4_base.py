@@ -721,6 +721,26 @@ class PPDocLayoutV4PostProcessor:
         return boxes
 
     @classmethod
+    def _filter_duplicate_image_formulas(cls, boxes: List[Dict]) -> List[Dict]:
+        """独立图片与公式完全同框时只保留截图，图内小公式及可能属于正文或表格的候选照常处理。"""
+        images = {tuple(box["bbox"]) for box in boxes if box["label"] == "image"}
+        if not images:
+            return boxes
+        kept = []
+        for box in boxes:
+            if cls._is_inline_formula_box(box) and tuple(box["bbox"]) in images:
+                # 只消除孤立同框冲突，避免误删其他块要消费的公式和 OCR 遮罩。
+                if not any(
+                    other is not box
+                    and other["label"] != "image"
+                    and cls._calculate_intersection_area(box["bbox"], other["bbox"]) > 0
+                    for other in boxes
+                ):
+                    continue
+            kept.append(box)
+        return kept
+
+    @classmethod
     def _filter_formula_boxes_inside_page_marginals(
         cls,
         boxes: List[Dict],
@@ -785,6 +805,7 @@ class PPDocLayoutV4PostProcessor:
         )
         processed_boxes = cls._filter_formula_boxes_inside_page_marginals(processed_boxes, cover_threshold=0.8)
         processed_boxes = cls._relabel_formula_boxes(processed_boxes, overlap_threshold=0.7)
+        processed_boxes = cls._filter_duplicate_image_formulas(processed_boxes)
         # 只调整最终仍为 image 的主体，不把临时来源信息写入公开检测字典。
         processed_boxes.sort(
             key=lambda box: (

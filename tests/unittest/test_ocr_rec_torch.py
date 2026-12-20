@@ -73,3 +73,28 @@ def test_ctc_readback_order(device: str) -> None:
     assert updates == ([0, 1, 2, 3, 4] if device == "cpu" else [0, 0, 0, 0, 4])
     assert progress.update.call_args_list == [call(2)] * 4 + [call(1)]
     progress.close.assert_not_called()
+
+
+def test_torch_rec_split_preserves_input_order() -> None:
+    """宽行与短行拆分后，按原索引将不等长的批次写回同一请求。"""
+    rec = TextRecognizer.__new__(TextRecognizer)
+    rec.device = "cpu"
+    rec.rec_batch_num = 6
+    rec.rec_algorithm = "CRNN"
+    rec.rec_image_shape = [3, 48, 320]
+    rec.limited_min_width = 16
+    rec.limited_max_width = 2560
+    rec.postprocess_op = CTCLabelDecode()
+    shapes = []
+
+    def predict(x: torch.Tensor) -> dict[str, torch.Tensor | bool]:
+        """从输入首像素还原行标识，同时检查真正进入网络的画布大小。"""
+        shapes.append((len(x), x.shape[-1]))
+        labels = torch.round((x[:, 0, 0, :1] + 1) * 127.5).long()
+        return {"ctc_use_raw_logits": True, "ctc_logits": torch.nn.functional.one_hot(labels, 4).float().mul(32)}
+
+    rec.net = Mock(side_effect=predict)
+    items = [np.full((48, width, 3), label, dtype=np.uint8) for label, width in enumerate((1029, 247, 507), 1)]
+    result, _ = rec(items, split_wide_batches=True)
+    assert shapes == [(1, 320), (2, 1029)]
+    assert result == [("0", 1.0), ("1", 1.0), ("2", 1.0)]

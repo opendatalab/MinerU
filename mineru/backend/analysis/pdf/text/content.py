@@ -278,6 +278,7 @@ def _group_page_spans_by_block(
     span_matcher = SpanBlockMatcher(page_spans)
     block_lines: dict[int, list[_AnalyzeLine]] = {}
     for block_idx, block_item in enumerate(page_model_list):
+        vertical_hint = block_item.pop("_vertical_text", False)
         block_type = str(block_item.get("type") or block_item.get("label") or "")
         if block_type not in target_block_types:
             continue
@@ -286,7 +287,9 @@ def _group_page_spans_by_block(
             block_lines[block_idx] = []
             continue
 
-        block_lines[block_idx] = group_spans_to_lines(span_matcher.collect_for_block(block_bbox))
+        block_lines[block_idx] = group_spans_to_lines(
+            span_matcher.collect_for_block(block_bbox), vertical_bbox=block_bbox if vertical_hint else None
+        )
     return block_lines
 
 

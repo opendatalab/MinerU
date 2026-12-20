@@ -44,14 +44,44 @@ _TAIL_BATCH_SIZE = 16
 _REPEAT_WINDOW = 256
 
 
+def _repeating_phrases(row: list[int]) -> bool:
+    """相邻两段有相同片段时，检查局部密集重复或持续复用旧片段的情况。"""
+    size = 12
+
+    def phrases(part: list[int], width: int = size) -> set[tuple[int, ...]]:
+        """保留 token 边界，按不同起点统计重叠的连续片段。"""
+        return set(zip(*(part[i:] for i in range(width))))
+
+    previous = row[:-_REPEAT_WINDOW]
+    prior = previous[-_REPEAT_WINDOW:]
+    first = phrases(prior)
+    second = phrases(row[-_REPEAT_WINDOW:])
+    if first.isdisjoint(second):
+        return False
+    # 尾段内容明显收缩，或前段已出现长片段原样复读。不能仅凭后段内容变丰富就截断矩阵。
+    low, high = sorted((len(first), len(second)))
+    if low < _REPEAT_WINDOW // 3 and low * 2 <= high:
+        if len(second) < len(first):
+            return True
+        width = _REPEAT_WINDOW // 2
+        return len(phrases(prior, width)) < len(prior) - width + 1
+    # 只有第三段回到更早的内容时才判为复读，避免把首段独有的公式开头当作丢失的片段。
+    if len(previous) < 2 * _REPEAT_WINDOW or len(second) > _REPEAT_WINDOW // 2:
+        return False
+    return len(second - first) > size and len(second - phrases(previous)) <= size // 2
+
+
 def _repeating_rows(tokens: torch.Tensor, eos: int, pad: int) -> list[int]:
-    """仅拦截连续 256 个 token 完全按同一短周期重复的行，至少要求八次重复。"""
+    """保留原有的短周期保护，并在同一检查点识别夹杂变化的重复生成。"""
     periods = range(1, _REPEAT_WINDOW // 8 + 1)
-    return [
-        i
-        for i, row in enumerate(tokens.tolist())
-        if eos not in row and pad not in row and any(row[p:] == row[:-p] for p in periods)
-    ]
+    repeated = []
+    for i, row in enumerate(tokens.tolist()):
+        tail = row[-_REPEAT_WINDOW:]
+        if eos in tail or pad in tail:
+            continue
+        if any(tail[p:] == tail[:-p] for p in periods) or _repeating_phrases(row):
+            repeated.append(i)
+    return repeated
 
 
 @dataclass
@@ -1176,7 +1206,9 @@ class PPFormulaNet_Head(UniMERNetHead):
             written += step
             completed_rounds = index + 1
             if staged and completed_rounds >= _TAIL_INTERVAL and completed_rounds % _REPEAT_WINDOW == 0:
-                repeated = _repeating_rows(tokens[:, written - _REPEAT_WINDOW : written], self.eos_token_id, self.pad_token_id)
+                # 跳过起始符，最多回看两段历史。沿用原有同步点和 EOS 缩批逻辑。
+                history = tokens[:, max(1, written - 3 * _REPEAT_WINDOW) : written]
+                repeated = _repeating_rows(history, self.eos_token_id, self.pad_token_id)
                 if repeated:
                     next_ids[repeated, 0] = self.eos_token_id
                     tokens[repeated, written - 1] = self.eos_token_id

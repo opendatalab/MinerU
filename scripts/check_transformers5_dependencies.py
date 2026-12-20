@@ -93,7 +93,7 @@ def check_backend_dependencies(selected: set[str], package: str, extra: str, pla
     if package == "mineru":
         # lxml 由 DocVortex 管理，不属于 MinerU 平台后端依赖。
         runtime = "onnxruntime-directml" if platform == "windows" else "onnxruntime"
-        required = {runtime, "mineru-llama-cpp", "mineru-magika"}
+        required = {runtime, "onnxruntime-ep-webgpu", "mineru-llama-cpp", "mineru-magika"}
         if extra in {"webui", "all"}:
             required.update({"mineru-webui", "gradio"})
         elif "mineru-webui" in selected:

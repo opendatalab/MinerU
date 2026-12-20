@@ -81,8 +81,10 @@ def _collect_table_items(
 def _build_vl_style_layout_blocks(
     images_layout_res: list[list[dict[str, Any]]],
     images_pil_list: list[Image.Image],
+    *,
+    preserve_vertical: bool = False,
 ) -> list[list[Any]]:
-    """按页构造 Hybrid high 模式传给 VLM 的外部 layout blocks。"""
+    """按页转换本地版面，仅在 Basic OCR 组行前保留竖排提示。"""
     blocks_list: list[list[Any]] = []
     for layout_res, image in zip(images_layout_res, images_pil_list):
         page_size = _normalize_page_size(image)
@@ -90,6 +92,8 @@ def _build_vl_style_layout_blocks(
         for layout_item in layout_res:
             content_block = _layout_item_to_content_block(layout_item, page_size)
             if content_block is not None:
+                if preserve_vertical and layout_item.get("label") == "vertical_text":
+                    content_block["_vertical_text"] = True
                 page_blocks.append(content_block)
         blocks_list.append(page_blocks)
     return blocks_list

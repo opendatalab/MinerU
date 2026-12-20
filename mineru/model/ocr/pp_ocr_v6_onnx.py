@@ -33,7 +33,13 @@ from .db_postprocess import DBPostProcess
 from .resources import PPOCRV6_DICT_PATH
 from .seal_crop import CropByPolys, SortPolyBoxes, filter_valid_seal_crops
 from .geometry import merge_det_boxes, sorted_boxes, update_det_boxes
-from .image import check_img, get_rotate_crop_image_for_text_rec, preprocess_image, resize_text_recognition_image
+from .image import (
+    check_img,
+    get_rotate_crop_image_for_text_rec,
+    preprocess_image,
+    recognition_batches,
+    resize_text_recognition_image,
+)
 
 DetectionBoxes = np.ndarray | list[np.ndarray]
 
@@ -303,6 +309,8 @@ class TextRecognizerONNX:
         tqdm_enable: bool = False,
         tqdm_desc: str = "OCR-rec Predict",
         tqdm_progress_bar: Optional[Any] = None,
+        *,
+        split_wide_batches: bool = False,
     ) -> Tuple[List[Tuple[str, float]], float]:
         if not img_list:
             return [], 0.0
@@ -312,7 +320,12 @@ class TextRecognizerONNX:
 
         # 按宽高比排序（加速 batch 内 padding 效率）
         width_list = [img.shape[1] / float(img.shape[0]) for img in img_list]
-        indices = np.argsort(np.array(width_list))
+        batches = recognition_batches(
+            width_list,
+            self.rec_batch_num,
+            split_wide_batches=split_wide_batches,
+            image_shape=(self.img_c, self.img_h, self.img_w),
+        )
 
         rec_res: List[Tuple[str, float]] = [("", 0.0)] * img_num
 
@@ -322,7 +335,6 @@ class TextRecognizerONNX:
             pbar = tqdm(total=img_num, desc=tqdm_desc, disable=not tqdm_enable)
             should_close = True
 
-        batch_num = self.rec_batch_num
         names = [REC_IDS_OUTPUT, REC_SCORES_OUTPUT]
 
         def prepare_batch(rows: np.ndarray) -> dict[str, np.ndarray]:
@@ -350,28 +362,27 @@ class TextRecognizerONNX:
         try:
             # 以实际会话为准，GPU 初始化回退到 CPU 时也使用双线程。单批不建线程池。
             gpu = isinstance(self.session, (DirectMLSession, WebGPUSession))
-            if img_num > batch_num and (gpu or self.session.get_providers() == ["CPUExecutionProvider"]):
+            if len(batches) > 1 and (gpu or self.session.get_providers() == ["CPUExecutionProvider"]):
                 worker = ThreadPoolExecutor(max_workers=1 if gpu else 2, thread_name_prefix="ocr-rec")
 
             # 每次至多提交四批，限制在途任务和临时张量数量。
-            for start in range(0, img_num, batch_num * 4):
-                window = indices[start : start + batch_num * 4]
-                batches = [window[i : i + batch_num] for i in range(0, len(window), batch_num)]
+            for start in range(0, len(batches), 4):
+                window = batches[start : start + 4]
                 if worker is None:
-                    for rows in batches:
+                    for rows in window:
                         collect(rows, recognize_batch(rows))
                 elif gpu:
                     # DML 和 WebGPU 仅让推理与主线程的预处理重叠，保留原有会话锁。
                     pending = []
                     try:
-                        for rows in batches:
+                        for rows in window:
                             pending.append((rows, worker.submit(self.session.run, names, prepare_batch(rows))))
                     finally:
                         # 后批预处理失败时也先读取已提交的批次，按原顺序报告首个错误。
                         for rows, future in pending:
                             collect(rows, decode_batch(future.result(), len(rows)))
                 else:
-                    for rows, results in zip(batches, worker.map(recognize_batch, batches), strict=True):
+                    for rows, results in zip(window, worker.map(recognize_batch, window), strict=True):
                         collect(rows, results)
         finally:
             if worker is not None:
@@ -458,6 +469,7 @@ class PPOCRv6ONNX:
         tqdm_progress_bar: Optional[Any] = None,
         *,
         det_boxes: np.ndarray | None = None,
+        split_wide_batches: bool = False,
     ) -> List[Optional[List]]:
         """保持统一 OCR 调用协议，并按模式执行检测、裁剪和识别。"""
         assert isinstance(img, (np.ndarray, list, str, bytes))
@@ -514,6 +526,7 @@ class PPOCRv6ONNX:
                         tqdm_enable=tqdm_enable,
                         tqdm_desc=tqdm_desc,
                         tqdm_progress_bar=tqdm_progress_bar,
+                        split_wide_batches=split_wide_batches,
                     )
                     ocr_res.append(rec_res)
                 return ocr_res
