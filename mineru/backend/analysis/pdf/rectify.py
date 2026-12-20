@@ -35,10 +35,11 @@ DEFAULT_MIN_KEYSTONE = 2.0
 _MIN_DENOM = 0.15
 _MAX_TILT = 1.5
 _MAX_RECTIFIED_SIDE = 4096
+_ALIGNED_LAYOUT_DEG = 0.5  # 百像素内偏移不足一像素，才认为版面已端正。
 
 
 class PageCorrection(NamedTuple):
-    """整页透视变换或无损的逆时针直角旋转次数。"""
+    """整页联合变换，以及无法应用联合变换时仍可执行的无损直角旋转。"""
 
     homography: np.ndarray | None = None
     rot90_k: int = 0
@@ -145,7 +146,7 @@ def plan_page_correction(
     if abs(residual) >= min_roll or abs(shear) >= min_shear or keystone_deg(shape, kx, ky) >= min_keystone:
         matrix = build_page_homography(shape, warp_params, min_roll=0.0, min_shear=0.0, min_tilt=0.0)
         if matrix is not None:
-            return PageCorrection(homography=matrix)
+            return PageCorrection(homography=matrix, rot90_k=(-q) % 4)
     return PageCorrection(rot90_k=(-q) % 4) if q else None
 
 
@@ -166,10 +167,27 @@ def _quad_areas(quads: np.ndarray) -> np.ndarray:
     return 0.5 * np.abs((x * np.roll(y, -1, axis=1) - y * np.roll(x, -1, axis=1)).sum(axis=1))
 
 
+def _would_skew_aligned_layout(quads: np.ndarray, warped: np.ndarray) -> bool:
+    """只拦截把原本端正的版面拉歪的投影。按原边长加权，直角旋转不影响偏角。"""
+    edges = np.abs(np.roll(quads, -1, axis=1) - quads)
+    weights = np.linalg.norm(edges, axis=-1)
+
+    def mean_angle(sides: np.ndarray) -> float:
+        """计算各边与最近的水平轴或垂直轴的平均夹角。"""
+        angles = np.arctan2(sides.min(axis=-1), sides.max(axis=-1))
+        return math.degrees(float(np.average(angles, weights=weights)))
+
+    before = mean_angle(edges)
+    if before > _ALIGNED_LAYOUT_DEG:
+        return False
+    projected = np.abs(np.roll(warped, -1, axis=1) - warped)
+    return mean_angle(projected) > before
+
+
 def _frame_homography(
     shape: Sequence[int], matrix: np.ndarray, quads: np.ndarray | None
 ) -> tuple[np.ndarray, tuple[int, int], float] | None:
-    """按整页投影定框，画布过大时保留原页，检测框仅用于补偿文字缩小。"""
+    """按整页投影定框，复用投影后的版面框检查倾斜并补偿文字缩小。"""
     h, w = shape[:2]
     side = max(w, h)
     corners, valid = transform_points_projective(np.array([[0, 0], [w, 0], [w, h], [0, h]]), matrix)
@@ -183,9 +201,12 @@ def _frame_homography(
     if quads is not None and len(quads):
         warped, valid = transform_points_projective(quads, matrix)
         keep = valid.all(axis=1)
-        src_area, dst_area = _quad_areas(quads[keep]), _quad_areas(warped[keep])
+        quads, warped = quads[keep], warped[keep]
+        src_area, dst_area = _quad_areas(quads), _quad_areas(warped)
         nonempty = (src_area > 0) & (dst_area > 0)
         if nonempty.any():
+            if _would_skew_aligned_layout(quads[nonempty], warped[nonempty]):
+                return None
             ratio = float(np.median(np.sqrt(src_area[nonempty] / dst_area[nonempty])))
             if ratio > 1.05:
                 scale = min(ratio, 1.5)
@@ -204,17 +225,21 @@ def rectify_page_image(
     correction: PageCorrection,
     quads: np.ndarray | None = None,
 ) -> RectifiedPage | None:
-    """同步更新整页 RGB 像素、几何映射和渲染比例，无法安全定框时保留原页。"""
+    """同步更新整页 RGB 像素、几何映射和渲染比例，联合变换被否决时保留可信的直角旋转。"""
     h, w = np_image.shape[:2]
     if pil_image.size != (w, h) or not math.isfinite(scale) or scale <= 0:
         return None
     if np_image.ndim != 3 or np_image.shape[2] != 3 or np_image.dtype != np.uint8:
         np_image = np.asarray(pil_image.convert("RGB"))
     new_scale = float(scale)
-    if correction.homography is None:
+    frame = None
+    if correction.homography is not None:
+        frame = _frame_homography(np_image.shape, correction.homography, quads)
+    if frame is None:
         k = correction.rot90_k % 4
         if not k:
             return None
+        correction = PageCorrection(rot90_k=k)
         # 连续坐标使用整页宽高平移，使像素中心与 np.rot90 严格对应。
         rotations = {
             1: [[0, 1, 0], [-1, 0, w], [0, 0, 1]],
@@ -224,9 +249,6 @@ def rectify_page_image(
         matrix = np.array(rotations[k], dtype=np.float64)
         pixels = np.ascontiguousarray(np.rot90(np_image, k))
     else:
-        frame = _frame_homography(np_image.shape, correction.homography, quads)
-        if frame is None:
-            return None
         matrix, size, page_scale = frame
         # 版面矩阵映射连续边界，仅在采样时将整数像素索引与像素中心互转。
         shift_up = np.array([[1.0, 0.0, 0.5], [0.0, 1.0, 0.5], [0.0, 0.0, 1.0]])

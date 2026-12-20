@@ -422,7 +422,7 @@ def _predict_window_layout_and_rectify(
         logger.debug(
             "Rectified page {}: {} roll={:.2f} shear={:.2f} keystone={:.2f} conf={:.3f} {} -> {}",
             page_idx + 1,
-            "rot90" if correction.homography is None else "homography",
+            "rot90" if rectified.correction.homography is None else "homography",
             roll,
             shear,
             keystone_deg(pixels.shape, kx, ky),

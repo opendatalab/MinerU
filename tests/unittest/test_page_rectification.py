@@ -65,6 +65,43 @@ def test_plan_joint_geometry_and_thresholds() -> None:
         np.testing.assert_allclose(correction.homography, rectify.build_page_homography(shape, params, 0, 0, 0))
 
 
+@pytest.mark.parametrize("roll,k", [(0, 0), (90, 3), (-90, 1), (180, 2)])
+def test_aligned_layout_keeps_only_quarter_turn(roll: int, k: int) -> None:
+    """剪切会把端正的版面拉歪时，原样保留或仅执行可信的无损直角旋转。"""
+    pixels = np.arange(60 * 100 * 3, dtype=np.uint8).reshape(60, 100, 3)
+    quads = np.array([[[10, 10], [90, 10], [90, 50], [10, 50]]])
+    plan = rectify.plan_page_correction(pixels.shape, (roll, 1, 4))
+    assert plan is not None and plan.homography is not None
+    result = rectify.rectify_page_image(Image.fromarray(pixels), pixels, 1, plan, quads)
+    if not k:
+        assert result is None
+    else:
+        assert result is not None and not result.geometry((100, 60)).joint
+        np.testing.assert_array_equal(result.np_image, np.rot90(pixels, k))
+
+
+def test_real_shear_retains_joint_correction() -> None:
+    """整页平均偏角虽小，但联合变换能拉直倾斜的竖边，仍按原模型执行。"""
+    image = Image.new("RGB", (100, 100))
+    quads = np.array([[[10, 10], [90, 10], [89.3, 20], [9.3, 20]]])
+    plan = rectify.plan_page_correction((100, 100), (0, 1, 4))
+    assert plan is not None
+    result = rectify.rectify_page_image(image, np.asarray(image), 1, plan, quads)
+    assert result is not None and result.geometry(image.size).joint
+    warped, _ = rectify.transform_points_projective(quads, result.matrix)
+    assert abs(warped[0, 0, 0] - warped[0, 3, 0]) < 0.1
+
+
+def test_uncertain_layout_keeps_model_prediction() -> None:
+    """明显倾斜的版面即使边框角度有冲突，也不据此推翻模型的联合预测。"""
+    image = Image.new("RGB", (100, 100))
+    quads = np.array([[[10, 10], [90, 13], [90, 53], [10, 50]]])
+    plan = rectify.plan_page_correction((100, 100), (3, 1))
+    assert plan is not None
+    result = rectify.rectify_page_image(image, np.asarray(image), 1, plan, quads)
+    assert result is not None and result.geometry(image.size).joint
+
+
 def test_homography_order_and_denominator() -> None:
     """用非方页上单点的手算结果核对透视、直角、剪切顺序和象限换边。"""
     matrix = rectify.build_page_homography((100, 200), (90, 1, 45, 0.4, 0.2))
