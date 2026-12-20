@@ -51,9 +51,10 @@ def _table_body_html(table: TableBlock) -> str | None:
     return None
 
 
-def _find_continued_table_pairs(pages: list[PageInfo]) -> list[tuple[TableBlock, TableBlock]]:
-    """按相邻页面查找已由确定性规则标记的跨页续表对。"""
-    pairs: list[tuple[TableBlock, TableBlock]] = []
+def _find_continued_table_pairs(pages: list[PageInfo]) -> list[tuple[TableBlock, TableBlock, TableBlock]]:
+    """按相邻页面查找已由确定性规则标记的跨页续表对，并记录所属续表链的首个片段。"""
+    pairs: list[tuple[TableBlock, TableBlock, TableBlock]] = []
+    chain_heads: dict[int, TableBlock] = {}
     for previous_page, current_page in zip(pages, pages[1:]):
         if current_page.page_idx != previous_page.page_idx + 1:
             continue
@@ -68,7 +69,10 @@ def _find_continued_table_pairs(pages: list[PageInfo]) -> list[tuple[TableBlock,
             None,
         )
         if previous_table is not None:
-            pairs.append((previous_table, current_table))
+            # 渲染器把续表接入累计表，并按累计表的首个片段识别重复表头。
+            head_table = chain_heads.get(id(previous_table), previous_table)
+            chain_heads[id(current_table)] = head_table
+            pairs.append((head_table, previous_table, current_table))
     return pairs
 
 
@@ -145,6 +149,7 @@ def _collect_shared_row_span_groups(
 
 
 def _prepare_cell_merge_candidate(
+    head_table: TableBlock,
     previous_table: TableBlock,
     current_table: TableBlock,
 ) -> _CellMergeCandidate | None:
@@ -159,7 +164,14 @@ def _prepare_cell_merge_candidate(
     if previous_state is None or current_state is None:
         return None
 
-    header_count, _, _ = detect_table_headers(previous_state, current_state)
+    # 表头须与续表链首个片段比较，中间页缺少表头或碰巧共享首行时，才能与渲染器选中同一数据行。
+    head_state = previous_state
+    if head_table is not previous_table:
+        head_html = _table_body_html(head_table)
+        head_state = build_table_state_from_html(head_html) if head_html is not None else None
+        if head_state is None:
+            return None
+    header_count, _, _ = detect_table_headers(head_state, current_state)
     header_count = _expand_header_count_by_rowspan(current_state.rows, header_count)
     previous_metrics = previous_state.last_data_row_metrics
     current_metrics = current_state.front_first_data_row_metrics.get(header_count)
@@ -261,8 +273,8 @@ async def apply_llm_cross_page_cell_merge(
     """并发分析已确认的跨页续表，每个候选校验成功即写入 cell_merge。"""
     candidates = [
         candidate
-        for previous_table, current_table in _find_continued_table_pairs(pages)
-        if (candidate := _prepare_cell_merge_candidate(previous_table, current_table)) is not None
+        for head_table, previous_table, current_table in _find_continued_table_pairs(pages)
+        if (candidate := _prepare_cell_merge_candidate(head_table, previous_table, current_table)) is not None
     ]
     report = report if report is not None else LLMFeatureReport()
     report.total = len(candidates)

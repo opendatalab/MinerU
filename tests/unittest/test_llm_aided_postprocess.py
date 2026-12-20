@@ -4,6 +4,7 @@ from mineru.integrations.docvortex import build_metadata
 from _span_test_utils import inline as _inline, inline_text
 
 import asyncio
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -640,6 +641,70 @@ def test_mixed_cell_merge_flows_through_strict_middle_json_and_renderer() -> Non
     assert _merged_row_texts(middle_json) == [["H1", "H2"], ["A B", "X"], ["Y"]]
     soup = BeautifulSoup(render_html(middle_json), "html.parser")
     assert soup.find_all("tr")[1].td["rowspan"] == "2"
+
+
+_STATEMENT_HEADER = "<tr><th>Description</th><th>2025</th><th>2024</th></tr>"
+
+
+def _three_page_statement(*, head_header: bool, middle_header: bool, tail_first_row: str) -> list[PageInfo]:
+    """构造三页续表：表头可只出现在部分页面，末页首个数据行由参数给出。"""
+    head_rows = (
+        "<tr><td>Revenue</td><td>1,200</td><td>1,100</td></tr><tr><td>Cost of sales</td><td>(800)</td><td>(700)</td></tr>"
+    )
+    middle_rows = (
+        "<tr><td>Subtotal</td><td>400</td><td>400</td></tr>"
+        "<tr><td>Research and development expenses incurred during the</td><td>(90)</td><td>(80)</td></tr>"
+    )
+    tail_rows = tail_first_row + "<tr><td>Operating income</td><td>310</td><td>320</td></tr>"
+    htmls = [
+        "<table>" + (_STATEMENT_HEADER if head_header else "") + head_rows + "</table>",
+        "<table>" + (_STATEMENT_HEADER if middle_header else "") + middle_rows + "</table>",
+        "<table>" + (_STATEMENT_HEADER if head_header else "") + tail_rows + "</table>",
+    ]
+    return [PageInfo(page_idx=idx, blocks=[_table(0, html, continues_prev=idx > 0)]) for idx, html in enumerate(htmls)]
+
+
+def _prompt_next_page_row(prompt: str) -> list[str]:
+    """读取提示词中下一页首个数据行的 JSON 数组。"""
+    lines = prompt.splitlines()
+    return json.loads(lines[lines.index("下一页第一个数据行：") + 1])
+
+
+def test_cell_merge_skips_header_repeated_after_headerless_middle_page() -> None:
+    """中间页缺少表头、末页重复首页表头时，提示词与渲染器使用同一首个数据行。"""
+    pages = _three_page_statement(
+        head_header=True,
+        middle_header=False,
+        tail_first_row="<tr><td>year</td><td></td><td></td></tr>",
+    )
+    client = _QueuedValidatedClient([[0, 0, 0], [1, 0, 0]])
+
+    asyncio.run(apply_llm_cross_page_cell_merge(pages, client))  # type: ignore[arg-type]
+
+    assert _prompt_next_page_row(client.prompts[1]) == ["year", "", ""]
+    assert pages[2].blocks[0].cell_merge == [1, 1, 1]  # type: ignore[union-attr]
+    assert _merged_row_texts(_middle_json(pages)) == [
+        ["Description", "2025", "2024"],
+        ["Revenue", "1,200", "1,100"],
+        ["Cost of sales", "(800)", "(700)"],
+        ["Subtotal", "400", "400"],
+        ["Research and development expenses incurred during the year", "(90)", "(80)"],
+        ["Operating income", "310", "320"],
+    ]
+
+
+def test_cell_merge_keeps_row_repeated_only_between_continuation_pages() -> None:
+    """首页无表头时，后两页相同的首行属于数据行，不能当作重复表头跳过。"""
+    pages = _three_page_statement(
+        head_header=False,
+        middle_header=False,
+        tail_first_row="<tr><td>Subtotal</td><td>400</td><td>400</td></tr>",
+    )
+    client = _QueuedValidatedClient([[0, 0, 0], [0, 0, 0]])
+
+    asyncio.run(apply_llm_cross_page_cell_merge(pages, client))  # type: ignore[arg-type]
+
+    assert _prompt_next_page_row(client.prompts[1]) == ["Subtotal", "400", "400"]
 
 
 def test_postprocess_reuses_one_client_for_both_features() -> None:
