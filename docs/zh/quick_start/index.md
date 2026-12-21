@@ -42,6 +42,8 @@ uv venv --python 3.12 .venv
     python -m pip install -U "mineru>=4.0,<5"
     ```
 
+**Windows x64 升级到 4.5** 时建议新建虚拟环境。若沿用旧环境，先卸载 `onnxruntime-directml`，再升级 MinerU。新版本使用 `onnxruntime-windowsml`，两个发行包会覆盖同一组 Python 文件。
+
 基础包包含 ONNX 小模型运行时与 llama.cpp VLM，Apple Silicon 自动安装 Torch。需要浏览器界面时可选装 [WebUI](../usage/webui.md)。
 
 - **全平台覆盖**：支持 **Windows、Linux、macOS** 三大主流操作系统。

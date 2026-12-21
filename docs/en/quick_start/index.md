@@ -42,6 +42,8 @@ Install the latest published 4.x base package:
     python -m pip install -U "mineru>=4.0,<5"
     ```
 
+**Upgrading to 4.5 on Windows x64?** Use a fresh virtual environment or uninstall `onnxruntime-directml` before upgrading MinerU. The new `onnxruntime-windowsml` package shares the same Python module files.
+
 The base package includes ONNX Runtime and llama.cpp. Apple Silicon also gets Torch automatically. Add the [WebUI](../usage/webui.md) for browser access.
 
 - **Cross-platform support**: Works on **Windows, Linux, and macOS**.

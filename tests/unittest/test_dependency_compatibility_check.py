@@ -37,6 +37,16 @@ def test_expected_transformers_conflict(
     assert is_expected_transformers_conflict(transformers_version, platform, package, extra) is expected
 
 
+def test_docvortex_excludes_legacy_windows_runtime() -> None:
+    """排除仍依赖旧 DirectML 发行包的 DocVortex 0.8，防止求解成功后混装两个 ORT。"""
+    pyproject = Path(__file__).resolve().parents[2] / "pyproject.toml"
+    dependencies = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]["dependencies"]
+    (docvortex,) = (req for req in map(Requirement, dependencies) if req.name == "docvortex")
+    assert docvortex.marker is None
+    assert "0.8.13" not in docvortex.specifier
+    assert "0.9.0" in docvortex.specifier
+
+
 def test_webgpu_dependency_is_shared_by_all_platforms() -> None:
     """所有平台使用同一份 WebGPU 插件依赖，运行时再判断实际可用性。"""
     pyproject = Path(__file__).resolve().parents[2] / "pyproject.toml"
@@ -53,21 +63,24 @@ def test_webgpu_dependency_is_shared_by_all_platforms() -> None:
         ("darwin", "arm64", "onnxruntime"),
         ("linux", "x86_64", "onnxruntime"),
         ("linux", "aarch64", "onnxruntime"),
-        ("win32", "AMD64", "onnxruntime-directml"),
+        ("win32", "AMD64", "onnxruntime-windowsml"),
         ("win32", "ARM64", "onnxruntime"),
     ],
 )
 def test_onnx_runtime_by_platform(platform: str, machine: str, runtime: str) -> None:
-    """每个平台只安装一个 ORT 发行包，版本范围保持一致。"""
+    """每个平台只安装一个 ORT 发行包，Windows x64 使用含 DML 的 Windows ML 版本。"""
     pyproject = Path(__file__).resolve().parents[2] / "pyproject.toml"
     dependencies = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]["dependencies"]
     environment = {"sys_platform": platform, "platform_machine": machine}
     active = [
         (req.name, req.specifier)
         for req in map(Requirement, dependencies)
-        if req.name in {"onnxruntime", "onnxruntime-directml"} and (req.marker is None or req.marker.evaluate(environment))
+        if req.name.startswith("onnxruntime")
+        and req.name != "onnxruntime-ep-webgpu"
+        and (req.marker is None or req.marker.evaluate(environment))
     ]
-    assert active == [(runtime, SpecifierSet(">=1.24.4,<2"))]
+    minimum = "1.30.1" if runtime == "onnxruntime-windowsml" else "1.24.4"
+    assert active == [(runtime, SpecifierSet(f">={minimum},<2"))]
 
 
 @pytest.mark.parametrize(
@@ -110,14 +123,14 @@ def test_linux_vllm_matches_docker_images() -> None:
 @pytest.mark.parametrize("platform", ["windows", "linux", "macos-intel"])
 def test_runtime_and_magika_distribution_identity(platform: str) -> None:
     """求解成功后仍拒绝共享模块的发行包冲突及旧 Magika 依赖。"""
-    runtime = "onnxruntime-directml" if platform == "windows" else "onnxruntime"
-    other_runtime = "onnxruntime" if platform == "windows" else "onnxruntime-directml"
+    runtime = "onnxruntime-windowsml" if platform == "windows" else "onnxruntime"
     selected = {runtime, "onnxruntime-ep-webgpu", "mineru-llama-cpp", "mineru-magika"}
     assert check_backend_dependencies(selected, "mineru", "base", platform) == []
     assert check_backend_dependencies(selected | {"mineru-webui"}, "mineru", "base", platform)
     assert check_backend_dependencies(selected, "mineru", "webui", platform)
     assert check_backend_dependencies(selected | {"gradio", "mineru-webui"}, "mineru", "webui", platform) == []
-    assert check_backend_dependencies(selected | {other_runtime}, "mineru", "base", platform)
+    for other_runtime in {"onnxruntime", "onnxruntime-windowsml", "onnxruntime-directml", "onnxruntime-gpu"} - {runtime}:
+        assert check_backend_dependencies(selected | {other_runtime}, "mineru", "base", platform)
     assert check_backend_dependencies(selected | {"magika"}, "mineru", "base", platform)
     assert check_backend_dependencies(selected - {"mineru-magika"}, "mineru", "base", platform)
     assert check_backend_dependencies(selected - {"onnxruntime-ep-webgpu"}, "mineru", "base", platform)

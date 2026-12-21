@@ -102,14 +102,19 @@ def test_installed_package_allowlist_only(monkeypatch: pytest.MonkeyPatch) -> No
     """未安装的包不出现在版本列表中，也不会触发运行时导入。"""
 
     def distribution(name: str) -> SimpleNamespace:
-        """仅模拟两项安装元数据，其他发行包按真实缺失异常处理。"""
-        if name not in {"mineru", "mineru-vl-utils"}:
+        """同时保留新旧发行包的安装信息，便于定位升级遗留的混装。"""
+        if name not in {"mineru", "mineru-vl-utils", "onnxruntime-directml", "onnxruntime-windowsml"}:
             raise metadata.PackageNotFoundError(name)
         return SimpleNamespace(version="1.2.3", locate_file=lambda path: Path("/site-packages"))
 
     monkeypatch.setattr(hardware.metadata, "distribution", distribution)
     packages = hardware.installed_packages()
-    assert [package.name for package in packages] == ["mineru", "mineru-vl-utils"]
+    assert [package.name for package in packages] == [
+        "mineru",
+        "mineru-vl-utils",
+        "onnxruntime-directml",
+        "onnxruntime-windowsml",
+    ]
     assert all(package.location == "/site-packages" for package in packages)
 
 

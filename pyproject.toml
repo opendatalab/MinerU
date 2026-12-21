@@ -38,7 +38,7 @@ classifiers = [
     "Programming Language :: Python :: 3.14",
 ]
 dependencies = [
-    "docvortex>=0.8.13,<0.9",
+    "docvortex>=0.9.0,<0.10",
     "mineru[torch] ; sys_platform == 'darwin' and platform_machine == 'arm64'",
     "mineru-vl-utils>=2.1.0,<3",
     "mineru-llama-cpp>=0.2.1,<1",
@@ -69,7 +69,7 @@ dependencies = [
     "rich>=13.0.0",
     "jieba>=0.42.1",
     "onnx>=1.20.1,<2",
-    "onnxruntime-directml>=1.24.4,<2 ; sys_platform == 'win32' and (platform_machine == 'AMD64' or platform_machine == 'amd64' or platform_machine == 'x86_64')",
+    "onnxruntime-windowsml>=1.30.1,<2 ; sys_platform == 'win32' and (platform_machine == 'AMD64' or platform_machine == 'amd64' or platform_machine == 'x86_64')",
     "psutil>=5.9.8",
     "onnxruntime>=1.24.4,<2 ; sys_platform != 'win32' or (platform_machine != 'AMD64' and platform_machine != 'amd64' and platform_machine != 'x86_64')",
     "onnxruntime-ep-webgpu>=0.6.0,<1",

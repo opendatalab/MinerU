@@ -354,9 +354,11 @@ WebGPU 推导新阈值需要至少三台不同标签机器的完整五进程报�
 报告 schema v2 增加 backend/EP 字段；推导工具仍接受历史 v1 DML 报告。
 WebGPU 阈值为 `None` 时，需要校准的 auto 路径保留 `auto` 并临时使用 CPU；显式 `gpu` 和确认的独显不受此限制。
 
-## 安装
+## 安装 {#installation}
 
-Windows x64 安装 `onnxruntime-directml>=1.24.4,<2`，包中已包含 CPU provider。
+Windows x64 从 MinerU 4.5 和 DocVortex 0.9 起统一安装 `onnxruntime-windowsml>=1.30.1,<2`。
+该发行包提供 CPU 和 DirectML。MinerU 仍按模型显式创建会话，检测优先走同卡 WebGPU，
+不启用 Windows ML 的自动 EP 下载与调度。DocVortex 的 Magika 继续使用 CPU。
 其余平台（包括 macOS）使用 `onnxruntime>=1.24.4,<2`。
 
 各平台统一安装 `onnxruntime-ep-webgpu>=0.6.0,<1`，插件与已有的 ONNX Runtime 共用运行时。
@@ -378,21 +380,18 @@ MinerU 默认只在注册插件时过滤这两个库的 `MATStreamingSessionDele
 注册期间进程内的其他标准错误输出会延迟到注册结束后写回。若宿主在此期间启动继承标准错误的子进程，
 子进程后续的日志可能无法显示。可在启动宿主前设置 `OBJC_DEBUG_DUPLICATE_CLASSES=YES` 停用过滤并查看原始输出。
 
-已有环境从 CPU 包迁移时，先卸载 `onnxruntime`，再安装 DirectML，避免两个发行包覆盖同一模块。
+Windows x64 升级建议使用新虚拟环境。原地升级时，先移除旧环境中的 `onnxruntime-directml` 或
+`onnxruntime`，再一起安装 MinerU 4.5 和 DocVortex 0.9。若曾混装，请在卸载冲突包后重新安装
+`onnxruntime-windowsml`，恢复共享的 `onnxruntime` 模块文件。保留独立的 `onnxruntime-ep-webgpu` 插件。
 安装后用 `import onnxruntime; print(onnxruntime.__version__, onnxruntime.get_available_providers())` 检查实际能力。
+
+Windows x64 的 `onnxruntime-windowsml==1.30.1.202610302006` 在导入时可能输出
+`Init provider bridge failed`。实测的 CPython 3.14 wheel 没有附带 `onnxruntime_providers_shared.dll`。
+仅凭导入警告无法判断 GPU 是否生效。检查自动选卡日志和各模型的实际 provider，
+并保留后续的插件注册、会话创建和推理错误。不要从其他 ORT 发行包复制 DLL。
 
 文件识别使用 `mineru-magika>=1.0.3,<1.1.0`，Python 导入名仍为 `magika`，由 DocVortex 声明依赖。
 迁移已有环境时须先卸载旧 `magika`，再安装新发行包，避免两个包覆盖同一模块。
 
-2026-10-18 已使用 DocVortex 提交 `545570c4bffa2a668b7db03b5d3117e7a13faf8c` 完成
-Windows x64 的完整依赖安装、发行包身份、真实分类、rec 与文档解析验收。
-该提交的版本号仍为 `0.5.16`，当前 PyPI 同版本仍是旧依赖；因此验收使用固定提交构建的 wheel。
-在兼容版本发布到 PyPI 并更新最低版本前，源码安装应显式指定该提交：
-
-```powershell
-.\.venv\Scripts\uv.exe pip install --python .venv/Scripts/python.exe -e . "docvortex @ git+https://github.com/myhloli/DocVortex.git@545570c4bffa2a668b7db03b5d3117e7a13faf8c"
-.\.venv\Scripts\uv.exe pip check --python .venv/Scripts/python.exe
-```
-
 不能把两个 ORT 发行包或两个 Magika 发行包同时存在视为有效安装。
-版本、校验值、平台矩阵与实测结果见 [依赖验收报告](https://github.com/opendatalab/MinerU/blob/master/docs/archive/performance/onnx-dependency-validation.md)。
+旧版 DirectML 发行包的历史实测结果见 [依赖验收报告](https://github.com/opendatalab/MinerU/blob/master/docs/archive/performance/onnx-dependency-validation.md)。

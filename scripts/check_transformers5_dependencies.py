@@ -92,14 +92,15 @@ def check_backend_dependencies(selected: set[str], package: str, extra: str, pla
     checks = []
     if package == "mineru":
         # lxml 由 DocVortex 管理，不属于 MinerU 平台后端依赖。
-        runtime = "onnxruntime-directml" if platform == "windows" else "onnxruntime"
+        runtime = "onnxruntime-windowsml" if platform == "windows" else "onnxruntime"
         required = {runtime, "onnxruntime-ep-webgpu", "mineru-llama-cpp", "mineru-magika"}
         if extra in {"webui", "all"}:
             required.update({"mineru-webui", "gradio"})
         elif "mineru-webui" in selected:
             checks.append(f"unexpected WebUI dependency for {extra}")
-        other_runtime = "onnxruntime" if platform == "windows" else "onnxruntime-directml"
-        if other_runtime in selected:
+        # 这些发行包都提供 onnxruntime 模块，求解器不会自动排除混装。
+        runtimes = {"onnxruntime", "onnxruntime-directml", "onnxruntime-windowsml", "onnxruntime-gpu"}
+        for other_runtime in sorted((selected & runtimes) - {runtime}):
             checks.append(f"conflicting {other_runtime} dependency on {platform}")
         if "magika" in selected:
             checks.append("upstream magika conflicts with the mineru-magika module namespace")

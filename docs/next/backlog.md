@@ -28,6 +28,7 @@
 | D-11 | 质量评测语料、性能基线、可靠性指标、语言覆盖与公开路线图 | 待确定范围；旧 OQ-R 系列；历史性能结果只能证明其记录的版本和设备 |
 | D-12 | 第三方插件的本地 4.1 Tasks 集成验收及可导入工作流 | 待上游兼容证据；分别记录插件版本、云／本地模式和真实调用结果，不从旧截图推断兼容 |
 | D-13 | [4.5 迭代计划 · Basic PDF 双窗口调度](#basic-window-scheduling) | 已按所选设备自动开启。待补原生 Linux、低内存和真实长文档验证 |
+| D-14 | Windows 与 Linux 的 ONNX 推理路径统一 | 4.5 在 Windows x64 迁移到 [Windows ML + WebGPU](onnx-device.md#installation)，各厂商保留混合路径。后续固定运行时、权重和公式输入，优先解决 Intel 公式耗时和比较符误识别，复测 AMD 双窗口吞吐后再评估统一使用 WebGPU |
 
 ## 4.5 迭代计划 · Basic PDF 双窗口调度 {#basic-window-scheduling}
 
@@ -81,7 +82,7 @@ VLM 请求并发额度独立，详见[现有异步运行时](../native-async-ana
 
 **后续迭代。** Standard 暂保留本地阶段锁，仅评估等待 VLM 时提前准备下一窗。AMD 和 RTX 的 Standard、Advanced
 三文档全文对照中，VLM 调用覆盖整批用时的 93.7%–97.0%，缩小本地锁均未提速。Advanced、Flash、纯 CPU 维持现状。
-统一切换 Windows 到纯 WebGPU、独立 Session 并发、调整 ORT 约束均不纳入本轮。
+独立 Session 并发不纳入双窗口调度。Windows 运行时迁移和纯 WebGPU 评估单独跟踪，见 D-14。
 
 ## 证据与历史背景
 
