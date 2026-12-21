@@ -204,7 +204,7 @@ def test_encoder_tail_decodes_only_valid_rows(
         get_outputs=lambda: names,
         run=encode,
     )
-    decoder = SimpleNamespace(get_inputs=lambda: names, run=decode)
+    decoder = SimpleNamespace(get_providers=lambda: ["CPUExecutionProvider"], get_inputs=lambda: names, run=decode)
     monkeypatch.setattr(mfr, "resolve_model_device", Mock(return_value=RuntimeDevice(OnnxSelection())))
     monkeypatch.setattr(mfr, "ort_session", Mock(return_value=encoder))
     create_cpu = Mock(return_value=decoder)
@@ -553,3 +553,28 @@ def test_dml_secondary_adapter_owns_uploads(monkeypatch: pytest.MonkeyPatch) -> 
         assert decoder._device(np.zeros((1,) * rank, np.float16)) is output
         native[index].run_with_iobinding.assert_called_once_with(binding)
         binding.synchronize_outputs.assert_called_once()
+
+
+def test_pipeline_across_decoder_segments(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """真实 ORT 分段图跨批执行，模拟 DML 批宽，检查所有 token、终止符和末批补位。"""
+    source = _source(tmp_path / "mfr.onnx")
+    first, second = tmp_path / "encoder.onnx", tmp_path / "decoder.onnx"
+    assert onnx_graph.split_formula_model(source, first, second)
+    encoder = create_ort_session(str(first), intra_op_num_threads=1)
+    decoder = create_ort_session(str(second), intra_op_num_threads=1)
+    model = object.__new__(mfr.PPFormulaNetPlusMONNX)
+    model.session = SimpleNamespace(get_providers=lambda: ["DmlExecutionProvider"], run=encoder.run)
+    model._decoder_path = str(second)
+    model._decoder_session = decoder
+    model._kv_cast = None
+    model._cross_names = [item.name for item in encoder.get_outputs()]
+    model.input_name = encoder.get_inputs()[0].name
+    monkeypatch.setattr(model, "_preprocess", lambda value: value)
+    monkeypatch.setattr(model, "_decode_tokens", lambda row: row.tobytes().hex())
+    lengths = [1, 513, 1025, -1, 1537, 2049, 3000]
+    inputs = [np.full((1, 16, 1, 32), length, dtype=np.float32) for length in lengths]
+    expected = []
+    for start in range(0, len(inputs), 2):
+        tokens = model._run_batch(np.concatenate(inputs[start : start + 2]), 2)
+        expected.extend(row.tobytes().hex() for row in tokens)
+    assert model._infer_batch(inputs, 2) == expected

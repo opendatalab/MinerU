@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import math
 import threading
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any, List, Optional, Tuple
 
@@ -228,8 +230,8 @@ class PPFormulaNetPlusMONNX:
             feeds = dict(zip(self._cross_names, values, strict=True))
         return feeds
 
-    def _run_staged(self, inputs: np.ndarray, step: int) -> np.ndarray:
-        """半精度执行失败时释放会话并以 FP32 重试原批，CPU 解码异常直接传播。"""
+    def _prepare_staged(self, inputs: np.ndarray, step: int) -> dict[str, np.ndarray] | np.ndarray:
+        """在原锁内完成半精度推理和重试，返回 GPU 解码结果或交给 CPU 的缓存。"""
         feeds = None
         if self._kv_cast is not None or self.session is None or self._decoder_session is None:
             with self._encoder_lock:
@@ -250,13 +252,37 @@ class PPFormulaNetPlusMONNX:
                     self._load_cpu_decoder()
         if feeds is None:
             feeds = self._encode(inputs, step)
+        return feeds
+
+    def _can_pipeline(self) -> bool:
+        """按真实会话判断，只让 GPU 编码与独立的 CPU 解码重叠。"""
+        encoder = self.session
+        return (
+            self._decoder_path is not None
+            and self._gpu_decoder is None
+            and self._decoder_session is not None
+            and encoder is not None
+            and encoder.get_providers()[0] in {"DmlExecutionProvider", "WebGpuExecutionProvider"}
+            and self._decoder_session.get_providers() == ["CPUExecutionProvider"]
+        )
+
+    def _decode_cpu(self, feeds: dict[str, np.ndarray]) -> np.ndarray:
+        """CPU 解码异常交给调用方，不能触发编码器的精度回退。"""
         return self._decoder_session.run(None, feeds)[0]
+
+    @staticmethod
+    def _check_predictions(preds: np.ndarray, count: int) -> np.ndarray:
+        """串行和重叠执行均按补位前的有效行数校验结果。"""
+        if preds.ndim != 2 or preds.shape[0] != count:
+            raise ValueError("Formula ONNX output batch does not match input batch")
+        return preds
 
     def _run_batch(self, inputs: np.ndarray, step: int) -> np.ndarray:
         """在批次内完成设备分流和解码，返回后立即释放本批的交叉注意力缓存。"""
         count = len(inputs)
         if self._decoder_path is not None:
-            preds = self._run_staged(inputs, step)
+            prepared = self._prepare_staged(inputs, step)
+            preds = self._decode_cpu(prepared) if isinstance(prepared, dict) else prepared
         else:
             session = self.session
             if self.cpu_tail_enabled and count < CPU_BATCH_SIZE:
@@ -267,9 +293,7 @@ class PPFormulaNetPlusMONNX:
                         )
                     session = self._cpu_tail_session
             preds = session.run(None, {self.input_name: inputs})[0]
-        if preds.ndim != 2 or preds.shape[0] != count:
-            raise ValueError("Formula ONNX output batch does not match input batch")
-        return preds
+        return self._check_predictions(preds, count)
 
     def _infer_batch(self, crops: List[np.ndarray], batch_size: int = CPU_BATCH_SIZE) -> List[str]:
         """按原图面积排序，最多 8 张合批。分段 DML 仅补齐编码输入，按真实行数解码和回填。"""
@@ -290,14 +314,41 @@ class PPFormulaNetPlusMONNX:
         if not valid_inputs:
             return results
 
-        with tqdm(total=len(valid_inputs), desc="MFR Predict") as pbar:
+        with tqdm(total=len(valid_inputs), desc="MFR Predict") as pbar, ExitStack() as stack:
             step = min(CPU_BATCH_SIZE, max(1, batch_size))
-            for start in range(0, len(valid_inputs), step):
-                inputs = np.concatenate(valid_inputs[start : start + step], axis=0).astype(np.float32)
-                preds = self._run_batch(inputs, step)
+
+            def collect(start: int, preds: np.ndarray) -> None:
+                """仅调用线程按原下标回填文本并更新进度。"""
                 for offset, tokens in enumerate(preds):
                     results[valid_indices[start + offset]] = self._decode_tokens(tokens)
-                pbar.update(inputs.shape[0])
+                pbar.update(len(preds))
+
+            worker = None
+            if len(valid_inputs) > step and self._can_pipeline():
+                worker = stack.enter_context(ThreadPoolExecutor(max_workers=1, thread_name_prefix="mfr-cpu"))
+
+            pending = None
+            for start in range(0, len(valid_inputs), step):
+                inputs = np.concatenate(valid_inputs[start : start + step], axis=0).astype(np.float32)
+                if worker is None:
+                    collect(start, self._run_batch(inputs, step))
+                    continue
+
+                # 前一批解码与本批编码重叠。先取回前一批，再提交本批，避免缓存排队。
+                try:
+                    prepared = self._prepare_staged(inputs, step)
+                finally:
+                    if pending is not None:
+                        collect(start - step, self._check_predictions(pending.result(), step))
+                        pending = None
+                if isinstance(prepared, dict) and self._can_pipeline() and start + step < len(valid_inputs):
+                    pending = worker.submit(self._decode_cpu, prepared)
+                else:
+                    # 最后一批或编码器回退 CPU 后直接串行完成。
+                    worker = None
+                    preds = self._decode_cpu(prepared) if isinstance(prepared, dict) else prepared
+                    collect(start, self._check_predictions(preds, len(inputs)))
+                del prepared
 
         return results
 
