@@ -198,24 +198,27 @@ def test_layout_batch_keeps_independent_pages(
     model.session = Mock()
     model.session.get_providers.return_value = providers
     model.use_paddlex_filter_boxes = False
-    monkeypatch.setattr(model, "_preprocess_single_image", lambda image: (image, (10, 10)))
-    calls = []
+    model.imgsz = (5, 7)
+    model.rescale_factor = 1.0
+    batches: list[np.ndarray] = []
 
     def infer(pixels: np.ndarray, sizes: list[tuple[int, int]]) -> list[dict]:
         """用图像标记模拟各页不同的模型预测。"""
-        assert pixels.shape[0] == len(sizes)
-        calls.append(len(sizes))
+        assert pixels.shape == (len(sizes), 3, 5, 7)
+        assert pixels.dtype == np.float32 and pixels.flags.c_contiguous
+        batches.append(pixels)
         return [{"page": int(page.mean())} for page in pixels]
 
     monkeypatch.setattr(model, "_run_session", infer)
     monkeypatch.setattr(model, "_parse_prediction", lambda prediction, size: [prediction])
     monkeypatch.setattr(model, "_apply_layout_post_process", lambda result, image_size, use_paddlex_filter_boxes: result)
-    assert model.batch_predict([np.full((3, 8, 8), i) for i in (1, 2, 3)], batch_size=2) == [
+    assert model.batch_predict([np.full((10, 10, 3), i, dtype=np.uint8) for i in (1, 2, 3)], batch_size=2) == [
         [{"page": 1}],
         [{"page": 2}],
         [{"page": 3}],
     ]
-    assert calls == expected
+    assert [len(batch) for batch in batches] == expected
+    assert all(np.shares_memory(batches[0], batch) for batch in batches[1:])
 
 
 def test_seal_uses_poly_crops_and_keeps_variable_vertex_counts(monkeypatch: pytest.MonkeyPatch) -> None:

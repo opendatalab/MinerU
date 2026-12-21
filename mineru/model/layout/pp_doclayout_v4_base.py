@@ -95,9 +95,12 @@ def load_preprocess_config(model_dir: str) -> Dict:
 
 
 def preprocess_layout_image(
-    image: Image.Image | np.ndarray, size: tuple[int, int], rescale_factor: float
+    image: Image.Image | np.ndarray, size: tuple[int, int], rescale_factor: float, *, out: np.ndarray | None = None
 ) -> tuple[np.ndarray, tuple[int, int]]:
-    """按目标宽高用 Pillow Lanczos 缩放 RGB 页图，返回 CHW float32 像素及原图高宽。"""
+    """按目标宽高用 Pillow Lanczos 缩放 RGB 页图，返回 CHW float32 像素及原图高宽。
+
+    传入 out 时将归一化结果直接写入预分配的数组。
+    """
     if isinstance(image, np.ndarray) and image.ndim == 3 and image.shape[2] == 3 and image.dtype in (np.uint16, np.float32):
         # Pillow 仅对单通道支持这些位深，逐通道缩放以保留原有数值范围。
         original_size = image.shape[:2]
@@ -118,7 +121,7 @@ def preprocess_layout_image(
         if image.mode != "RGB":
             image = image.convert("RGB")
         resized = np.asarray(image.resize(size, Image.Resampling.LANCZOS)).transpose(2, 0, 1)
-    return np.multiply(resized, rescale_factor, dtype=np.float32, order="C"), original_size
+    return np.multiply(resized, rescale_factor, dtype=np.float32, order="C", out=out), original_size
 
 
 def label_to_color(label: str) -> Tuple[int, int, int]:

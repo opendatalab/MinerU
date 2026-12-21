@@ -69,12 +69,14 @@ class PPDocLayoutV4LayoutModelONNX(PPDocLayoutV4PostProcessor):
             [o.name for o in self.session.get_outputs()],
         )
 
-    def _preprocess_single_image(self, image: Union[np.ndarray, Image.Image]) -> Tuple[np.ndarray, Tuple[int, int]]:
+    def _preprocess_single_image(
+        self, image: Union[np.ndarray, Image.Image], *, out: np.ndarray | None = None
+    ) -> Tuple[np.ndarray, Tuple[int, int]]:
         """将 ONNX 的 BGR 数组转成 RGB，并把配置中的高宽换成 Pillow 所需的宽高。"""
         if isinstance(image, np.ndarray) and image.ndim == 3 and image.shape[2] in (3, 4):
             image = rgb_to_bgr(image)
         height, width = self.imgsz
-        return preprocess_layout_image(image, (width, height), self.rescale_factor)
+        return preprocess_layout_image(image, (width, height), self.rescale_factor, out=out)
 
     def _run_session(self, pixel_values: np.ndarray, target_sizes: Sequence[Tuple[int, int]]) -> List[Dict[str, np.ndarray]]:
         """拆分 V4 的六个输出，框已由导出图按 scale_factor 还原为原图像素。"""
@@ -160,18 +162,21 @@ class PPDocLayoutV4LayoutModelONNX(PPDocLayoutV4PostProcessor):
 
         use_filter = self.use_paddlex_filter_boxes if use_paddlex_filter_boxes is None else use_paddlex_filter_boxes
         results: List[List[Dict]] = []
+        # 同步推理结束后复用本次调用的输入缓冲区，避免逐页分配后再堆叠复制。
+        pixels = np.empty((min(batch_size, len(images)), 3, *self.imgsz), dtype=np.float32)
         with tqdm(total=len(images), desc="Layout Predict") as pbar:
             for start in range(0, len(images), batch_size):
-                prepared = [self._preprocess_single_image(image) for image in images[start : start + batch_size]]
-                pixels = np.stack([item[0] for item in prepared], axis=0)
-                sizes = [item[1] for item in prepared]
-                predictions = self._run_session(pixels, sizes)
+                sizes = []
+                for index, image in enumerate(images[start : start + batch_size]):
+                    _, size = self._preprocess_single_image(image, out=pixels[index])
+                    sizes.append(size)
+                predictions = self._run_session(pixels[: len(sizes)], sizes)
                 for prediction, image_size in zip(predictions, sizes):
                     layout_res = self._parse_prediction(prediction, image_size)
                     results.append(
                         self._apply_layout_post_process(layout_res, image_size=image_size, use_paddlex_filter_boxes=use_filter)
                     )
-                pbar.update(len(prepared))
+                pbar.update(len(sizes))
         return results
 
 
