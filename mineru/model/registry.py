@@ -27,7 +27,7 @@ MINERU_4_MODELS_TORCH = ModelRepo(
         "ocr_det": "OCR/paddleocr/ch_PP-OCRv6_tiny_det_infer.safetensors",
         "table_det": "OCR/paddleocr/ch_PP-OCRv6_small_det_infer.safetensors",
         "ocr_rec": "OCR/paddleocr/ch_PP-OCRv6_small_rec_infer.safetensors",
-        "seal_det": "OCR/paddleocr/seal_PP-OCRv4_det_infer.pth",
+        "seal_det": "OCR/paddleocr/seal_PP-OCRv4_det_infer.safetensors",
         "lynxtsr_splitter": "Table/LynxTSR/eyes_splitter.onnx",
         "lynxtsr_head": "Table/LynxTSR/head.onnx",
         "unet_structure": "Table/unet.onnx",

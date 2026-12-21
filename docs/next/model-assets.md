@@ -20,7 +20,9 @@ ARM Mac 默认 Torch MPS + llama；Linux/Windows 基础包默认 ONNX + llama，
 保留原来的 `model.base_dir`。显式下载和推理首次加载时，MinerU 先检查 4.5 目录，再从同一根目录下对应的
 `MinerU-4_models_onnx` 或 `MinerU-4_models_torch` 复用文件，最后只下载仍然缺失的部分。
 迁移或下载时，4.5 按客户端内置清单核对文件大小和 SHA-256，再将验证通过的文件独立写入新目录。原有目录、完成标记和旧版客户端不受影响。
-4.4.6 完整缓存只需补齐 PP-DocLayoutV4、Small Det 和 LynxTSR。两个后端分别使用各自的公式配置。
+从 4.4.6 完整缓存升级时，两个后端都需补齐 PP-DocLayoutV4、Small Det 和 LynxTSR。
+Torch 还需下载印章检测权重 `seal_PP-OCRv4_det_infer.safetensors`，ONNX 继续复用 `seal_PP-OCRv4_det_infer.onnx`。
+两个后端分别使用各自的公式配置。
 
 在 `model.source=local` 下，推理也可以离线复用和派生，资源不足会列出具体缺口。
 推理加载、托管服务预检和 `models show` 只检查已发布文件的类型和大小。怀疑文件内容损坏时，

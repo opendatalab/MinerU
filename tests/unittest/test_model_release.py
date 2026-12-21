@@ -144,9 +144,14 @@ def test_unknown_monolith_only_fetches_missing_release_file(legacy_pair: Path, m
 def test_legacy_bundle_only_downloads_new_groups(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, legacy_pair: Path, repo: download.ModelRepo
 ) -> None:
-    """模拟 4.4.6 缓存，显式整仓下载只请求版面、表格检测和 LynxTSR。"""
+    """从 4.4.6 升级时只下载新增资源，印章检测仅 Torch 需重新下载。"""
     files = _release.manifest(repo.name)
     extra = [name for name in files if name.startswith(("Layout/", "Table/LynxTSR/")) or "_small_det_" in name]
+    if repo is TORCH:
+        extra.append(repo.seal_det.relative_path)
+        legacy_seal = tmp_path / repo.legacy_name / "OCR/paddleocr/seal_PP-OCRv4_det_infer.pth"
+        legacy_seal.parent.mkdir(parents=True, exist_ok=True)
+        legacy_seal.write_bytes(b"x")
     for name in files:
         if name in extra or (repo is ONNX and name.startswith("MFR/")):
             continue

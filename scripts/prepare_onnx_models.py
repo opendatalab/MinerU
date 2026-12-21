@@ -18,7 +18,7 @@ from typing import Any
 from huggingface_hub import hf_hub_download, snapshot_download
 
 TORCH_REPO = "opendatalab/MinerU-4.5_models_torch"
-TORCH_REVISION = "ce13e5c26185ed4669bd5f0bbef3c12aa584e792"
+TORCH_REVISION = "c4b75dde2dec621e1af526c49a86648b086e0e0c"
 LEGACY_REPO = "opendatalab/MinerU-4_models_onnx"
 LEGACY_REVISION = "c130d4f2d48b40553626ceff2d225f07a5032cbc"
 SOURCES = (
@@ -90,6 +90,7 @@ def export_seal(weight: Path, destination: Path) -> dict[str, Any]:
     import numpy as np
     import onnxruntime as ort
     import torch
+    from safetensors.torch import load_file
 
     from mineru.model._internal.pytorchocr.infer.pytorchocr_utility import get_arch_config
     from mineru.model._internal.pytorchocr.modeling.architectures.base_model import BaseModel
@@ -97,7 +98,7 @@ def export_seal(weight: Path, destination: Path) -> dict[str, Any]:
     torch.set_num_threads(2)
     torch.manual_seed(0)
     net = BaseModel(get_arch_config(str(weight))).eval()
-    net.load_state_dict(torch.load(weight, map_location="cpu", weights_only=True), strict=True)
+    net.load_state_dict(load_file(str(weight), device="cpu"), strict=True)
     for module in list(net.modules()):
         if hasattr(module, "rep"):
             module.rep()
@@ -217,7 +218,7 @@ def prepare(output_dir: Path) -> Path:
     rec_config = yaml.safe_load((repo_dir / MINERU_4_MODELS_ONNX.paths["ocr_rec_config"]).read_text())
     chars = PPOCRV6_DICT_PATH.read_text(encoding="utf-8").splitlines()
     assert rec_config["PostProcess"]["character_dict"] == chars
-    seal_weight_relative = "OCR/paddleocr/seal_PP-OCRv4_det_infer.pth"
+    seal_weight_relative = MINERU_4_MODELS_TORCH.paths["seal_det"]
     seal_target = MINERU_4_MODELS_ONNX.paths["seal_det"]
     seal_validation = export_seal(full_dir / seal_weight_relative, repo_dir / seal_target)
     seal_config = {

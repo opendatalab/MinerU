@@ -47,9 +47,9 @@
       "sha256": "cae3c88d2a9902fd0293e6b17990428f54bfa7ec98f800a4368e95423a754d16"
     },
     {
-      "path": "OCR/paddleocr/seal_PP-OCRv4_det_infer.pth",
-      "size": 14506268,
-      "sha256": "a7777ca66448ab90948ce5a3257e4c959d6eacf0489fbadd5133dbe8f89662ae"
+      "path": "OCR/paddleocr/seal_PP-OCRv4_det_infer.safetensors",
+      "size": 14402056,
+      "sha256": "cf82892e710ecc8d6093f13478a72a41605c861e594ec6a49f7fefa9215236f2"
     },
     {
       "path": "Table/LynxTSR/eyes_splitter.onnx",
