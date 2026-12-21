@@ -227,6 +227,10 @@ DirectML 尾批编码补零至指定批宽（默认 8），WebGPU 和 CPU 编码
 
 ### 会话执行与回退
 
+MinerU 在 Windows 创建 DirectML 会话前将进程内 ORT 默认日志等级设为 3（Error）。
+同一进程中使用 ORT 默认日志的组件都会屏蔽警告（包括 `ep.dmlexecutionprovider.device_id` 重复设置），
+保留错误和致命错误。此设置无法屏蔽导入 ONNX Runtime 时已输出的警告。
+
 每个 DML 会话的 `run` 都串行化，不依赖宿主是否打开全局推理锁。
 WebGPU 的所有会话创建和 `run` 共用进程内锁，因为多个会话共享 Dawn 状态；CPU 会话不使用此锁。
 参见 [上游并发问题](https://github.com/microsoft/onnxruntime/issues/32561)。

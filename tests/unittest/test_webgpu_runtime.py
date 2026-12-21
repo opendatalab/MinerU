@@ -254,10 +254,16 @@ def test_windows_det_checks_vulkan_luid_before_webgpu(monkeypatch: pytest.Monkey
     attach = Mock()
     monkeypatch.setattr(onnx, "attach_webgpu_provider", attach)
     monkeypatch.setattr(onnx.ort, "get_available_providers", lambda: ["DmlExecutionProvider"])
+    set_severity = Mock()
+    monkeypatch.setattr(onnx.ort, "set_default_logger_severity", set_severity)
 
     def create(path: str, **kwargs: object) -> SimpleNamespace:
         """按实际请求的 EP 返回会话，保留真实的路由和 Vulkan 过滤逻辑。"""
         provider = "DmlExecutionProvider" if "providers" in kwargs else webgpu.WEBGPU_PROVIDER
+        if provider == "DmlExecutionProvider":
+            set_severity.assert_called_once_with(3)
+        else:
+            set_severity.assert_not_called()
         return SimpleNamespace(get_providers=lambda: [provider], disable_fallback=Mock())
 
     monkeypatch.setattr(onnx.ort, "InferenceSession", create)

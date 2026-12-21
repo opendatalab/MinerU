@@ -190,6 +190,9 @@ def create_ort_session(
             return WebGPUSession(session)
     if adapter is not None:
         with execution_lock():
+            if sys.platform == "win32":
+                # Windows ML 通过 ORT 默认日志报告 DML 设备号重复设置，单个会话的日志等级对此无效。
+                ort.set_default_logger_severity(3)
             session = ort.InferenceSession(model_path, sess_options=opts, providers=providers)
             if session.get_providers()[0] != "DmlExecutionProvider":
                 raise RuntimeError("Requested DML session fell back to CPU during initialization")
