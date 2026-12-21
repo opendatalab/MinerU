@@ -6,8 +6,12 @@ from __future__ import annotations
 import asyncio
 import inspect
 import os
+from collections import deque
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from dataclasses import dataclass
+from functools import partial
 from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
@@ -28,8 +32,14 @@ from loguru import logger
 from ....config import get_config
 from ....utils.timing import stage_timer
 
-from ....model.runtime.execution import complete_intermediate_window, local_model_stage
-from ....utils.async_utils import drain_future, run_sync
+from ....model.runtime.execution import (
+    basic_model_lock,
+    basic_window_device,
+    basic_window_slot,
+    complete_intermediate_window,
+    local_model_stage,
+)
+from ....utils.async_utils import drain_future, run_sync, sync_stop_event
 from ....model.runtime.memory import trim_process_heap
 from ..contracts import AnalyzeEffort
 from .constants import (
@@ -41,6 +51,8 @@ from .constants import (
 )
 from .images import (
     get_document_render_session,
+    get_load_images_auto_upscale,
+    get_load_images_dpi,
     get_load_images_threads,
     get_load_images_timeout,
     load_images_from_pdf_bytes_range,
@@ -59,6 +71,7 @@ from .visual_containers import supplement_missing_image_block_containers as _sup
 if TYPE_CHECKING:
     from ....model.layout.pp_doclayout_v4 import PPDocLayoutV4LayoutModel
     from ....model.layout.pp_doclayout_v4_onnx import PPDocLayoutV4LayoutModelONNX
+    from ....model.runtime.device_types import RuntimeDevice
     from ....model.runtime.hybrid import HybridLocalModelContext
     from .rectify import RectifiedGeometry
 
@@ -255,7 +268,7 @@ def _process_text_and_formulas(
             raise ValueError("High/Xhigh TXT requires window inline recognition results")
         images_formula_list = recognized_inline_formulas
     elif mfr_enable and any(mfd_res):
-        with stage_timer("pdf.formulas"):
+        with basic_model_lock("formula"), stage_timer("pdf.formulas"):
             images_formula_list = local_model_context.mfr_model.batch_predict(
                 mfd_res,
                 np_images,
@@ -266,7 +279,7 @@ def _process_text_and_formulas(
     inline_formula_list, display_formula_list = _split_formula_results(images_formula_list)
     if effort == "medium":
         # 表格解析必须早于正文行填充，确保表内图片和行内公式只由表格模型消费一次。
-        with stage_timer("pdf.table_recognition"):
+        with basic_model_lock("table"), stage_timer("pdf.table_recognition"):
             _apply_medium_table_recognition(
                 local_model_context,
                 model_list,
@@ -281,7 +294,7 @@ def _process_text_and_formulas(
             images_pil_list,
         )
         # 使用ocr识别行间公式标号
-        with stage_timer("pdf.formula_numbers"):
+        with basic_model_lock("rec"), stage_timer("pdf.formula_numbers"):
             _apply_medium_formula_number_ocr(
                 local_model_context,
                 model_list,
@@ -488,7 +501,7 @@ def _prepare_pdf_window(
         np_images = [np.asarray(pil_image).copy() for pil_image in images_pil_list]
         if rectified_pages is None:
             rectified_pages = {}
-        with stage_timer("pdf.layout"):
+        with basic_model_lock("layout"), stage_timer("pdf.layout"):
             images_layout_res = _predict_window_layout_and_rectify(
                 local_model_context.layout_model,
                 images_list,
@@ -512,7 +525,7 @@ def _prepare_pdf_window(
                 table_layout = [page if i in joint_pages else [] for i, page in enumerate(images_layout_res)]
             table_items = _collect_table_items(table_layout, np_images, use_ocr_crop=effort in {"flash", "medium"})
             if table_items:
-                with stage_timer("pdf.table_orientation"):
+                with basic_model_lock("table"), stage_timer("pdf.table_orientation"):
                     table_detections = _apply_table_orientations(
                         table_items,
                         parse_mode,
@@ -701,7 +714,7 @@ def _finish_pdf_window(
     if effort in {"medium", "high", "xhigh"}:
         local_pages = sorted(state.joint_pages) if effort == "xhigh" else range(len(window_model_list))
         if local_pages:
-            with stage_timer("pdf.seals"):
+            with basic_model_lock("seal"), stage_timer("pdf.seals"):
                 _apply_seal_ocr(
                     local_model_context, [window_model_list[i] for i in local_pages], [np_images[i] for i in local_pages]
                 )
@@ -1045,6 +1058,90 @@ def _process_flash_txt(document: PDFDocument) -> list[list[dict[str, Any]]]:
     return model_list
 
 
+def _process_basic_windows(
+    file_bytes: bytes,
+    document: PDFDocument,
+    windows: list[_ProcessingWindow],
+    decision: RuntimeDevice,
+    hybrid_model: HybridLocalModelContext,
+    image_analysis: bool,
+    rectified_pages: dict[int, RectifiedGeometry] | None,
+) -> list[list[dict[str, Any]]]:
+    """在已有分窗内滚动执行，最早一窗归并前不提交第三窗。"""
+    from docvortex.document.pdf.raster import estimate_page_image_bytes
+
+    stop = sync_stop_event()
+    page_count = document.page_count
+    dpi, upscale = get_load_images_dpi(), get_load_images_auto_upscale()
+    pages: list[list[dict[str, Any]]] = []
+
+    def estimate(window: _ProcessingWindow) -> int:
+        """仅调度线程读取原文档的尺寸缓存，采用与实际渲染相同的放大策略。"""
+        return sum(
+            estimate_page_image_bytes(document.page_size(i), dpi, auto_upscale=upscale)
+            for i in range(window.start, window.end + 1)
+        )
+
+    def run(window: _ProcessingWindow, image_bytes: int) -> tuple[list[list[dict[str, Any]]], dict[int, RectifiedGeometry]]:
+        """独立持有窗口 PDF、渲染会话与矫正结果，归还名额前关闭全部临时资源。"""
+        geometry: dict[int, RectifiedGeometry] = {}
+        with basic_window_slot(decision, stop, image_bytes) as admitted:
+            if not admitted or stop.is_set():
+                return [], {}
+            try:
+                with PDFDocument(file_bytes) as handle:
+                    result = _process_pdf_window(
+                        file_bytes,
+                        handle,
+                        window,
+                        page_count=page_count,
+                        effort="medium",
+                        parse_mode="ocr",
+                        image_analysis=image_analysis,
+                        hybrid_model=hybrid_model,
+                        vlm_predictor=None,
+                        rectified_pages=geometry,
+                    )
+                return result, geometry
+            finally:
+                trim_process_heap()
+
+    def merge(result: tuple[list[list[dict[str, Any]]], dict[int, RectifiedGeometry]]) -> None:
+        """只在调度线程按页序写入文档级容器。"""
+        blocks, geometry = result
+        pages.extend(blocks)
+        if rectified_pages is not None:
+            rectified_pages.update(geometry)
+
+    if len(windows) == 1:
+        merge(run(windows[0], estimate(windows[0])))
+    else:
+        initializer = None
+        if decision.model_device == "cuda":
+            # 未编号的 cuda 依赖线程当前卡，复制 ContextVar 不能传播这个索引。
+            import torch
+
+            initializer = partial(torch.cuda.set_device, torch.cuda.current_device())
+        with ThreadPoolExecutor(max_workers=2, thread_name_prefix="mineru-basic", initializer=initializer) as pool:
+            pending = deque()
+            try:
+                for window in windows:
+                    if len(pending) == 2:
+                        merge(pending.popleft().result())
+                    if stop.is_set():
+                        break
+                    pending.append(pool.submit(copy_context().run, run, window, estimate(window)))
+                for future in pending:
+                    merge(future.result())
+            except BaseException:
+                # 先通知等待名额的同文档窗口，再由线程池等待在途工作退出。
+                stop.set()
+                raise
+    if stop.is_set():
+        raise asyncio.CancelledError
+    return pages
+
+
 def process_pdf_windows(
     file_bytes: bytes,
     document: PDFDocument,
@@ -1066,6 +1163,13 @@ def process_pdf_windows(
     configured_window_size = _configured_window_size(default=64)
     windows = _build_processing_windows(page_count, configured_window_size)
     _log_processing_window_plan(page_count, configured_window_size, len(windows))
+
+    if windows and effort == "medium" and parse_mode == "ocr" and hybrid_model is not None:
+        decision = basic_window_device()
+        if decision is not None and decision.model_device == hybrid_model.device:
+            return _process_basic_windows(
+                file_bytes, document, windows, decision, hybrid_model, image_analysis, rectified_pages
+            )
 
     for window in windows:
         try:

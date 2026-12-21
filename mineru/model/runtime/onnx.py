@@ -3,7 +3,6 @@
 
 import os
 import sys
-import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -69,10 +68,10 @@ class _SerializedSession:
 
 
 class DirectMLSession(_SerializedSession):
-    """DML requires serialization within each session."""
+    """混用 DML 和 WebGPU 时共享原生执行锁，允许公式解码嵌套进入上传会话。"""
 
     def __init__(self, session: ort.InferenceSession) -> None:
-        super().__init__(session, threading.Lock())
+        super().__init__(session, execution_lock())
 
 
 class WebGPUSession(_SerializedSession):
@@ -190,13 +189,14 @@ def create_ort_session(
                 raise RuntimeError("Requested WebGPU session fell back to CPU during initialization")
             session.disable_fallback()
             return WebGPUSession(session)
-    session = ort.InferenceSession(model_path, sess_options=opts, providers=providers)
     if adapter is not None:
-        if session.get_providers()[0] != "DmlExecutionProvider":
-            raise RuntimeError("Requested DML session fell back to CPU during initialization")
-        session.disable_fallback()
-        return DirectMLSession(session)
-    return session
+        with execution_lock():
+            session = ort.InferenceSession(model_path, sess_options=opts, providers=providers)
+            if session.get_providers()[0] != "DmlExecutionProvider":
+                raise RuntimeError("Requested DML session fell back to CPU during initialization")
+            session.disable_fallback()
+            return DirectMLSession(session)
+    return ort.InferenceSession(model_path, sess_options=opts, providers=providers)
 
 
 def ort_session(

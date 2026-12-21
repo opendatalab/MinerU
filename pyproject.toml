@@ -70,7 +70,7 @@ dependencies = [
     "jieba>=0.42.1",
     "onnx>=1.20.1,<2",
     "onnxruntime-directml>=1.24.4,<2 ; sys_platform == 'win32' and (platform_machine == 'AMD64' or platform_machine == 'amd64' or platform_machine == 'x86_64')",
-    "psutil>=5.9.8 ; sys_platform == 'win32' and (platform_machine == 'AMD64' or platform_machine == 'amd64' or platform_machine == 'x86_64')",
+    "psutil>=5.9.8",
     # macOS 上 ORT 1.31.1、1.32.0 与 WebGPU 0.6.0 注册了同名的 Objective-C 类。
     "onnxruntime>=1.24.4,<=1.30.0 ; sys_platform == 'darwin'",
     "onnxruntime>=1.24.4,<2 ; sys_platform != 'darwin' and (sys_platform != 'win32' or (platform_machine != 'AMD64' and platform_machine != 'amd64' and platform_machine != 'x86_64'))",

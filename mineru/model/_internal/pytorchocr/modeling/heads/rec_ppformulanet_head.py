@@ -1137,7 +1137,10 @@ class PPFormulaNet_Head(UniMERNetHead):
             for index, rows in enumerate(active.split(_TAIL_BATCH_SIZE)):
                 # 仅 MPS 多子批之间归还上一子批的闲置分配，不在逐 token 循环中清缓存。
                 if index and tokens.device.type == "mps":
-                    torch.mps.empty_cache()
+                    from .....runtime.execution import in_basic_window
+
+                    if not in_basic_window():
+                        torch.mps.empty_cache()
                 last = max(last, self._decode_tail(encoder_outputs, projected, tokens, cache, rows))
         return tokens[:, :initial_length + last * step].contiguous()
 

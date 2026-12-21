@@ -156,6 +156,7 @@ mineru-kit vlm-server --engine auto --port 30000
 - `MINERU_API_ENABLE_FASTAPI_DOCS`：是否为 V1 API Server 启用 `/docs`、`/openapi.json` 和 `/redoc`，默认 `true`。
 - `MINERU_PDF_RENDER_TIMEOUT` / `MINERU_PDF_RENDER_THREADS`：PDF 渲染超时和 worker 数量。
 - `MINERU_PROCESSING_WINDOW_SIZE`：大文档处理窗口大小。Flash 原生文本路径仅渲染有视觉块的页面，仍遵守该窗口边界、渲染超时和 worker 配置，并按 32 MiB 像素预算进一步分批。OCR 和其他档位保持整窗口渲染。
+- `MINERU_MAX_CONCURRENT_WINDOWS` 控制 Basic PDF OCR 的并发窗口数。默认 `auto` 在 Windows 和 Linux 选中 NVIDIA 或 AMD GPU、macOS 选中 Torch MPS 时允许同时处理两窗。`1` 关闭双窗口，`2` 允许支持的 GPU 尝试双窗口。MPS 双窗口需要至少 16 GiB 统一内存。可用内存不足时逐窗处理，CPU 始终沿用原调度。单份长文档和多个任务共用同一进程内的设备名额。
 - `MINERU_MALLOC_TRIM`：默认关闭；仅 `1/true/yes/on` 启用，忽略大小写和首尾空白。Linux 上可用时，在推理窗口及 PDF 文档清理后尝试归还当前进程的 glibc 空闲堆页；Flash 原生路径仅在文档结束时尝试。其他平台或缺少符号时为空操作，不释放存活对象、GPU 显存或渲染子进程内存。参见[内存压测方法](./pdf_memory.md)。
 - `MINERU_MODEL_ONNX_DEVICE`：4.1 ONNX 设备选择 `auto/cpu/gpu`，覆盖文件配置；Torch 与 VLM 独立配置。
 - `MINERU_INTRA_OP_NUM_THREADS` 和 `MINERU_INTER_OP_NUM_THREADS` 分别设置每个 ONNX 会话的算子内和算子间线程数，包括 GPU 会话中的 CPU 算子。通常默认为 `4` 和 `1`。在至少有 12 个可用 CPU 核心的 Apple Silicon Mac 上，若表内 OCR 使用 Torch MPS，UNet 和 LynxTSR 切分模型默认使用 `8` 个算子内线程并关闭线程空转，合并头仍为 `4`。显式指定算子内线程数可跳过这项自动优化。显式正数参数或会话线程配置优先于环境变量。环境变量缺失、非整数或非正数时使用默认值。这些设置不限制进程总线程数，也不会自动检测容器 CPU 配额。
