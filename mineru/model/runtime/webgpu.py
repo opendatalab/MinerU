@@ -4,10 +4,11 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass, field, replace
 import os
 import sys
+from tempfile import TemporaryFile
 import threading
 from typing import TYPE_CHECKING
 
@@ -66,6 +67,43 @@ def execution_lock() -> threading.RLock:
     return _lock
 
 
+@contextmanager
+def _filter_macos_registration_warning() -> Iterator[None]:
+    """仅在首次注册期间过滤 ORT 和 WebGPU 共同链接的遥测类重名提示，保留其他原生诊断。"""
+    if sys.platform != "darwin" or os.environ.get("OBJC_DEBUG_DUPLICATE_CLASSES") == "YES":
+        yield
+        return
+
+    # Objective-C 直接写入进程的 fd 2。仅在 WebGPU 锁内短暂收集，注册结束立即恢复。
+    with ExitStack() as stack:
+        try:
+            inheritable = os.get_inheritable(2)
+            saved_stderr = os.dup(2)
+            stack.callback(os.close, saved_stderr)
+            captured = stack.enter_context(TemporaryFile())
+            os.dup2(captured.fileno(), 2, inheritable=inheritable)
+        except OSError:
+            # 宿主关闭了 stderr 或没有可写临时目录时，照常注册插件。
+            yield
+            return
+        try:
+            yield
+        finally:
+            os.dup2(saved_stderr, 2, inheritable=inheritable)
+            # 管道读端可能已关闭，回放失败不能覆盖插件的注册结果或原始异常。
+            with suppress(OSError), os.fdopen(saved_stderr, "wb", closefd=False) as stderr:
+                captured.seek(0)
+                for line in captured:
+                    if (
+                        line.startswith(b"objc[")
+                        and b"]: Class MATStreamingSessionDelegate is implemented in both " in line
+                        and b"onnxruntime_pybind11_state.so" in line
+                        and b"libonnxruntime_providers_webgpu.dylib" in line
+                    ):
+                        continue
+                    stderr.write(line)
+
+
 def _devices() -> list[ort.OrtEpDevice]:
     """Register once in this process; keep native EP handles local to this call."""
     import onnxruntime as ort
@@ -73,7 +111,9 @@ def _devices() -> list[ort.OrtEpDevice]:
 
     global _registered_pid
     if _registered_pid != os.getpid():
-        ort.register_execution_provider_library(WEBGPU_PROVIDER, plugin.get_library_path())
+        library = plugin.get_library_path()
+        with _filter_macos_registration_warning():
+            ort.register_execution_provider_library(WEBGPU_PROVIDER, library)
         _registered_pid = os.getpid()
     return [
         ep

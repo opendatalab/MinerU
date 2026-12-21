@@ -353,9 +353,7 @@ WebGPU 阈值为 `None` 时，需要校准的 auto 路径保留 `auto` 并临时
 ## 安装
 
 Windows x64 安装 `onnxruntime-directml>=1.24.4,<2`，包中已包含 CPU provider。
-macOS 安装 `onnxruntime>=1.24.4,<=1.30.0`，其他平台使用 `onnxruntime>=1.24.4,<2`。
-macOS 上实测 ORT 1.31.1 和 1.32.0 注册 WebGPU 0.6.0 时会触发 Objective-C 类重名警告。
-若已有环境的 ORT 超过上限，MPS 表格路径会跳过插件注册并使用 CPU 执行结构模型。
+其余平台（包括 macOS）使用 `onnxruntime>=1.24.4,<2`。
 
 各平台统一安装 `onnxruntime-ep-webgpu>=0.6.0,<1`，插件与已有的 ONNX Runtime 共用运行时。
 实际安装取决于上游是否为目标系统提供 wheel。0.6.0 的 macOS 插件需要 Apple Silicon 和 macOS 14 或更新版本。
@@ -369,6 +367,12 @@ Linux 还需系统提供 `libvulkan.so.1` 和可用的 GPU Vulkan 驱动。使�
 插件注册前，`ort.get_available_providers()` 不一定列出 WebGPU。Windows 上可查看 `ONNX session ready` 日志，
 核对 `ocr_det`、`table_det` 和 `seal_det` 的首选 provider 是否为 `WebGpuExecutionProvider`。在使用 MPS 的 Mac 上，
 可通过同一日志核对 `unet` 和 `lynxtsr_splitter`。
+
+在 macOS 上，部分 ORT 和 WebGPU 插件版本会同时加载同名的 Objective-C 遥测类
+（[上游问题 #34746](https://github.com/microsoft/onnxruntime/issues/34746)）。
+MinerU 默认只在注册插件时过滤这两个库的 `MATStreamingSessionDelegate` 重名提示。
+注册期间进程内的其他标准错误输出会延迟到注册结束后写回。若宿主在此期间启动继承标准错误的子进程，
+子进程后续的日志可能无法显示。可在启动宿主前设置 `OBJC_DEBUG_DUPLICATE_CLASSES=YES` 停用过滤并查看原始输出。
 
 已有环境从 CPU 包迁移时，先卸载 `onnxruntime`，再安装 DirectML，避免两个发行包覆盖同一模块。
 安装后用 `import onnxruntime; print(onnxruntime.__version__, onnxruntime.get_available_providers())` 检查实际能力。

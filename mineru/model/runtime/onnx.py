@@ -12,7 +12,6 @@ from typing import Any
 
 import onnxruntime as ort
 from loguru import logger
-from packaging.version import Version
 
 from ...config import get_config
 from .cpu_threads import effective_cpu_count
@@ -371,9 +370,6 @@ def table_ort_session(
             return ort_session(model_path, model_kind=model_kind, sess_options=opts)
         if mps_table and device == "auto":
             try:
-                # 旧环境可能尚未同步依赖，在注册插件前避开原生类冲突。
-                if Version(ort.__version__) > Version("1.30.0"):
-                    raise RuntimeError(f"macOS WebGPU requires onnxruntime<=1.30.0, found {ort.__version__}")
                 adapter = select_webgpu_device(discover_webgpu_devices())
                 if adapter is None:
                     raise RuntimeError("No WebGPU device available")

@@ -283,7 +283,8 @@ def test_table_threads_follow_model_device(
         ("mps:0", True, "auto", "1.29.0", True),
         ("mps", True, "cpu", "1.30.0", False),
         ("mps", True, "cuda", "1.30.0", False),
-        ("mps", True, "auto", "1.31.1", False),
+        ("mps", True, "auto", "1.31.1", True),
+        ("mps", True, "auto", "1.32.0", True),
         ("mps", False, "auto", "1.30.0", False),
         ("cpu", True, "auto", "1.30.0", False),
     ],
@@ -323,7 +324,6 @@ def test_mps_webgpu_failure_preserves_cpu_settings(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(onnx, "effective_cpu_count", lambda: 12)
     monkeypatch.setattr(onnx, "is_mac_environment", lambda: True)
     monkeypatch.setattr(onnx, "is_apple_silicon_cpu", lambda: True)
-    monkeypatch.setattr(onnx.ort, "__version__", "1.30.0")
     monkeypatch.setattr(onnx.ort, "get_available_providers", lambda: ["CPUExecutionProvider"])
     adapter = onnx.WebGPUDevice(0x106B, 0)
     discover = Mock(

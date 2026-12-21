@@ -48,17 +48,17 @@ def test_webgpu_dependency_is_shared_by_all_platforms() -> None:
 
 
 @pytest.mark.parametrize(
-    ("platform", "machine", "runtime", "maximum"),
+    ("platform", "machine", "runtime"),
     [
-        ("darwin", "arm64", "onnxruntime", "<=1.30.0"),
-        ("linux", "x86_64", "onnxruntime", "<2"),
-        ("linux", "aarch64", "onnxruntime", "<2"),
-        ("win32", "AMD64", "onnxruntime-directml", "<2"),
-        ("win32", "ARM64", "onnxruntime", "<2"),
+        ("darwin", "arm64", "onnxruntime"),
+        ("linux", "x86_64", "onnxruntime"),
+        ("linux", "aarch64", "onnxruntime"),
+        ("win32", "AMD64", "onnxruntime-directml"),
+        ("win32", "ARM64", "onnxruntime"),
     ],
 )
-def test_onnx_runtime_by_platform(platform: str, machine: str, runtime: str, maximum: str) -> None:
-    """每个平台只安装一个 ORT 发行包，只有 macOS 限制 WebGPU 插件的宿主版本。"""
+def test_onnx_runtime_by_platform(platform: str, machine: str, runtime: str) -> None:
+    """每个平台只安装一个 ORT 发行包，版本范围保持一致。"""
     pyproject = Path(__file__).resolve().parents[2] / "pyproject.toml"
     dependencies = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]["dependencies"]
     environment = {"sys_platform": platform, "platform_machine": machine}
@@ -67,7 +67,7 @@ def test_onnx_runtime_by_platform(platform: str, machine: str, runtime: str, max
         for req in map(Requirement, dependencies)
         if req.name in {"onnxruntime", "onnxruntime-directml"} and (req.marker is None or req.marker.evaluate(environment))
     ]
-    assert active == [(runtime, SpecifierSet(f">=1.24.4,{maximum}"))]
+    assert active == [(runtime, SpecifierSet(">=1.24.4,<2"))]
 
 
 @pytest.mark.parametrize(

@@ -3,6 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, replace
 import json
+import os
 from pathlib import Path
 import sys
 import threading
@@ -93,6 +94,71 @@ def test_registration_failure_can_be_retried(monkeypatch: pytest.MonkeyPatch) ->
         with pytest.raises(OSError, match="libvulkan"):
             webgpu.discover_webgpu_devices()
     assert register.call_count == 2 and webgpu._registered_pid is None
+
+
+@pytest.mark.parametrize(
+    ("platform", "debug", "filtered"), [("darwin", False, True), ("darwin", True, False), ("linux", False, False)]
+)
+def test_registration_filters_only_macos_telemetry_warning(
+    monkeypatch: pytest.MonkeyPatch, capfdbinary: pytest.CaptureFixture[bytes], platform: str, debug: bool, filtered: bool
+) -> None:
+    """仅过滤 ORT 和 WebGPU 的已知重名提示，注册失败后仍能收到其他原生诊断。"""
+    warning = (
+        b"objc[123]: Class MATStreamingSessionDelegate is implemented in both "
+        b"/onnxruntime_pybind11_state.so (0x1) and /libonnxruntime_providers_webgpu.dylib (0x2).\n"
+    )
+    other = warning.replace(b"MATStreamingSessionDelegate", b"OtherClass") + warning.replace(b"webgpu", b"other")
+
+    def register(name: str, library: str) -> None:
+        """模拟插件加载时直接写入原生标准错误并抛出注册异常。"""
+        os.write(2, warning + other + b"load failed\xff")
+        raise RuntimeError("registration failed")
+
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.delenv("OBJC_DEBUG_DUPLICATE_CLASSES", raising=False)
+    if debug:
+        monkeypatch.setenv("OBJC_DEBUG_DUPLICATE_CLASSES", "YES")
+    monkeypatch.setattr(webgpu, "_registered_pid", None)
+    monkeypatch.setitem(sys.modules, "onnxruntime_ep_webgpu", SimpleNamespace(get_library_path=lambda: "webgpu.dylib"))
+    monkeypatch.setattr(onnx.ort, "register_execution_provider_library", register)
+    inheritable = os.get_inheritable(2)
+    with pytest.raises(RuntimeError, match="registration failed"):
+        webgpu.discover_webgpu_devices()
+    assert webgpu._registered_pid is None and os.get_inheritable(2) == inheritable
+    os.write(2, b" restored")
+    assert capfdbinary.readouterr().err == (b"" if filtered else warning) + other + b"load failed\xff restored"
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="仅 macOS 过滤原生注册提示")
+def test_registration_survives_closed_stderr_pipe(monkeypatch: pytest.MonkeyPatch) -> None:
+    """日志管道断开时保留注册异常，重试成功后不再重复注册原生库。"""
+    monkeypatch.delenv("OBJC_DEBUG_DUPLICATE_CLASSES", raising=False)
+    monkeypatch.setattr(webgpu, "_registered_pid", None)
+    monkeypatch.setitem(sys.modules, "onnxruntime_ep_webgpu", SimpleNamespace(get_library_path=lambda: "webgpu.dylib"))
+    monkeypatch.setattr(onnx.ort, "get_ep_devices", lambda: [])
+    register = Mock(side_effect=[RuntimeError("registration failed"), None])
+
+    def register_with_diagnostic(name: str, library: str) -> None:
+        """成功和失败时均模拟原生库写入诊断。"""
+        os.write(2, b"native diagnostic\n")
+        register(name, library)
+
+    monkeypatch.setattr(onnx.ort, "register_execution_provider_library", register_with_diagnostic)
+    inheritable = os.get_inheritable(2)
+    saved = os.dup(2)
+    reader, writer = os.pipe()
+    os.close(reader)
+    try:
+        os.dup2(writer, 2)
+        with pytest.raises(RuntimeError, match="registration failed"):
+            webgpu.discover_webgpu_devices()
+        webgpu.discover_webgpu_devices()
+        webgpu.discover_webgpu_devices()
+        assert register.call_count == 2
+    finally:
+        os.dup2(saved, 2, inheritable=inheritable)
+        os.close(saved)
+        os.close(writer)
 
 
 def test_factory_uses_attached_plugin_without_provider_override(monkeypatch: pytest.MonkeyPatch) -> None:
