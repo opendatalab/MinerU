@@ -1,5 +1,6 @@
 # Copyright (c) Opendatalab. All rights reserved.
 import os
+import pickle
 from pathlib import Path
 
 import torch
@@ -71,6 +72,10 @@ class BaseOCRV20:
             return load_file(str(weights_path), device="cpu")
         try:
             return torch.load(weights_path, map_location="cpu", weights_only=True)
+        except pickle.UnpicklingError:
+            # Legacy pre-1.6 non-zipfile checkpoints (for example some PaddleOCR
+            # .pth weights) cannot be loaded with weights_only=True on PyTorch 2.6+.
+            return torch.load(weights_path, map_location="cpu", weights_only=False)
         except TypeError:
             return torch.load(weights_path, map_location="cpu")
 
