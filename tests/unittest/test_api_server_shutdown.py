@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import re
 import signal
@@ -13,8 +14,8 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import click
-import pytest
 import httpx
+import pytest
 from click.testing import CliRunner
 from fastapi.testclient import TestClient
 
@@ -61,10 +62,68 @@ def test_invalid_max_url_bytes_skips_temp_directory(monkeypatch: pytest.MonkeyPa
     mkdtemp.assert_not_called()
 
 
+def test_task_router_failure_skips_upload_directory(monkeypatch: pytest.MonkeyPatch) -> None:
+    """任务路由构造失败时不应分配上传目录或任务暂存目录。"""
+    mkdtemp = MagicMock(side_effect=AssertionError("unexpected upload directory"))
+    task_store = MagicMock()
+    monkeypatch.setattr(api_server, "tempfile", SimpleNamespace(mkdtemp=mkdtemp))
+    monkeypatch.setattr(api_server, "TaskStore", task_store)
+    monkeypatch.setattr(api_server, "build_task_router", MagicMock(side_effect=RuntimeError("router failed")))
+
+    with pytest.raises(RuntimeError, match="router failed"):
+        api_server.create_app(tiers=("flash",))
+    mkdtemp.assert_not_called()
+    task_store.assert_not_called()
+
+
 @pytest.mark.parametrize("explicit", [False, True], ids=["temporary", "explicit"])
-def test_server_config_failure_cleans_up(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, explicit: bool
-) -> None:
+def test_file_store_failure_cleans_up_upload_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, explicit: bool) -> None:
+    """文件存储初始化失败时应原样抛出异常，只删除自动创建的上传目录。"""
+    root = tmp_path / "uploads"
+    if explicit:
+        root.mkdir()
+        (root / "existing").touch()
+    error = OSError(errno.ENOSPC, "No space left on device")
+    file_store = MagicMock(side_effect=error)
+    task_store = MagicMock()
+    monkeypatch.setattr(api_server, "FileStore", file_store)
+    monkeypatch.setattr(api_server, "TaskStore", task_store)
+
+    with pytest.raises(OSError) as exc:
+        api_server.create_app(upload_dir=str(root) if explicit else None, tiers=("flash",))
+
+    assert exc.value is error
+    task_store.assert_not_called()
+    upload_dir = file_store.call_args.args[0]
+    if explicit:
+        assert upload_dir == root
+        assert (root / "existing").is_file()
+    else:
+        assert not upload_dir.exists()
+
+
+def test_task_store_failure_cleans_up_upload_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """任务存储初始化失败时，即使探测目录会报错，也应清理上传目录并保留原异常。"""
+    root = tmp_path / "uploads"
+    error = RuntimeError("task store failed")
+
+    def fail_task_store(retention_seconds: int) -> None:
+        """确认文件存储已创建 blobs，再模拟清理阶段无法探测目录。"""
+        assert (root / "blobs").is_dir()
+        cleanup_patch.setattr(Path, "exists", MagicMock(side_effect=PermissionError))
+        raise error
+
+    monkeypatch.setattr(api_server, "tempfile", SimpleNamespace(mkdtemp=MagicMock(return_value=str(root))))
+    monkeypatch.setattr(api_server, "TaskStore", fail_task_store)
+    with monkeypatch.context() as cleanup_patch, pytest.raises(RuntimeError) as exc:
+        api_server.create_app(tiers=("flash",))
+
+    assert exc.value is error
+    assert not root.exists()
+
+
+@pytest.mark.parametrize("explicit", [False, True], ids=["temporary", "explicit"])
+def test_server_config_failure_cleans_up(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, explicit: bool) -> None:
     """配置失败时应关闭托管控制通道，且只清理自动创建的上传目录。"""
     watcher = MagicMock()
     error = ValueError("invalid WEB_CONCURRENCY")
