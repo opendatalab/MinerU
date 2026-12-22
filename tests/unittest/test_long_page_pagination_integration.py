@@ -19,6 +19,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from test_cli_parse_full_document import doclib_harness as doclib_harness
 from doclib_test_utils import ParseServices, create_content_read_service, create_parse_services
+from docvortex.document import image_pagination as _image_pagination
 from docvortex.document import pdf_pagination as _pdf_pagination
 from docvortex.document.image_pagination import ImagePaginationOptions
 from docvortex.document.pdf import PDFDocument
@@ -41,6 +42,7 @@ from mineru_webui.sources import PreparedSource, prepare_source
 from mineru.parser import MinerUParser, ParseResult
 from mineru.parser.api_client import _V1APIError, _parse_result_from_zip_bytes
 from mineru.parser.pagination import (
+    PaginationPlan,
     disable_pdf_pagination,
     get_pagination_options,
     prepare_image_for_mineru,
@@ -54,6 +56,9 @@ from mineru.types import Tier
 requires_pdf_preflight = pytest.mark.skipif(
     not hasattr(_pdf_pagination, "preflight_long_page_pdf"), reason="requires docvortex preflight_long_page_pdf"
 )
+requires_wide_folds = pytest.mark.skipif(
+    not hasattr(_image_pagination.ImagePaginationPlan, "axis"), reason="requires DocVortex horizontal image pagination"
+)
 
 
 def _image(height: int = 960) -> bytes:
@@ -64,6 +69,62 @@ def _image(height: int = 960) -> bytes:
             draw.text((10, y), f"Text row {y}", fill="blue")
         image.save(buffer, format="PNG")
         return buffer.getvalue()
+
+
+def _folded_image() -> bytes:
+    """不同底色标识四个窄折面，拆分后的每一面都超过纵向分页比例。"""
+    with Image.new("RGB", (1160, 640), "white") as image, BytesIO() as buffer:
+        draw = ImageDraw.Draw(image)
+        for i in range(4):
+            x = i * 290
+            draw.rectangle((x, 0, x + 289, 639), fill=(255, 255 - 8 * i, 255))
+            if i:
+                draw.line((x, 0, x, 639), fill="black", width=2)
+            for y in range(14, 620, 20):
+                draw.text((x + 20, y), f"Panel {i + 1} row {y}", fill="navy")
+        image.save(buffer, format="PNG")
+        return buffer.getvalue()
+
+
+def test_fold_plan_validation() -> None:
+    """远程横向计划按图宽校验，旧版计划始终按图高校验。"""
+    plan = {
+        "schema_version": 2,
+        "axis": "x",
+        "width_px": 1160,
+        "height_px": 640,
+        "cuts": [0, 290, 580, 870, 1160],
+        "source_sha256": "a" * 64,
+    }
+    assert PaginationPlan.from_json(json.dumps(plan)).translate("1") == "1-4"
+    for key, value in (("width_px", 640), ("axis", "y"), ("schema_version", 1)):
+        with pytest.raises(ValueError):
+            PaginationPlan.from_json(json.dumps({**plan, key: value}))
+
+
+@requires_wide_folds
+def test_folded_image_preview_range_and_task(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """WebUI、SDK、API 压缩包使用相同横向计划，选页后不再次纵切。"""
+    path = tmp_path / "panels.png"
+    path.write_bytes(_folded_image())
+    preview = prepare_source(path, source_id="d" * 32, output_root=tmp_path)
+    assert preview.parse_path == preview.preview_pdf_path and preview.output_page_count == 4
+    parser = MinerUParser(tier="flash", parse_mode="txt")
+    result = parser.parse(path)
+    assert result.derived_pdf_bytes == preview.parse_path.read_bytes()
+    assert result.pagination_plan_json == (preview.root / "panels.pagination.json").read_text()
+    plan = json.loads(result.pagination_plan_json)
+    assert plan["axis"] == "x" and plan["cuts"][-1] == 1160
+    assert PaginationPlan.from_json(result.pagination_plan_json).translate("1") == "1-4"
+    selected = parser.parse(preview.parse_path, page_range="2-3")
+    assert [page.page_idx for page in selected.pages] == [1, 2]
+    assert selected.derived_pdf_bytes is None
+    archive = build_task_output(result, ["default"], tmp_path / "task")
+    received = _parse_result_from_zip_bytes(archive, include_images=False)
+    assert received.pagination_plan_json == result.pagination_plan_json
+    assert received.derived_pdf_bytes == result.derived_pdf_bytes
+    monkeypatch.setenv("MINERU_LONG_PAGE_PAGINATION", "off")
+    assert prepare_image_for_mineru(path.read_bytes()).output_page_count == 1
 
 
 def _pdf(*, mixed: bool = False, height: int = 960) -> bytes:
@@ -553,13 +614,13 @@ def native_doclib(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("mineru.parser.parse", parse_native)
 
 
-@pytest.mark.parametrize("ext", ["png", "pdf"])
+@pytest.mark.parametrize("ext", ["png", "pdf", pytest.param("fold.png", marks=requires_wide_folds)])
 def test_doclib_screenshots_stay_bound_to_batch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ext: str, native_doclib: None
 ) -> None:
     """通过真实队列和 SQLite 写出整本；模拟切点变化后逐字节核对第 2 页与块裁图。"""
     path = tmp_path / f"long.{ext}"
-    path.write_bytes(_image() if ext == "png" else _pdf())
+    path.write_bytes(_folded_image() if ext == "fold.png" else _image() if ext == "png" else _pdf())
 
     async def scenario() -> None:
         """保留旧批次并移走源文件，逐页核验真实定位器和清理结果。"""

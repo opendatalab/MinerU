@@ -21,6 +21,7 @@ if TYPE_CHECKING:
     from ....model.vlm.text_recognition import TextRecognitionResult
     from .inline_recognition import InlineRecognitionBatch
     from .tables import TableDetections
+    from .wide_text import WideTextBatch
 
 import numpy as np
 from docvortex.assets import image_size as _normalize_page_size
@@ -359,6 +360,7 @@ class _WindowInputs:
     inline_outputs: list[TextRecognitionResult] | None = None
     table_detections: TableDetections | None = None
     joint_pages: frozenset[int] = frozenset()
+    wide_text: WideTextBatch | None = None
 
     def vlm_layout_pages(self) -> list[int]:
         """返回 Advanced 中仍需整页 VLM 版面的窗口内页号。"""
@@ -368,6 +370,8 @@ class _WindowInputs:
         """推理及回填真正退出后关闭图片，仅清除本层拥有的容器。"""
         try:
             try:
+                if self.wide_text is not None:
+                    self.wide_text.close()
                 if self.inline_recognition is not None:
                     self.inline_recognition.close()
             finally:
@@ -586,6 +590,11 @@ def _prepare_pdf_window(
         accepted_native_tables = []
         if parse_mode == "txt" and effort == "high":
             high_vlm_blocks, accepted_native_tables = _split_native_high_table_blocks(vl_style_layout_blocks)
+        wide_text = None
+        if effort == "high" and parse_mode == "ocr" and page_count == 1 and window.start not in rectified_pages:
+            from .wide_text import prepare_wide_text
+
+            wide_text = prepare_wide_text(file_bytes, images_pil_list[0], high_vlm_blocks[0])
         return _WindowInputs(
             window,
             images_list,
@@ -601,6 +610,7 @@ def _prepare_pdf_window(
             page_snapshots=page_snapshots,
             table_detections=table_detections if effort in {"flash", "medium"} else None,
             joint_pages=joint_pages,
+            wide_text=wide_text,
         )
     except BaseException:
         try:
@@ -794,6 +804,10 @@ def _process_pdf_window(
                 raise ValueError("VLM predictor is required for high/xhigh")
             result = [[] for _ in state.images_pil_list]
             for indices, use_local, options in _inference_batches(state, effort, parse_mode, image_analysis):
+                if state.wide_text is not None:
+                    if state.wide_text.fill(vlm_predictor.batch_recognize_text(state.wide_text.images)):
+                        options["not_extract_list"] = ["text"]
+                    state.wide_text.close()
                 if use_local:
                     pages = vlm_predictor.batch_extract_with_layout(**options)
                 else:
@@ -912,6 +926,10 @@ async def aio_process_pdf_windows(
                 state = holder[0] if holder else None
             result = [[] for _ in state.images_pil_list]
             for indices, use_local, options in _inference_batches(state, effort, parse_mode, image_analysis):
+                if state.wide_text is not None:
+                    if state.wide_text.fill(await vlm_predictor.aio_batch_recognize_text(state.wide_text.images)):
+                        options["not_extract_list"] = ["text"]
+                    state.wide_text.close()
                 if use_local:
                     pages = await vlm_predictor.aio_batch_extract_with_layout(**options)
                 else:
