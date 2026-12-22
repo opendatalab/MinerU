@@ -95,9 +95,20 @@ def load_preprocess_config(model_dir: str) -> Dict:
 
 
 def preprocess_layout_image(
-    image: Image.Image | np.ndarray, size: tuple[int, int], rescale_factor: float
+    image: Image.Image | np.ndarray, size: tuple[int, int], rescale_factor: float, *, out: np.ndarray | None = None
 ) -> tuple[np.ndarray, tuple[int, int]]:
-    """按目标宽高用 Pillow Lanczos 缩放 RGB 页图，返回 CHW float32 像素及原图高宽。"""
+    """按目标宽高用 Pillow Lanczos 缩放 RGB 页图，返回 CHW float32 像素及原图高宽。
+
+    若传入 out，它必须是可写且 C 连续的 float32 ndarray，形状为 (3, size[1], size[0])，即 (3, 高, 宽)。
+    归一化结果直接写入 out。
+    """
+    if out is not None:
+        if not isinstance(out, np.ndarray):
+            raise TypeError(f"Unsupported out buffer type for PP-DocLayoutV4: {type(out)}")
+        expected_shape = (3, size[1], size[0])
+        if out.shape != expected_shape or out.dtype != np.float32 or not out.flags.c_contiguous or not out.flags.writeable:
+            raise ValueError(f"out must be a writeable C-contiguous float32 ndarray with shape {expected_shape}")
+
     if isinstance(image, np.ndarray) and image.ndim == 3 and image.shape[2] == 3 and image.dtype in (np.uint16, np.float32):
         # Pillow 仅对单通道支持这些位深，逐通道缩放以保留原有数值范围。
         original_size = image.shape[:2]
@@ -118,7 +129,7 @@ def preprocess_layout_image(
         if image.mode != "RGB":
             image = image.convert("RGB")
         resized = np.asarray(image.resize(size, Image.Resampling.LANCZOS)).transpose(2, 0, 1)
-    return np.multiply(resized, rescale_factor, dtype=np.float32, order="C"), original_size
+    return np.multiply(resized, rescale_factor, dtype=np.float32, order="C", out=out), original_size
 
 
 def label_to_color(label: str) -> Tuple[int, int, int]:
