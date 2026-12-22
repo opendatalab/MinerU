@@ -20,6 +20,13 @@ from ..utils.path_utils import normalize_doclib_path, rebase_watch_event_path
 logger = logging.getLogger("mineru.watch")
 
 
+def _in_hidden_directory(filepath: str, watch_root: str) -> bool:
+    """判断监控根与文件之间是否存在隐藏目录，监控根自身及上层目录不计。"""
+    root = Path(normalize_doclib_path(watch_root))
+    path = Path(filepath)
+    return path.is_relative_to(root) and any(part.startswith(".") for part in path.relative_to(root).parts[:-1])
+
+
 class WatchLoop:
     def __init__(
         self,
@@ -138,6 +145,10 @@ class WatchLoop:
             return
         if await self.config_svc.is_path_excluded(filepath):
             return
+        # 与目录扫描一致：不从监控根下的隐藏目录发现新文件，已入库的文件仍需刷新状态。
+        if watch_root is not None and _in_hidden_directory(filepath, watch_root):
+            if await self.db.fetchone("SELECT 1 FROM files WHERE path=?", (filepath,)) is None:
+                return
         await self._refresh_file(filepath, watch_id)
 
     async def _refresh_file(self, filepath: str, watch_id: int) -> None:
