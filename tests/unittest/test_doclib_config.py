@@ -435,6 +435,21 @@ def test_default_model_config_uses_mineru_model_directory(monkeypatch: pytest.Mo
     assert cfg.model.source == "auto"
 
 
+def test_load_effective_config_validates_file_and_env_values_together(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """文件中启用功能、API Key 只放环境变量时，应按合并后的最终配置校验。"""
+    config_file = tmp_path / "config.yaml"
+    config_file.write_text("llm_aided:\n  features:\n    title_leveling: true\n", encoding="utf-8")
+    monkeypatch.setenv("MINERU_CONFIG", str(config_file))
+    monkeypatch.setenv("MINERU_LLM_AIDED_API_KEY", "env-secret")
+
+    loaded = _load_effective_config()
+
+    assert loaded.config.llm_aided.api_key == "env-secret"
+    assert loaded.config.llm_aided.features.title_leveling is True
+    assert loaded.sources[("llm_aided", "api_key")] == "env"
+    assert loaded.sources[("llm_aided", "features", "title_leveling")] == "file"
+
+
 def test_load_effective_config_tracks_file_and_env_sources(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     config_file = tmp_path / "config.yaml"
     config_file.write_text(

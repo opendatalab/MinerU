@@ -247,14 +247,13 @@ def _load_effective_config() -> LoadedConfig:
     for path in _configured_source_paths(raw_config, Config):
         sources[path] = "file"
 
-    base_config = Config(**raw_config)
+    # 先合并环境变量再校验，跨字段校验才能看到最终生效值，例如开关在文件中、API Key 在环境变量中。
     overrides, env_paths = _collect_env_overrides()
-    if overrides:
-        base_config = Config(**_deep_merge(base_config.model_dump(), overrides))
-        for path in env_paths:
-            sources[path] = "env"
+    config = Config(**_deep_merge(raw_config, overrides))
+    for path in env_paths:
+        sources[path] = "env"
     return LoadedConfig(
-        config=base_config,
+        config=config,
         sources=sources,
         config_file=config_file,
         config_file_exists=config_file_exists,
