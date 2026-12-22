@@ -168,7 +168,10 @@ class PPDocLayoutV4LayoutModelONNX(PPDocLayoutV4PostProcessor):
             for start in range(0, len(images), batch_size):
                 sizes = []
                 for index, image in enumerate(images[start : start + batch_size]):
-                    _, size = self._preprocess_single_image(image, out=pixels[index])
+                    slot = pixels[index]
+                    written, size = self._preprocess_single_image(image, out=slot)
+                    if written is not slot:
+                        slot[...] = written
                     sizes.append(size)
                 predictions = self._run_session(pixels[: len(sizes)], sizes)
                 for prediction, image_size in zip(predictions, sizes):

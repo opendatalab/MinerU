@@ -99,8 +99,16 @@ def preprocess_layout_image(
 ) -> tuple[np.ndarray, tuple[int, int]]:
     """按目标宽高用 Pillow Lanczos 缩放 RGB 页图，返回 CHW float32 像素及原图高宽。
 
-    传入 out 时将归一化结果直接写入预分配的数组。
+    若传入 out，它必须是可写且 C 连续的 float32 ndarray，形状为 (3, size[1], size[0])，即 (3, 高, 宽)。
+    归一化结果直接写入 out。
     """
+    if out is not None:
+        if not isinstance(out, np.ndarray):
+            raise TypeError(f"Unsupported out buffer type for PP-DocLayoutV4: {type(out)}")
+        expected_shape = (3, size[1], size[0])
+        if out.shape != expected_shape or out.dtype != np.float32 or not out.flags.c_contiguous or not out.flags.writeable:
+            raise ValueError(f"out must be a writeable C-contiguous float32 ndarray with shape {expected_shape}")
+
     if isinstance(image, np.ndarray) and image.ndim == 3 and image.shape[2] == 3 and image.dtype in (np.uint16, np.float32):
         # Pillow 仅对单通道支持这些位深，逐通道缩放以保留原有数值范围。
         original_size = image.shape[:2]
