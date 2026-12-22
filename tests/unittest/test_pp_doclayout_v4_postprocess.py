@@ -10,7 +10,6 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
 
-import numpy as np
 import pytest
 from PIL import Image
 
@@ -428,16 +427,17 @@ def test_layout_batch_respects_image_absorption_filter_switch(
         model.device = "cpu"
         model.model = Mock()
         pixels = torch.zeros((3, 16, 16))
+        monkeypatch.setattr(model, "_preprocess_single_image", Mock(return_value=(pixels, (200, 200))))
         monkeypatch.setattr(model, "_post_process_object_detection", Mock(return_value=[{}]))
     else:
         pytest.importorskip("onnxruntime")
         from mineru.model.layout.pp_doclayout_v4_onnx import PPDocLayoutV4LayoutModelONNX
 
         model = object.__new__(PPDocLayoutV4LayoutModelONNX)
-        pixels = np.zeros((3, 16, 16), dtype=np.float32)
+        model.imgsz = (16, 16)
+        model.rescale_factor = 1.0 / 255
         monkeypatch.setattr(model, "_run_session", Mock(return_value=[{}]))
     model.use_paddlex_filter_boxes = True
-    monkeypatch.setattr(model, "_preprocess_single_image", Mock(return_value=(pixels, (200, 200))))
     monkeypatch.setattr(model, "_parse_prediction", Mock(return_value=deepcopy(raw)))
 
     with Image.new("RGB", (200, 200)) as image:

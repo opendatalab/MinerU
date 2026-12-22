@@ -1900,7 +1900,7 @@ def _start_force_exit_timer(
 
 def create_app(
     *,
-    upload_dir: str = "",
+    upload_dir: str | None = None,
     tiers: Collection[Tier] | None = None,
     concurrency: int = 1,
     url_timeout: int = 60,
@@ -1919,7 +1919,8 @@ def create_app(
     Parameters
     ----------
     upload_dir:
-        Directory for uploaded files and parse artifacts.
+        Directory for uploaded files and parse artifacts. If omitted, the server
+        creates a temporary directory and removes it on shutdown.
     tiers:
         Exact non-empty set of PDF/image request tiers. ``None`` recommends
         a capability ceiling from the effective small-model backend and hardware.
@@ -1951,7 +1952,6 @@ def create_app(
     """
     task_timeout_seconds = validate_timeout(task_timeout_seconds, "task_timeout_seconds")
     retention_seconds = resolve_retention_seconds(retention_seconds)
-    upload_dir = upload_dir or ""
     vlm_config = (vlm_config if vlm_config is not None else get_config().model.vlm).model_copy(deep=True)
     server_tiers = resolve_server_tiers(tiers, vlm_config=vlm_config)
     model_tier = model_tier_for_server_tiers(server_tiers)
@@ -1959,10 +1959,10 @@ def create_app(
     default_tier = select_default_task_tier(server_tiers)
     _preflight_tier_dependencies(model_tier, vlm_config)
     _api_key: str | None = api_key or None
-    _upload_dir = pathlib.Path(upload_dir) if upload_dir else pathlib.Path(tempfile.mkdtemp(prefix="mineru_"))
-    _upload_dir.mkdir(parents=True, exist_ok=True)
     if max_url_bytes < 0:
         raise ValueError("max_url_bytes must be non-negative")
+    _upload_dir = pathlib.Path(upload_dir) if upload_dir else pathlib.Path(tempfile.mkdtemp(prefix="mineru_"))
+    _upload_dir.mkdir(parents=True, exist_ok=True)
 
     _tiers = _tiers_for_server_tiers(server_tiers)
     _model_registered_at = int(time.time())
@@ -2208,6 +2208,24 @@ def _build_server_log_config(log_level: str) -> dict[str, Any]:
     return log_config
 
 
+class _OptionalDirectoryPath(click.ParamType):
+    name = "directory"
+
+    def __init__(self) -> None:
+        """复用 Click 的目录校验和路径解析规则。"""
+        self._path = click.Path(file_okay=False, writable=True, resolve_path=True)
+
+    def convert(self, value: Any, param: click.Parameter | None, ctx: click.Context | None) -> str | None:
+        """在路径解析前将空值视为未指定，避免将空字符串解析为当前目录。"""
+        if value is None or (isinstance(value, (str, bytes)) and not value):
+            return None
+        return os.fsdecode(self._path.convert(value, param, ctx))
+
+    def shell_complete(self, ctx: click.Context, param: click.Parameter, incomplete: str) -> list[Any]:
+        """保留 Click 原生的目录补全行为。"""
+        return self._path.shell_complete(ctx, param, incomplete)
+
+
 @click.command()
 @click.option(
     "--retention-seconds",
@@ -2230,9 +2248,9 @@ def _build_server_log_config(log_level: str) -> dict[str, Any]:
 )
 @click.option(
     "--upload-dir",
-    default="",
+    default=None,
     help="Upload directory (default: auto-created temp dir)",
-    type=click.Path(file_okay=False, writable=True, resolve_path=True),
+    type=_OptionalDirectoryPath(),
 )
 @click.option(
     "--tier",
@@ -2293,7 +2311,7 @@ def _build_server_log_config(log_level: str) -> dict[str, Any]:
 def main(
     host: str,
     port: int,
-    upload_dir: str,
+    upload_dir: str | None,
     tier: str,
     concurrency: int,
     url_timeout: int,
@@ -2371,18 +2389,18 @@ def main(
             control_watcher.close()
         raise click.ClickException(str(exc)) from exc
 
-    config = uvicorn.Config(
-        application,
-        host=host,
-        port=port,
-        log_level=server_log_level,
-        log_config=_build_server_log_config(server_log_level),
-    )
-    server = ServerWithDocs(config, docs_path="/docs" if application.openapi_url is not None else None)
-    server_ref[0] = server
-    if shutdown_requested.is_set():
-        server.should_exit = True
     try:
+        config = uvicorn.Config(
+            application,
+            host=host,
+            port=port,
+            log_level=server_log_level,
+            log_config=_build_server_log_config(server_log_level),
+        )
+        server = ServerWithDocs(config, docs_path="/docs" if application.openapi_url is not None else None)
+        server_ref[0] = server
+        if shutdown_requested.is_set():
+            server.should_exit = True
         server.run()
     except KeyboardInterrupt:
         # Uvicorn 关闭后会重新触发 SIGINT；在服务边界消费正常中断，避免 Click 转为 Abort。
@@ -2390,6 +2408,11 @@ def main(
     finally:
         if control_watcher is not None:
             control_watcher.close()
+        # 启动失败时可能尚未进入 FastAPI 生命周期，只回收自动创建的临时目录。
+        if not upload_dir:
+            temp_upload_dir = getattr(getattr(application, "state", None), "upload_dir", None)
+            if isinstance(temp_upload_dir, pathlib.Path) and temp_upload_dir.exists():
+                shutil.rmtree(temp_upload_dir, ignore_errors=True)
 
 
 if __name__ == "__main__":
