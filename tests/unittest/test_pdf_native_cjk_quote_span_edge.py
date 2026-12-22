@@ -41,6 +41,32 @@ def test_calculate_char_in_span_accepts_cjk_openers_past_left_edge(char: str) ->
     assert calculate_char_in_span(LEFT_EDGE_CHAR_BBOX, SPAN_BBOX, char) is True
 
 
+@pytest.mark.parametrize("char", ("'", "’", "`"))
+def test_calculate_char_in_span_accepts_single_quote_closers_past_right_edge(char: str) -> None:
+    """行末 ' ’ ` 略超出 span 右边缘时应与 " ” 一样命中，否则代码里的字符串字面量会丢掉结束引号。"""
+    assert calculate_char_in_span(RIGHT_EDGE_CHAR_BBOX, SPAN_BBOX, '"') is True
+    assert calculate_char_in_span(RIGHT_EDGE_CHAR_BBOX, SPAN_BBOX, char) is True
+
+
+def test_calculate_char_in_span_accepts_left_single_quote_past_left_edge() -> None:
+    """行首 ‘ 略超出 span 左边缘时应与 “ 一样命中。"""
+    assert calculate_char_in_span(LEFT_EDGE_CHAR_BBOX, SPAN_BBOX, "“") is True
+    assert calculate_char_in_span(LEFT_EDGE_CHAR_BBOX, SPAN_BBOX, "‘") is True
+
+
+def test_fill_char_in_spans_keeps_closing_single_quote_of_string_literal() -> None:
+    """行末 ' 中心略超出 span 右边界时仍应回填为 'py'。"""
+    span = _fillable_span()
+    chars = [
+        {"char": "'", "bbox": [74.0, 2.0, 82.0, 18.0], "char_idx": 0},
+        {"char": "p", "bbox": [82.0, 2.0, 90.0, 18.0], "char_idx": 1},
+        {"char": "y", "bbox": [90.0, 2.0, 98.0, 18.0], "char_idx": 2},
+        {"char": "'", "bbox": [98.0, 2.0, 106.0, 18.0], "char_idx": 3},
+    ]
+    fill_char_in_spans([span], chars, median_span_height=20.0, detect_scripts=False)  # type: ignore[arg-type]
+    assert span.content == "'py'"
+
+
 def test_calculate_char_in_span_rejects_letter_at_closing_quote_geometry() -> None:
     """同一越界几何下，非标点汉字仍不能靠 LINE_STOP 边缘规则进入 span。"""
     assert calculate_char_in_span(RIGHT_EDGE_CHAR_BBOX, SPAN_BBOX, "好") is False
