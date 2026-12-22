@@ -4,6 +4,7 @@ from docvortex.image import gray_image
 import json
 import math
 import re
+from functools import cached_property
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 import numpy as np
@@ -69,15 +70,19 @@ def crop_formula_image(image: np.ndarray, bbox: tuple[int, int, int, int], label
 class UniMERNetImgDecode(object):
     """Class for decoding images for UniMERNet, including cropping margins, resizing, and padding."""
 
-    def __init__(self, input_size: Tuple[int, int], random_padding: bool = False, **kwargs) -> None:
+    def __init__(
+        self, input_size: Tuple[int, int], random_padding: bool = False, *, keep_gray: bool = False, **kwargs: Any
+    ) -> None:
         """Initializes the UniMERNetImgDecode class with input size and random padding options.
 
         Args:
             input_size (tuple): The desired input size for the images (height, width).
             random_padding (bool): Whether to use random padding for resizing.
+            keep_gray (bool): Plus-M 允许对三个通道完全相同的裁图只缩放一个通道。
             **kwargs: Additional keyword arguments."""
         self.input_size = input_size
         self.random_padding = random_padding
+        self.keep_gray = keep_gray
 
     def crop_margin(self, img: Image.Image) -> Image.Image:
         """Crops the margin of the image based on grayscale thresholding.
@@ -177,7 +182,17 @@ class UniMERNetImgDecode(object):
         Returns:
             numpy.ndarray: The decoded image array."""
         try:
-            img = self.crop_margin(Image.fromarray(img).convert("RGB"))
+            if (
+                self.keep_gray
+                and img.dtype == np.uint8
+                and img.ndim == 3
+                and img.shape[2] == 3
+                and np.array_equal(img[:, :, 0], img[:, :, 1])
+                and np.array_equal(img[:, :, 0], img[:, :, 2])
+            ):
+                img = self.crop_margin(Image.fromarray(img[:, :, 0]))
+            else:
+                img = self.crop_margin(Image.fromarray(img).convert("RGB"))
         except OSError:
             return
         if img.height == 0 or img.width == 0:
@@ -224,6 +239,12 @@ class UniMERNetTestTransform:
         self.num_output_channels = 3
         self.paddle_compatible = paddle_compatible
 
+    @cached_property
+    def _gray_values(self) -> np.ndarray:
+        """用原 RGB 归一化流程生成 256 项灰度表，保留浮点舍入结果。"""
+        ramp = np.arange(256, dtype=np.uint8).reshape(16, 16, 1)
+        return self.transform(np.repeat(ramp, 3, axis=2)).reshape(256, 3)[:, 0].copy()
+
     def transform(self, img: np.ndarray) -> np.ndarray:
         """
         Transforms a single image for UniMERNet testing.
@@ -235,6 +256,9 @@ class UniMERNetTestTransform:
             numpy.ndarray: The transformed image.
         """
 
+        if img.ndim == 2 and img.dtype == np.uint8 and not self.paddle_compatible:
+            # Lite 的灰度图只需要一份像素数据，保持下游三通道接口。
+            return np.broadcast_to(self._gray_values[img, None], (*img.shape, self.num_output_channels))
         mean = [0.7931, 0.7931, 0.7931]
         std = [0.1738, 0.1738, 0.1738]
         scale = float(1 / 255.0)
@@ -357,6 +381,8 @@ class UniMERNetDecode(object):
     def __init__(
         self,
         character_list: Dict[str, Any],
+        *,
+        original_ids: np.ndarray | None = None,
         **kwargs,
     ) -> None:
         """Initializes the UniMERNetDecode class.
@@ -366,6 +392,7 @@ class UniMERNetDecode(object):
             **kwargs: Additional keyword arguments.
         """
 
+        self.original_ids = original_ids
         self._unk_token = "<unk>"
         self._bos_token = "<s>"
         self._eos_token = "</s>"
@@ -632,11 +659,13 @@ class UniMERNetDecode(object):
         Returns:
             Union[List[str], tuple]: Decoded text, optionally with labels.
         """
-        if mode == "train":
-            preds_idx = np.array(preds.argmax(axis=2))
-            text = self.token2str(preds_idx)
-        else:
-            text = self.token2str(np.array(preds))
+        preds_idx = np.asarray(preds.argmax(axis=2) if mode == "train" else preds)
+        # 生成与缓存均使用紧凑 ID，整批生成结束后只在这里恢复一次原始分词器的 ID。
+        if self.original_ids is not None:
+            if preds_idx.size and (preds_idx.min() < 0 or preds_idx.max() >= self.original_ids.size):
+                raise ValueError("Plus-M Lite token ID out of range")
+            preds_idx = self.original_ids[preds_idx]
+        text = self.token2str(preds_idx)
         if label is None:
             return text
         label = self.token2str(np.array(label))

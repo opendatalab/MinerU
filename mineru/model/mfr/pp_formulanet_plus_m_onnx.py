@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -28,6 +29,7 @@ from ..runtime.device_state import resolve_model_device
 from ..runtime.device_types import OnnxSelection
 from ..runtime.onnx import create_ort_session, ort_session
 from ..runtime.onnx_mfr import try_create_fp16_encoder, try_create_gpu_decoder
+from .plus_m_lite import LiteVocabulary
 from .pp_formulanet.processors import (
     LatexImageFormat,
     UniMERNetDecode,
@@ -66,6 +68,7 @@ class PPFormulaNetPlusMONNX:
         intra_op_num_threads: int = 0,
         *,
         decoder_path: str | None = None,
+        lite: LiteVocabulary | None = None,
     ) -> None:
         """初始化统一选型的公式模型，并复用 Plus-M 的纯 Python 处理器。"""
         self.device = "cpu"
@@ -76,16 +79,18 @@ class PPFormulaNetPlusMONNX:
         self._decoder_path = decoder_path
         self._intra_op_num_threads = intra_op_num_threads
         self._kv_cast = None
+        if lite and decoder_path is None:
+            raise ValueError("Plus-M Lite requires both encoder and decoder")
         if decoder_path is None:
             self.session = ort_session(model_path, device, intra_op_num_threads, model_kind="mfr", selection=self._selection)
         else:
             self._encoder_lock = threading.Lock()
-            half = try_create_fp16_encoder(model_path, self._selection, intra_op_num_threads)
+            half = try_create_fp16_encoder(model_path, self._selection, intra_op_num_threads, lite=lite is not None)
             if half is None:
                 self.session = self._fp32_encoder()
             else:
                 self.session, self._kv_cast = half
-                self._gpu_decoder = try_create_gpu_decoder(decoder_path, self._selection)
+                self._gpu_decoder = try_create_gpu_decoder(decoder_path, self._selection, lite=lite)
                 logger.info(
                     "Formula ONNX ready: {} FP16 encoder, {} decoder, gpu={}",
                     self._selection.backend,
@@ -101,14 +106,14 @@ class PPFormulaNetPlusMONNX:
         self._cpu_tail_lock = threading.Lock()
         self.input_name = self.session.get_inputs()[0].name
 
-        # 从 yml 加载 tokenizer
+        # 轻量包把原配置逐项等值转为 JSON，直接读取完整 tokenizer。
         with open(config_path, encoding="utf-8") as f:
-            yml = yaml.safe_load(f)
-        char_dict = yml["PostProcess"]["character_dict"]
+            config = json.load(f) if lite else yaml.safe_load(f)
+        char_dict = config["PostProcess"]["character_dict"]
 
-        self.decoder = UniMERNetDecode(character_list=char_dict)
+        self.decoder = UniMERNetDecode(character_list=char_dict, original_ids=lite.original_ids if lite else None)
         self.tokenizer = self.decoder.tokenizer
-        self.image_decoder = UniMERNetImgDecode(input_size=(384, 384))
+        self.image_decoder = UniMERNetImgDecode(input_size=(384, 384), keep_gray=lite is not None)
         self.image_transform = UniMERNetTestTransform()
         self.image_formatter = LatexImageFormat()
 

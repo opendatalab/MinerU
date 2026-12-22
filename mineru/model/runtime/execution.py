@@ -64,6 +64,17 @@ def in_basic_window() -> bool:
     return _basic_slot.get() is not None
 
 
+@contextmanager
+def cuda_graph_capture_slot() -> Iterator[bool]:
+    """只有独占窗口才允许录图，录制期间阻止另一窗口进入，回放不占用准入锁。"""
+    state = _basic_slot.get()
+    if state is None:
+        yield True
+        return
+    with state.lock:
+        yield len(state.active) == 1
+
+
 def _auto_basic_windows(decision: RuntimeDevice) -> bool:
     """只看推理实际选中的卡，避免双显卡机器因另一张空闲显卡而放开并发。"""
     if sys.platform == "darwin":
@@ -226,6 +237,7 @@ __all__ = [
     "basic_window_device",
     "basic_window_slot",
     "complete_intermediate_window",
+    "cuda_graph_capture_slot",
     "in_basic_window",
     "local_model_stage",
     "release_document",

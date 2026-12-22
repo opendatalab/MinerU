@@ -19,6 +19,7 @@ if TYPE_CHECKING:
     import onnxruntime as ort
 
     from ..mfr.onnx_gpu_decoder import FP16Decoder
+    from ..mfr.plus_m_lite import LiteVocabulary
     from .device_types import OnnxSelection
     from .onnx import DirectMLSession, WebGPUSession
 
@@ -55,7 +56,9 @@ def _prepare_fp16_encoder(encoder: Path) -> Path | None:
     return _prepare_fp16_graph(encoder)
 
 
-def try_create_gpu_decoder(decoder_path: str, selection: OnnxSelection) -> FP16Decoder | None:
+def try_create_gpu_decoder(
+    decoder_path: str, selection: OnnxSelection, *, lite: LiteVocabulary | None = None
+) -> FP16Decoder | None:
     """只在选中的 NVIDIA 适配器上派生定长图，其他设备及初始化失败时使用 CPU 分段解码。"""
     from .webgpu import WebGPUDevice
     from .windows_gpu import GpuAdapter
@@ -73,6 +76,8 @@ def try_create_gpu_decoder(decoder_path: str, selection: OnnxSelection) -> FP16D
     try:
         from ..mfr.onnx_gpu_decoder import FP16Decoder
 
+        if lite:
+            return FP16Decoder(Path(decoder_path).with_suffix(".fp16.onnx"), adapter, spacing=lite.spacing_patterns())
         path = _prepare_fp16_graph(Path(decoder_path))
         return FP16Decoder(path, adapter) if path is not None else None
     except Exception as error:
@@ -81,7 +86,7 @@ def try_create_gpu_decoder(decoder_path: str, selection: OnnxSelection) -> FP16D
 
 
 def try_create_fp16_encoder(
-    encoder_path: str, selection: OnnxSelection, intra_op_num_threads: int
+    encoder_path: str, selection: OnnxSelection, intra_op_num_threads: int, *, lite: bool = False
 ) -> tuple[DirectMLSession | WebGPUSession, ort.InferenceSession] | None:
     """只在已选 GPU 上尝试半精度编码，避免通用会话自动把半精度图交给 CPU。"""
     from .webgpu import WebGPUDevice
@@ -97,7 +102,7 @@ def try_create_fp16_encoder(
     from .onnx_device import confirm_gpu_session
 
     try:
-        path = _prepare_fp16_encoder(Path(encoder_path))
+        path = Path(encoder_path).with_suffix(".fp16.onnx") if lite else _prepare_fp16_encoder(Path(encoder_path))
         if path is None:
             return None
         from ..mfr.onnx_graph import build_cross_kv_cast

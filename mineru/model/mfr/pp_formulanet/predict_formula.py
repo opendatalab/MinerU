@@ -1,4 +1,5 @@
 # Copyright (c) Opendatalab. All rights reserved.
+import json
 import math
 import os
 import zipfile
@@ -11,6 +12,7 @@ from loguru import logger
 
 from ..._internal.pytorchocr.base_ocr_v20 import BaseOCRV20
 
+from ..plus_m_lite import DRAFT_FILE, LiteVocabulary
 from ..utils import build_mfr_batch_groups
 from .processors import (
     LatexImageFormat,
@@ -26,22 +28,44 @@ from .processors import (
 MFR_INFERENCE_PRECISION = "auto"
 
 
+def _load_lite_weights(path: str, *, compact: bool = False) -> dict[str, torch.Tensor]:
+    """核对词表版本并还原卷积全零通道，保留裁剪后的矩阵形状。"""
+    from safetensors import safe_open
+
+    with safe_open(path, framework="pt", device="cpu") as file:
+        expected = "mineru-plus-m-v2" if compact else "mineru-plus-m-v1"
+        if (file.metadata() or {}).get("format") != expected:
+            raise ValueError(f"Unexpected Plus-M Lite safetensors format: {path}")
+        weights = {name: file.get_tensor(name) for name in file.keys()}
+    for name, tensor in list(weights.items()):
+        if tensor.ndim != 4:
+            continue
+        for axis in (1, 0):
+            index = weights.pop(f"{name}.index{axis}", None)
+            if index is not None:
+                tensor = tensor.index_select(axis, index)
+        weights[name] = tensor
+    return weights
+
+
 class FormulaRecognizer(BaseOCRV20):
     def __init__(
         self,
-        weight_dir,
-        device="cpu",
+        weight_dir: str | os.PathLike[str],
+        device: str | torch.device = "cpu",
         *,
-        model_name="PP-FormulaNet_plus-M",
-    ):
+        model_name: str = "PP-FormulaNet_plus-M",
+        lite: LiteVocabulary | None = None,
+        use_draft: bool = False,
+    ) -> None:
         """按明确的模型变体加载权重和配置，默认保持 plus-M 兼容。"""
         variants = {"PP-FormulaNet_plus-M", "PP-FormulaNet_plus-S"}
-        if model_name not in variants:
+        if model_name not in variants or (lite and model_name != "PP-FormulaNet_plus-M"):
             raise ValueError(f"Unsupported formula model: {model_name}")
         self.model_name = model_name
         self.weights_path = os.path.join(
             weight_dir,
-            f"{model_name}.pth",
+            f"{model_name}.safetensors" if lite else f"{model_name}.pth",
         )
         self.yaml_path = str(
             Path(__file__).resolve().parents[2]
@@ -51,24 +75,34 @@ class FormulaRecognizer(BaseOCRV20):
             / "resources"
             / "pp_formulanet_arch_config.yaml"
         )
-        self.infer_yaml_path = os.path.join(
-            weight_dir,
-            f"{model_name}_inference.yml",
-        )
-
         # 同一配置文件按模型名选择完整架构，避免 S/M 参数混用。
         with open(self.yaml_path, encoding="utf-8") as config_file:
             network_config = yaml.safe_load(config_file)[model_name]["Architecture"]
-        # 新版 ZIP 权重使用 mmap；旧版 pickle 权重仍支持普通读取。
-        weights = torch.load(
-            self.weights_path, map_location="cpu", weights_only=True,
-            mmap=zipfile.is_zipfile(self.weights_path),
-        )
+        original_ids = lite.original_ids if lite else None
+        if lite:
+            if original_ids is not None:
+                network_config["Head"]["vocab_size"] = len(original_ids)
+            weights = _load_lite_weights(self.weights_path, compact=original_ids is not None)
+        else:
+            # 新版 ZIP 权重使用 mmap；旧版 pickle 权重仍支持普通读取。
+            weights = torch.load(
+                self.weights_path,
+                map_location="cpu",
+                weights_only=True,
+                mmap=zipfile.is_zipfile(self.weights_path),
+            )
         # 只创建结构，避免父类临时解码器及随机初始化占用实际内存。
         with torch.device("meta"):
             super(FormulaRecognizer, self).__init__(network_config)
         self.net.load_state_dict(weights, strict=True, assign=True)
         del weights
+        if use_draft:
+            from ..._internal.pytorchocr.modeling.heads.formula_draft import FormulaDraft
+
+            if original_ids is None:
+                raise ValueError("The draft head requires the compact Plus-M Lite vocabulary")
+            self.net.head.draft = FormulaDraft(Path(weight_dir) / DRAFT_FILE)
+            self.net.head.use_growing_cache = True
         self.device = torch.device(device) if isinstance(device, str) else device
         self.ocr_inference_dtype = self._resolve_inference_dtype(
             self.device, precision_override=MFR_INFERENCE_PRECISION
@@ -81,18 +115,31 @@ class FormulaRecognizer(BaseOCRV20):
         if model_name == "PP-FormulaNet_plus-M" and self.device.type in {"mps", "cuda", "xpu"}:
             # 仅为经过适配的公式解码器启用快速 attention；CPU 和其他模型保持原路径。
             self.net.head.set_fast_attention()
+            # 仅对已校验的紧凑 Plus-M 与 NVIDIA FP16 推理启用，不改变其他权重和后端。
+            self.net.head.use_cuda_graph = (
+                self.device.type == "cuda"
+                and torch.version.cuda is not None
+                and self.ocr_inference_dtype == torch.float16
+                and original_ids is not None
+                and len(original_ids) == 25600
+            )
         logger.debug(
-            "MFR loaded: model={}, device={}, dtype={}, attention={}, cache={}",
+            "MFR loaded: model={}, device={}, dtype={}, attention={}, cache={}, draft={}",
             model_name, self.device, self.ocr_inference_dtype,
             "sdpa" if getattr(self.net.head.decoder.model.decoder.layers[0].self_attn, "use_sdpa", False) else "eager",
             "growing" if getattr(self.net.head, "use_growing_cache", False) else "concat",
+            self.net.head.draft.mode if use_draft else "off",
         )
 
-        with open(self.infer_yaml_path, "r", encoding="utf-8") as yaml_file:
-            data = yaml.load(yaml_file, Loader=yaml.FullLoader)
+        if lite:
+            data = json.loads((Path(weight_dir) / f"{model_name}_inference.json").read_bytes())
+        else:
+            self.infer_yaml_path = os.path.join(weight_dir, f"{model_name}_inference.yml")
+            with open(self.infer_yaml_path, "r", encoding="utf-8") as yaml_file:
+                data = yaml.load(yaml_file, Loader=yaml.FullLoader)
 
         self.pre_tfs = {
-            "UniMERNetImgDecode": UniMERNetImgDecode(input_size=(384, 384)),
+            "UniMERNetImgDecode": UniMERNetImgDecode(input_size=(384, 384), keep_gray=lite is not None),
             "UniMERNetTestTransform": UniMERNetTestTransform(
                 paddle_compatible=model_name == "PP-FormulaNet_plus-S"
             ),
@@ -101,7 +148,7 @@ class FormulaRecognizer(BaseOCRV20):
         }
 
         self.post_op = UniMERNetDecode(
-            character_list=data["PostProcess"]["character_dict"]
+            character_list=data["PostProcess"]["character_dict"], original_ids=original_ids
         )
 
     @staticmethod

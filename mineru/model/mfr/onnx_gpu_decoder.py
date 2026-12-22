@@ -22,9 +22,10 @@ _LIMIT = 2560
 class FP16Decoder:
     """在同一适配器上复用 12 块自注意力缓存，按真实行数返回结果。"""
 
-    def __init__(self, path: Path, adapter: GpuAdapter | WebGPUDevice) -> None:
+    def __init__(self, path: Path, adapter: GpuAdapter | WebGPUDevice, *, spacing: np.ndarray | None = None) -> None:
         """沿用编码器选中的设备，避免多卡机器的缓存被分配到默认适配器。"""
         self.ep = "dml" if isinstance(adapter, GpuAdapter) else "webgpu"
+        self._spacing = spacing
         self.session = create_ort_session(str(path), adapter=adapter, model_kind="mfr")
         if not isinstance(self.session, (DirectMLSession, WebGPUSession)):
             raise RuntimeError("Expected a GPU session for FP16 decoding")
@@ -116,6 +117,12 @@ class FP16Decoder:
                     if any(np.array_equal(seq[p:], seq[:-p]) for p in range(1, 33)):
                         ids[j, step] = 2
                         active[j] = False
+            elif self._spacing is not None and step > 512 and step % 256 == 0:
+                # 段中只截断纯间距循环，周期矩阵和普通长推导仍交给原有的段末检查。
+                tail = ids[:, None, step - 255 : step + 1]
+                stop = active & np.all(tail == self._spacing, axis=2).any(axis=1)
+                ids[stop, step] = 2
+                active[stop] = False
             if not active.any():
                 return ids[:, : step + 1].copy()
         raise RuntimeError("Decoder failed to stop")

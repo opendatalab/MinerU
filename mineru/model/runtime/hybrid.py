@@ -279,6 +279,13 @@ def _create_atom_model(model_name: str, **kwargs: Any) -> Any:
                 kwargs.get("device"),
             )
     elif model_name == AtomicModelName.MFR:
+        from ...config import get_config
+
+        lite_dir = get_config().model.mfr_lite_dir
+        if lite_dir:
+            from ..mfr.plus_m_lite import load_plus_m_lite
+
+            return load_plus_m_lite(lite_dir, small_backend, kwargs.get("device"))
         if small_backend == "onnx":
             from ..download import download_model_files
             from ..mfr.pp_formulanet_plus_m_onnx import PPFormulaNetPlusMONNX

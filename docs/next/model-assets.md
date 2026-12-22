@@ -157,9 +157,71 @@ Seal 首先以 `rtol=1e-4, atol=1e-5` 比较概率图。若超限，报告保留
 `scripts.check_formula_generation_limit` 使用同样的 `--reference`、`--candidate` 和 `--output-dir` 参数，
 在诊断副本中固定 argmax 为非 EOS token，保留原图的序列更新和停止逻辑，验证超长序列边界。
 
+### Plus-M 轻量模型 {#plus-m-lite}
+
+可单独替换公式识别权重。未指定轻量包时沿用发布版 4.5 模型。以下按十进制 MB 统计单个后端的
+公式模型目录，包括权重、图、配置、词表映射及校验清单。加载时会还原卷积通道，显存占用不会同比例缩小。
+
+| 后端 | 发布版 | 25,600 行轻量包 | 50,000 行对照包 |
+| --- | ---: | ---: | ---: |
+| Torch | 619.71 MB | 170.27 MB | 217.95 MB |
+| ONNX | 593.72 MB | 204.26 MB | 266.57 MB |
+
+有本地 4.5 权重时，可以在源码根目录离线导出。只需一种后端时，省略另一种后端的参数。
+导出 Torch 权重需要安装 `mineru[torch]`。脚本按发布清单核对输入文件，不覆盖已有的目标子目录。
+
+```bash
+models="$HOME/.mineru/models"
+python -m scripts.export_plus_m_lite \
+  --torch "$models/MinerU-4.5_models_torch/MFR/pp_formulanet_plus_m" \
+  --onnx "$models/MinerU-4.5_models_onnx/MFR/pp_formulanet_plus_m" \
+  --output "$models/plus-m-lite"
+export MINERU_MODEL_MFR_LITE_DIR="$models/plus-m-lite"
+```
+
+已有轻量包时可直接设置 `MINERU_MODEL_MFR_LITE_DIR` 或配置文件中的 `model.mfr_lite_dir`。
+请指定含后端子目录的根目录，重启进程后生效。
+只在创建公式模型时加载当前后端的包。其余小模型仍按原配置加载。取消该配置并重启即可恢复发布版。
+需要完整词表做回归对照时，导出命令加 `--full-vocab` 并指定另一输出目录。不要混用两个版本的文件。
+
+导出器默认读取源码中的 `scripts/data/plus_m_25600.hex`，同步裁剪输入嵌入和输出投影。
+位图按原 ID 升序排列，每个字节从低位到高位对应八个 ID。19,903 个保留项来自公式语料、特殊标记、
+字节和跨语言字符保护及中文题库的并集，其余 5,697 项按原输入嵌入的 L2 范数降序补齐，同分时原 ID 小的优先。
+生成在紧凑词表上进行，结束后通过 `original_ids.npy` 还原原 ID，再交给 50,000 项原分词器。
+未保留的词条无法直接生成，含少见文字的公式可能改变含义。评估时应使用实际版面框和原始页图，
+保留行间公式的灰点处理。核查所有发生变化的输出时需要对照原图，不能只看平均分。
+
+- Torch 读取 `torch/PP-FormulaNet_plus-M.safetensors`，在加载时还原卷积的全零通道。CPU 默认使用 FP32，MPS 和 CUDA 使用 FP16。
+  导出 25,600 词表的 Torch 包时，脚本会从 `scripts/data/` 复制配套的 `plus_m_draft.safetensors`（2.19 MB）。
+  草稿头为后续四个位置各预测一个候选，主模型一次验证五个位置，只提交连续匹配的前缀和主模型选出的下一个词条。
+  MPS 和 CPU 自动使用快速版，其他 Torch 设备使用对齐版。对齐版对易受浮点误差影响的矩阵乘法分组，
+  尽量复现单步解码。两种模式都可能因设备和计算形状不同而产生少量输出差异。
+  旧版不含草稿头的包继续单步解码，重新导出到新目录即可启用草稿头。完整词表和自定义提示沿用原路径。
+  NVIDIA CUDA 使用 PyTorch 原生内存分配器时，可为每个 512 步解码段捕获 CUDA Graph。
+  两个 Basic 窗口同时活跃时，新段跳过录图，草稿验证仍使用对齐版。
+- ONNX 读取 `onnx/` 下的编码器及解码器。常规图与 `*.fp16.onnx` 通过标准外部数据共享 `encoder.data`、`decoder.data`。
+  半精度编码器额外保存零值符号位的差异，初始化时通过常量运算恢复卷积权重的原始位型，避免在 AMD 上改变识别结果。
+  DirectML 和 WebGPU 直接加载半精度编码器。NVIDIA 使用 GPU 单步解码，Intel、AMD 采用 GPU 编码和 CPU 分段解码。
+  CPU 图对保留的半精度矩阵和卷积核另存每个数值的 4 位舍入修正。轻量包的解码器以该权重附近的 FP16 数值间距为单位保存偏差，
+  编码器和完整词表对照包使用相对误差。
+  初始化时还原为 FP32 参与运算。舍入修正仍有误差，可能改变分数相近的候选次序。
+  紧凑包在首段 512 步后，每个续写段的中点额外检查连续 256 个 token 的纯 `\quad` 重复。
+  原段末周期检查、灰点处理和 2,560 步上限保持不变。
+- 复制模型时保留整个后端子目录，包括 `*_inference.json`、`sha256.json` 和紧凑包的 `original_ids.npy`。
+  运行时只需要轻量包里的公式模型文件。文件缺失或摘要不符会报错。
+  清单用于发现文件混用和损坏，模型包应来自可信来源。
+
+可用以下命令直接识别公式裁图。Torch 可选 `mps`、`cuda` 或 `torch-cpu`。
+Windows ONNX 可分别选 `dml` 和 `webgpu`，`cpu` 可单独核验 ONNX CPU 路径。
+命令接收未提亮的原始 RGB 裁图，核对实际执行设备，按输入顺序输出 JSON。
+
+```bash
+python -m scripts.predict_plus_m_lite --model-dir /path/to/plus-m-lite --device mps formula1.png formula2.png
+```
+
 ### Plus-M 运行时分段解码 {#plus-m}
 
-所有平台（含 Linux CPU）都从 4.5 模型目录加载 `encoder.onnx` 和 `decoder.onnx`，合计约 564 MiB。
+默认配置下，各平台的 ONNX 后端从 4.5 模型目录加载 `encoder.onnx` 和 `decoder.onnx`，合计约 564 MiB。
 全新安装直接下载双图。旧单图 SHA-256 匹配时，客户端以随包模板和原文件中的权重分块还原缺失成员，
 校验结果与公开文件一致后原子替换。无法识别的单图留在原处，缺失成员按模型源设置处理。
 
