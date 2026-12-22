@@ -19,12 +19,20 @@ if TYPE_CHECKING:
 
 
 def _onnx_model(folder: Path, backend: str) -> PPFormulaNetPlusMONNX:
-    """显式选择 CPU 或首选 Windows 适配器，不修改进程的自动选卡偏好。"""
+    """显式选择 CPU、DirectML 或 WebGPU，不修改进程的自动选卡偏好。"""
     from mineru.model.runtime.device_state import model_device_scope
     from mineru.model.runtime.device_types import OnnxSelection, RuntimeDevice
 
     selection = OnnxSelection()
-    if backend != "cpu":
+    if backend == "webgpu" and sys.platform == "linux":
+        from mineru.model.runtime.webgpu import discover_webgpu_devices, select_webgpu_device
+
+        adapter = select_webgpu_device(discover_webgpu_devices())
+        if adapter is None:
+            raise RuntimeError("No eligible Linux WebGPU device")
+        selection = OnnxSelection("gpu", adapter, "explicit_backend", "webgpu")
+        print(f"Adapter: {adapter}", file=sys.stderr)
+    elif backend != "cpu":
         from mineru.model.runtime.webgpu import windows_webgpu_device
         from mineru.model.runtime.windows_gpu import discover_gpus, preferred_gpu
 
@@ -32,7 +40,7 @@ def _onnx_model(folder: Path, backend: str) -> PPFormulaNetPlusMONNX:
         if gpu is None:
             raise RuntimeError("No Windows GPU available")
         adapter = windows_webgpu_device(gpu) if backend == "webgpu" else gpu
-        selection = OnnxSelection("gpu", adapter, "configured_gpu", backend)
+        selection = OnnxSelection("gpu", adapter, "explicit_backend", backend)
         print(f"Adapter: {gpu.name} ({gpu.luid})", file=sys.stderr)
     with model_device_scope(RuntimeDevice(selection)):
         return load_plus_m_lite(str(folder), "onnx")

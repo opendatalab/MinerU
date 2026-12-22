@@ -17,11 +17,12 @@ if TYPE_CHECKING:
     from .pp_formulanet.predict_formula import FormulaRecognizer
     from .pp_formulanet_plus_m_onnx import PPFormulaNetPlusMONNX
 
-__all__ = ["DRAFT_FILE", "LiteVocabulary", "load_plus_m_lite", "validate_draft", "validate_original_ids"]
+__all__ = ["DRAFT_FILE", "DRAFT_ONNX", "LiteVocabulary", "load_plus_m_lite", "validate_draft", "validate_original_ids"]
 
 _CONFIG = "PP-FormulaNet_plus-M_inference.json"
 _MAPPING = "original_ids.npy"
 DRAFT_FILE = "plus_m_draft.safetensors"
+DRAFT_ONNX = "decoder.draft.onnx"
 # 第四轮四步头和训练时的主模型清单，避免把其他词表或训练轮次的权重装进同一个包。
 _DRAFT_SHA = "10999d4642e9fd36bbfd0e285b82f52c54085a94533fa8f6f5164cc1c7f1be4c"
 _TEACHER_SHA = "0e6e4d9211889887ddc024b04a2bd2e194b9edb49c0681cde7307ba9d26671a4"
@@ -32,6 +33,14 @@ _DECODER_SHA = "fbc52fde10d96cb3382d8a9e57f876d6e053a9c2422e5049ffd8d5822280aee8
 _FILES = {
     "torch": {_CONFIG, "PP-FormulaNet_plus-M.safetensors"},
     "onnx": {_CONFIG, "encoder.onnx", "encoder.fp16.onnx", "encoder.data", "decoder.onnx", "decoder.fp16.onnx", "decoder.data"},
+}
+_DRAFT_FILES = (_FILES["onnx"] - {"decoder.onnx", "decoder.fp16.onnx"}) | {
+    _MAPPING,
+    DRAFT_ONNX,
+    "decoder.draft.k4.onnx",
+    "decoder.draft.fp16.onnx",
+    "decoder.dml.draft.onnx",
+    "draft.data",
 }
 
 
@@ -71,7 +80,8 @@ def load_plus_m_lite(root: str, backend: str, device: str | None = None) -> Form
     folder = Path(root).expanduser() / backend
     checks = json.loads((folder / "sha256.json").read_bytes())
     optional = {_MAPPING, DRAFT_FILE} if backend == "torch" else {_MAPPING}
-    if not isinstance(checks, dict) or checks.keys() - optional != _FILES[backend]:
+    draft = backend == "onnx" and isinstance(checks, dict) and checks.keys() == _DRAFT_FILES
+    if not isinstance(checks, dict) or (not draft and checks.keys() - optional != _FILES[backend]):
         raise ValueError(f"Invalid Plus-M Lite manifest: {folder}")
     if DRAFT_FILE in checks:
         validate_draft(checks)
@@ -97,6 +107,7 @@ def load_plus_m_lite(root: str, backend: str, device: str | None = None) -> Form
         str(folder / "encoder.onnx"),
         str(folder / _CONFIG),
         device=device,
-        decoder_path=str(folder / "decoder.onnx"),
+        decoder_path=str(folder / (DRAFT_ONNX if draft else "decoder.onnx")),
         lite=lite,
+        draft=draft,
     )

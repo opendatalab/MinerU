@@ -23,7 +23,62 @@ if TYPE_CHECKING:
     from .device_types import OnnxSelection
     from .onnx import DirectMLSession, WebGPUSession
 
-__all__ = ["try_create_fp16_encoder", "try_create_gpu_decoder"]
+__all__ = [
+    "draft_cpu_path",
+    "draft_cpu_options",
+    "draft_cpu_threads",
+    "preferred_draft_device",
+    "try_create_fp16_encoder",
+    "try_create_gpu_decoder",
+]
+
+
+def preferred_draft_device(selection: OnnxSelection) -> OnnxSelection:
+    """仅对 Windows NVIDIA 的公式草稿包优先同一张卡的 WebGPU，不改全局选型。"""
+    from .device_types import OnnxSelection
+    from .webgpu import windows_webgpu_device
+    from .windows_gpu import GpuAdapter
+
+    adapter = selection.adapter
+    if (
+        sys.platform == "win32"
+        and selection.device == "gpu"
+        and selection.backend == "dml"
+        and selection.reason != "explicit_backend"
+        and isinstance(adapter, GpuAdapter)
+        and adapter.vendor_id == 0x10DE
+    ):
+        try:
+            return OnnxSelection("gpu", windows_webgpu_device(adapter), selection.reason, "webgpu")
+        except Exception as error:
+            logger.warning("Formula WebGPU adapter unavailable, keeping DirectML: {}", error)
+    return selection
+
+
+def draft_cpu_path(path: str, selection: OnnxSelection) -> str:
+    """AMD 的两种编码后端共用四步验证图，其他设备默认用两步图。"""
+    if selection.device == "gpu" and selection.adapter is not None and selection.adapter.vendor_id == 0x1002:
+        return str(Path(path).with_name("decoder.draft.k4.onnx"))
+    return path
+
+
+def draft_cpu_threads(configured: int) -> int:
+    """整条草稿推理最多用四个 CPU 线程，用户的更小限制和进程配额仍然有效。"""
+    from .cpu_threads import effective_cpu_count
+    from .onnx import get_op_num_threads
+
+    requested = configured if configured > 0 else get_op_num_threads("MINERU_INTRA_OP_NUM_THREADS")
+    return min(4, effective_cpu_count(), requested if requested > 0 else 4)
+
+
+def draft_cpu_options() -> ort.SessionOptions:
+    """编码与解码分时执行，前一会话在最后一个 Run 返回时停止自旋，把线程预算让给下一阶段。"""
+    import onnxruntime as ort
+
+    options = ort.SessionOptions()
+    options.inter_op_num_threads = 1
+    options.add_session_config_entry("session.force_spinning_stop", "1")
+    return options
 
 
 def _prepare_fp16_graph(source: Path) -> Path | None:
@@ -57,7 +112,7 @@ def _prepare_fp16_encoder(encoder: Path) -> Path | None:
 
 
 def try_create_gpu_decoder(
-    decoder_path: str, selection: OnnxSelection, *, lite: LiteVocabulary | None = None
+    decoder_path: str, selection: OnnxSelection, *, lite: LiteVocabulary | None = None, draft: bool = False
 ) -> FP16Decoder | None:
     """只在选中的 NVIDIA 适配器上派生定长图，其他设备及初始化失败时使用 CPU 分段解码。"""
     from .webgpu import WebGPUDevice
@@ -74,9 +129,12 @@ def try_create_gpu_decoder(
         return None
 
     try:
-        from ..mfr.onnx_gpu_decoder import FP16Decoder
+        from ..mfr.onnx_gpu_decoder import FP16BlockDecoder, FP16Decoder
 
         if lite:
+            if draft:
+                name = "decoder.dml.draft.onnx" if selection.backend == "dml" else "decoder.draft.fp16.onnx"
+                return FP16BlockDecoder(Path(decoder_path).with_name(name), adapter, spacing=lite.spacing_patterns())
             return FP16Decoder(Path(decoder_path).with_suffix(".fp16.onnx"), adapter, spacing=lite.spacing_patterns())
         path = _prepare_fp16_graph(Path(decoder_path))
         return FP16Decoder(path, adapter) if path is not None else None
@@ -86,7 +144,7 @@ def try_create_gpu_decoder(
 
 
 def try_create_fp16_encoder(
-    encoder_path: str, selection: OnnxSelection, intra_op_num_threads: int, *, lite: bool = False
+    encoder_path: str, selection: OnnxSelection, intra_op_num_threads: int, *, lite: bool = False, draft: bool = False
 ) -> tuple[DirectMLSession | WebGPUSession, ort.InferenceSession] | None:
     """只在已选 GPU 上尝试半精度编码，避免通用会话自动把半精度图交给 CPU。"""
     from .webgpu import WebGPUDevice
@@ -108,9 +166,14 @@ def try_create_fp16_encoder(
         from ..mfr.onnx_graph import build_cross_kv_cast
 
         promote = create_ort_session(build_cross_kv_cast(), intra_op_num_threads=1, inter_op_num_threads=1)
-        encoder = create_ort_session(
-            str(path), adapter=selection.adapter, model_kind="mfr", intra_op_num_threads=intra_op_num_threads
-        )
+        if draft:
+            encoder = create_ort_session(
+                str(path), adapter=selection.adapter, model_kind="mfr", intra_op_num_threads=1, inter_op_num_threads=1
+            )
+        else:
+            encoder = create_ort_session(
+                str(path), adapter=selection.adapter, model_kind="mfr", intra_op_num_threads=intra_op_num_threads
+            )
     except Exception as error:
         logger.warning("Formula FP16 encoder preparation failed, retrying FP32: {}", error)
         return None
