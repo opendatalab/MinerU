@@ -23,8 +23,11 @@ logger = logging.getLogger("mineru.watch")
 def _in_hidden_directory(filepath: str, watch_root: str) -> bool:
     """判断监控根与文件之间是否存在隐藏目录，监控根自身及上层目录不计。"""
     root = Path(normalize_doclib_path(watch_root))
-    path = Path(filepath)
-    return path.is_relative_to(root) and any(part.startswith(".") for part in path.relative_to(root).parts[:-1])
+    try:
+        relative = Path(filepath).relative_to(root)
+    except ValueError:
+        return False
+    return any(part.startswith(".") for part in relative.parts[:-1])
 
 
 class WatchLoop:
@@ -143,12 +146,13 @@ class WatchLoop:
         ext = Path(filepath).suffix.lstrip(".").lower()
         if ext not in DISCOVERABLE_EXTENSIONS or is_office_temp_lock_file(filepath):
             return
+        # 与目录扫描一致，先跳过隐藏目录中的新文件，仅刷新仍在跟踪的活动记录。
+        if watch_root is not None and _in_hidden_directory(filepath, watch_root):
+            active = await self.db.fetchone("SELECT 1 FROM files WHERE path=? AND status=?", (filepath, FILE_STATUS_ACTIVE))
+            if active is None:
+                return
         if await self.config_svc.is_path_excluded(filepath):
             return
-        # 与目录扫描一致：不从监控根下的隐藏目录发现新文件，已入库的文件仍需刷新状态。
-        if watch_root is not None and _in_hidden_directory(filepath, watch_root):
-            if await self.db.fetchone("SELECT 1 FROM files WHERE path=?", (filepath,)) is None:
-                return
         await self._refresh_file(filepath, watch_id)
 
     async def _refresh_file(self, filepath: str, watch_id: int) -> None:

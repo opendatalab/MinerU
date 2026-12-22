@@ -3527,27 +3527,44 @@ def test_watch_event_skips_new_files_in_hidden_directories_like_scan(tmp_path: P
             db=db, fts=FTSManager(db), config_svc=config_svc, data_dir=str(tmp_path / "data"), parse_lock_timeout_sec=1800
         )
         watch_loop = WatchLoop(db=db, config_svc=config_svc, ingest_svc=parse_svc.ingest, scan_interval_sec=300)
-        # 监控根自身是隐藏目录时，其中的普通文件仍应入库。
+        # 只跳过监控根下的隐藏目录，监控根和文件名本身可以以点号开头。
         root = tmp_path / ".vault"
-        (root / ".trash").mkdir(parents=True)
+        root.mkdir()
+        watch_id = (await config_svc.add_watch(str(root)))["id"]
         note = root / "note.md"
-        note.write_text("note", encoding="utf-8")
-        trashed = root / ".trash" / "old.md"
-        trashed.write_text("old", encoding="utf-8")
+        hidden_file = root / "sub" / ".hidden.md"
+        for path in (
+            note,
+            hidden_file,
+            root / ".trash/old.md",
+            root / "sub/.drafts/deep/s.md",
+            root / ".venv/readme.md",
+        ):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("content", encoding="utf-8")
+            await watch_loop._handle_event(str(path), watch_id=watch_id, watch_root=str(root))
+
+        rows = await db.fetchall("SELECT path, status FROM files")
+        rule = await db.fetchone("SELECT hit_count FROM exclude_rules WHERE pattern=?", ("*/.venv/*",))
+
         # 用户显式处理过的隐藏目录文件已入库，删除事件仍需更新状态。
         tracked = root / ".trash" / "tracked.md"
         tracked.write_text("tracked", encoding="utf-8")
         await parse_svc.ingest.refresh_file(str(tracked))
-        watch_id = (await config_svc.add_watch(str(root)))["id"]
-
-        await watch_loop._handle_event(str(note), watch_id=watch_id, watch_root=str(root))
-        await watch_loop._handle_event(str(trashed), watch_id=watch_id, watch_root=str(root))
         tracked.unlink()
         await watch_loop._handle_event(str(tracked), watch_id=watch_id, watch_root=str(root))
+        deleted = await db.fetchone("SELECT status FROM files WHERE path=?", (str(tracked),))
 
-        rows = await db.fetchall("SELECT path, status FROM files ORDER BY path")
-        assert {row["path"]: row["status"] for row in rows} == {str(note): "active", str(tracked): "deleted"}
+        # 同一路径再次出现新文件时，不能重新激活保留的删除记录。
+        tracked.write_text("replacement", encoding="utf-8")
+        await watch_loop._handle_event(str(tracked), watch_id=watch_id, watch_root=str(root))
+        recreated = await db.fetchone("SELECT status FROM files WHERE path=?", (str(tracked),))
         await db.close()
+
+        assert {row["path"]: row["status"] for row in rows} == {str(note): "active", str(hidden_file): "active"}
+        assert rule is not None and rule["hit_count"] == 0
+        assert deleted is not None and deleted["status"] == "deleted"
+        assert recreated is not None and recreated["status"] == "deleted"
 
     asyncio.run(_run())
 
