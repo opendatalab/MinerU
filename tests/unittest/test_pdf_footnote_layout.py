@@ -101,8 +101,11 @@ def test_real_footnote_survives_recognition_and_native_fill(
         formulas: list[list[dict[str, Any]]],
         need_rec_img: bool,
         types: set[str],
+        *,
+        rescore_empty: bool,
     ) -> list[list[dict[str, Any]]]:
         """复放公式遮罩后的 OCR 框，确保改标修复也保留 OCR 所用公式位置。"""
+        assert not rescore_empty
         assert [item["bbox"] for item in formulas[0]] == [formula_bbox]
         assert len(blocks[0]) == 1 and blocks[0][0]["type"] == "page_footnote"
         return deepcopy(fixture["ocr_detection"])
