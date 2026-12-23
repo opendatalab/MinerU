@@ -28,6 +28,29 @@ _PP_COMMAND_REPLACEMENTS = {
     r"\Tilde": r"\tilde",
     r"\hdots": r"\cdots",
     r"\pounds": "£",
+    # 离线 MathJax 不提供的符号与重音命令，优先保留原符号。
+    r"\P": "¶",
+    r"\Bar": r"\bar",
+    r"\Dot": r"\dot",
+    r"\Chi": "Χ",
+    r"\textmu": "µ",
+    r"\textlangle": "⟨",
+    r"\textrangle": "⟩",
+    r"\textbar": "|",
+    r"\textless": "<",
+    r"\textgreater": ">",
+    r"\textellipsis": "…",
+    r"\textquotedblleft": r"\unicode{x201C}",
+    r"\textquotedblright": r"\unicode{x201D}",
+    r"\slash": "/",
+    # 公式编号保留原文，纯排版修饰可退化为空白或默认样式。
+    r"\eqno": r"\quad",
+    r"\operatornamewithlimits": r"\operatorname*",
+    r"\bigtimes": r"\mathop{\times}",
+    r"\/": " ",
+    r"\em": "",
+    r"\normalfont": "",
+    r"\displaylimits": "",
     r"\textsc": "",  # 省略小型大写样式，保留原有参数分组。
     r"\theequation": "{}",  # 独立公式没有文档计数器，保留模型输出的显式编号。
 }
@@ -195,21 +218,27 @@ def fix_left_right_pairs(latex_formula: str) -> str:
             if _has_following_script(latex_formula, end):
                 empty_base_positions.add(pos)
 
+    check_environments = r"\verb" not in latex_formula and "%" not in latex_formula
     for idx, pair in enumerate(pairs):
         if pair.right is None:
             continue
         right_pos, right_end, right_depth, right_has_delim = pair.right
+        # 跨过单侧环境边界时，保留可见括号；完整包裹内嵌矩阵时保留伸缩。
+        if check_environments and latex_formula.count(r"\begin{", pair.left_end, right_pos) != latex_formula.count(
+            r"\end{", pair.left_end, right_pos
+        ):
+            pair.crosses_alignment = True
         if pair.left_depth == right_depth and not pair.crosses_alignment:
             close_positions[idx] = right_pos
             continue
         target = find_group_end(latex_formula, pair.left_pos, pair.left_depth)
-        # 顶层左命令没有可迁移到的组尾。仅在空右定界符落入内层、分组已闭合时原地降级。
+        # 顶层左命令没有可迁移到的组尾，仅在右定界符落入已闭合的内层分组时原地降级。
         null_right = right_has_delim and latex_formula[right_end - 1] == "."
-        nested_null = pair.left_depth == 0 and right_depth > 0 and null_right and not brace_stack
-        if target == -1 and not pair.crosses_alignment and not nested_null:
+        nested_right = pair.left_depth == 0 and right_depth > 0 and right_has_delim and not brace_stack
+        if target == -1 and not pair.crosses_alignment and not nested_right:
             continue
         has_script = _has_following_script(latex_formula, right_end)
-        if nested_null or pair.crosses_alignment or (has_script and right_has_delim and not null_right):
+        if nested_right or pair.crosses_alignment or (has_script and right_has_delim and not null_right):
             strip_command(pair.left_pos, r"\left", pair.left_end, pair.left_has_delim)
             strip_command(right_pos, r"\right", right_end, right_has_delim)
             for pos, end, has_delim in middle_spans.get(idx, ()):
@@ -312,6 +341,13 @@ def fix_latex_environments(s: str) -> str:
     1. 如果缺少\\begin标签则在开头添加
     2. 如果缺少\\end标签则在末尾添加
     """
+    # 误用内层环境名称闭合外层 aligned 时，先校正末尾，避免首尾各补一个多余环境。
+    if s.startswith(r"\begin{aligned}") and r"\end{aligned}" not in s:
+        end = re.search(r"\\end\{([a-zA-Z*]+)\}(?=[.,;]?\s*$)", s)
+        if end and end[1] in ENV_TYPES:
+            inner = s[len(r"\begin{aligned}") : end.start()]
+            if Counter(re.findall(r"\\begin\{([^{}]+)\}", inner)) == Counter(re.findall(r"\\end\{([^{}]+)\}", inner)):
+                s = s[: end.start()] + r"\end{aligned}" + s[end.end() :]
     for env in ENV_TYPES:
         begin_count = len(ENV_BEGIN_PATTERNS[env].findall(s))
         end_count = len(ENV_END_PATTERNS[env].findall(s))
@@ -343,20 +379,18 @@ def fix_mathring_font_arguments(s: str) -> str:
 
 
 def remove_up_commands(s: str) -> str:
-    """Remove unnecessary up commands from LaTeX code."""
-    UP_PATTERN = re.compile(r'\\up([a-zA-Z]+)')
-    s = UP_PATTERN.sub(
-        lambda m: m.group(0) if m.group(1) in ["arrow", "downarrow", "lus", "silon"] else f"\\{m.group(1)}", s
-    )
-    return s
+    """去掉希腊字母的正体前缀，保留箭头、鱼叉等完整控制词。"""
+    keep = {"arrow", "downarrow", "uparrows", "lus", "silon", "harpoonleft", "harpoonright"}
+    return re.sub(r"\\up([a-zA-Z]+)", lambda m: m[0] if m[1] in keep else f"\\{m[1]}", s)
 
 
 def remove_unsupported_commands(s: str) -> str:
-    """Remove unsupported LaTeX commands."""
-    COMMANDS_TO_REMOVE_PATTERN = re.compile(
-        r'\\(?:lefteqn|boldmath|ensuremath|centering|textsubscript|sides|textsl|textcent|emph|protect|null)')
-    s = COMMANDS_TO_REMOVE_PATTERN.sub('', s)
-    return s
+    """只清理完整命令，避免截断 sideset 等合法命令。"""
+    return re.sub(
+        r"\\(?:lefteqn|boldmath|ensuremath|centering|textsubscript|sides|textsl|textcent|emph|protect|null)(?![a-zA-Z])",
+        "",
+        s,
+    )
 
 
 def _apply_shared_latex_repairs(s: str, *, fix_delimiter: bool) -> str:
@@ -369,16 +403,21 @@ def _apply_shared_latex_repairs(s: str, *, fix_delimiter: bool) -> str:
 
 
 def _repair_alignment_braces(s: str) -> str:
-    """仅对花括号失衡的单层对齐环境，按单元格移除孤立右括号或在末尾补一个右括号。"""
-    if s.count(r"\begin{") != 1 or s.count(r"\end{") != 1 or r"\substack" in s:
+    """在单层对齐环境内逐格修复孤立花括号，普通公式只移除唯一多余的右括号。"""
+    begins = s.count(r"\begin{")
+    if begins > 1 or begins != s.count(r"\end{") or r"\substack" in s or r"\verb" in s:
         return s
     plain = re.sub(r"\\.", "", s)
-    if plain.count("{") == plain.count("}"):
+    delta = plain.count("}") - plain.count("{")
+    if delta == 0 or "%" in plain:
         return s
     match = re.search(r"\\begin\{(array|aligned|align\*?)\}(.*?)\\end\{\1\}", s, re.DOTALL)
-    if not match:
+    if match:
+        parts = re.split(r"(\\\\|(?<!\\)&)", match[2])
+    elif not begins and delta == 1:
+        parts = [s]
+    else:
         return s
-    parts = re.split(r"(\\\\|(?<!\\)&)", match[2])
     for i in range(0, len(parts), 2):
         cell = parts[i]
         depth = 0
@@ -393,24 +432,41 @@ def _repair_alignment_braces(s: str) -> str:
                     extra.append(token.start())
         if depth + len(extra) == 1:
             parts[i] = cell + "}" if depth else cell[: extra[0]] + cell[extra[0] + 1 :]
-    return s[: match.start(2)] + "".join(parts) + s[match.end(2) :]
+    return s[: match.start(2)] + "".join(parts) + s[match.end(2) :] if match else parts[0]
 
 
 def fix_pp_formulanet_latex(s: str) -> str:
     """执行 PP-FormulaNet 专用 LaTeX 后处理，不补写 left/right 分隔符。"""
     s = s.replace(r"\textcircled{c}", "⊙")
-    # 只转换有对应圈号的单字符，保留多字符和宏参数。
+    # 优先使用有对应圈号的单字符，其他带圈参数交给 MathJax 的 enclose。
     s = re.sub(r"(?<!\\)\\textcircled\s*\{\s*([0-9<>=+-])\s*\}", lambda m: m[1].translate(_CIRCLED_SYMBOLS), s)
+    s = re.sub(r"(?<!\\)\\(?:text)?circled(?=\s*\{)", r"\\enclose{circle}", s)
     # 先跳过成对的换行反斜线，再按完整控制词转换，预览和导出共用同一份 LaTeX。
-    s = re.sub(r"\\\\|\\[A-Za-z]+", lambda m: _PP_COMMAND_REPLACEMENTS.get(m[0], m[0]), s)
+    s = re.sub(r"\\\\|\\[A-Za-z]+|\\/", lambda m: _PP_COMMAND_REPLACEMENTS.get(m[0], m[0]), s)
+    # 缺失空格的表格横线和误加在汉字前的控制符，均保留后面的原字符。
+    if r"\begin{array}" in s:
+        s = re.sub(r"\\hline(?=[a-zA-Z][(_^&\s])", r"\\hline ", s)
+    s = re.sub(r"(?<!\\)\\(?=[\u4e00-\u9fff\ufffd])", "", s)
+    # 长双箭头保留上方标记，文本上标独立成组，避免后续脚标挂到空底符上。
+    s = re.sub(r"(?<!\\)\\xleftrightarrow(?=\s*\{)", r"\\mathop{\\longleftrightarrow}\\limits^", s)
+    s = re.sub(r"(?<!\\)\\textsuperscript\s*(\{[^{}]*\})", r"{{}^\1}", s)
+    # 略去无法解析的定界符负间距和缺少长度参数的 hspace，保留后续文本。
+    s = re.sub(r"(?<!\\)\\(?:kern\s*[-+]?\s*\\nulldelimiterspace(?![A-Za-z])|hspace\*\s*(?=\\text\b))", " ", s)
+    s = re.sub(r"(?<!\\)\\big\s+\\(wedge|vee|cup|cap)(?![a-zA-Z])", r"\\big\1", s)
+    # 文本参数恰好是一个数值等式或科学计数法时，按数学模式渲染。
+    s = re.sub(
+        r"(?<!\\)\\text\s*(\{[\s()\d.+-]*\\(?:[A-Za-z]+\s*=|times\b)[\s()\d.+-]*(?:\^\s*\{\s*[+-]?\d+\s*\})?\s*\})",
+        r"\1",
+        s,
+    )
     # 只合并被空白隔开的相同上下标标记或定界符尺寸命令。
     s = re.sub(r"(?<!\\)([_^]|\\[bB]igg?)\s+\1(?![A-Za-z])", r"\1", s)
-    # 连续同类脚标用空底符分开，不猜测两组脚标的数学关系。
-    s = re.sub(r"(?<!\\)([_^])(\s*\{[^{}]*\}\s*)(?=\1\s*\{)", r"\1\2{}", s)
+    # 同类脚标之间允许另一个简单异类脚标，重复部分用空底符承载。
+    s = re.sub(r"(?<!\\)([_^])(\s*\{[^{}]*\}\s*(?:(?!\1)[_^]\s*\{[^{}]*\}\s*)?)(?=\1\s*\{)", r"\1\2{}", s)
     # 换行后仅隔开带明显数学结构的方括号，保留 [3pt] 等可选行距。
     s = re.sub(r"(?<!\\)\\\\(?=\[[^\[\]\n()_^=;]*[()_^=;][^\[\]\n]*\])", r"\\\\{}", s)
-    # 分段函数首列只有 [v] 或 [-1,+1] 时，用后续分列符确认它是公式内容。
-    s = re.sub(r"(?<!\\)\\\\(?=\[\s*(?:[a-zA-Z]|[+-]?\d+\s*,\s*[+-]?\d+)\s*\]\s*,?\s*&)", r"\\\\{}", s)
+    # [v] 或 [-1,+1] 紧跟分列符或脚标时也属于公式内容。
+    s = re.sub(r"(?<!\\)\\\\(?=\[\s*(?:[a-zA-Z]|[+-]?\d+\s*,\s*[+-]?\d+)\s*\]\s*(?:,?\s*&|[_^]))", r"\\\\{}", s)
     return _apply_shared_latex_repairs(_repair_alignment_braces(s), fix_delimiter=False)
 
 
@@ -440,6 +496,16 @@ def has_repeating_tail(row: list[int]) -> bool:
         history = row[-(span + 256) :]
         if history[period:] != history[:-period]:
             return True
+    # 变量轮换可能打断固定周期。整段原样复现且后两段的所有 12 词元片段均出现过才停止。
+    if len(row) < REPEAT_HISTORY or 28 in row[-512:]:
+        return False
+    for offset in range(256, REPEAT_HISTORY - 256):
+        if row[-offset - 256] != tail[0] or row[-offset - 256 : -offset] != tail:
+            continue
+        if row[offset:] == row[:-offset]:
+            return False
+        phrases = list(zip(*(row[i:] for i in range(12))))
+        return set(phrases[-512:]) <= set(phrases[:-512])
     return False
 
 

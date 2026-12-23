@@ -39,14 +39,14 @@ def test_fix_mathring_font_arguments_repairs_multiple_occurrences() -> None:
     ("source", "expected"),
     [
         (r"\left x \right y", r"\left x \right y"),
-        (r"\Dot{x}", r"\Dot{x}"),
+        (r"\Dot{x}+\Bar{y}", r"\dot{x}+\bar{y}"),
         (r"{x", r"{x"),
         (r"\upalpha + \emph{x}", r"\alpha + {x}"),
         (r"\textcircled{c}  O _ { 1 } , \textcircled{c} O _ { 2 }", "⊙  O _ { 1 } , ⊙ O _ { 2 }"),
         (r"\textcircled{1} + \textcircled{c}", "① + ⊙"),
         (r"\mathrm { ^ { \mathrm { { \textell } } } N F }", r"\mathrm { ^ { \mathrm { { \ell } } } N F }"),
         (r"{ \theequation \mathit { 1 , 5 2 } }\tag{16}", r"{ {} \mathit { 1 , 5 2 } }\tag{16}"),
-        (r"\textellipsis + \theequationX", r"\textellipsis + \theequationX"),
+        (r"\textellipsis + \textellX + \theequationX", r"… + \textellX + \theequationX"),
         (r"\\textell + \\theequation", r"\\textell + \\theequation"),
         (r"\dag + \ddag + \Tilde{p} + \hdots + \pounds", r"\dagger + \ddagger + \tilde{p} + \cdots + £"),
         (r"\textbf{\textsc{test}} + \textsc{p}_{i}", r"\textbf{{test}} + {p}_{i}"),
@@ -105,7 +105,9 @@ def test_lefteqn_is_only_removed_by_pp() -> None:
     (r"{\left( a \left[ b {c \right] d} \right)}", r"{\left( a \left[ b {c  d} \right]\right)}"),
     (r"{\left(\left[\left|{x\right|\right]}\right)}", r"{\left(\left[\left|{x}\right|\right]\right)}"),
     (r"{\left( a {b \right) c}", r"{\left( a {b \right) c}"),
-    (r"\left( a {b \right) c}", r"\left( a {b \right) c}"),
+    (r"\left( a {b \right) c}", r"( a {b ) c}"),
+    (r"\begin{matrix}\left({x\right)}&y\end{matrix}", r"\begin{matrix}({x)}&y\end{matrix}"),
+    (r"\left\{\begin{array}{c}x\right.\end{array}", r"\{\begin{array}{c}x\end{array}"),
     (r"\frac{\left( a {b \right} c}{2}", r"\frac{\left( a {b } c\right}{2}"),
     (r"\frac{\left( \left( a {b \right \right)}}{2}", r"\frac{\left( \left( a {b  }\right\right)}{2}"),
     (r"\frac{\left( a {b \right \\ c}}{2}", r"\frac{\left( a {b  \\ c}\right}{2}"),
@@ -213,7 +215,7 @@ def test_default_mode_fills_only_missing_delimiters(source: str, expected: str) 
 @pytest.mark.parametrize("source", [
     r"\def\L{\left(}\def\R{\right)}\L x\R", r"\def\R{\right)}\left(\frac12\R", r"\let\R\right \let\L\left \L(x\R)",
     r"\left(\verb|%|\right)", r"\left(\url{a%20b}\right)", "\\left(x%{\n\\right)+y",
-    r"\begin{matrix}\left({x\right)}&y\end{matrix}",
+    r"\left(\begin{matrix}x\\y\end{matrix}\right)",
 ])
 def test_pp_preserves_baseline_formulas(source: str) -> None:
     """验证原先无需移动的宏、注释、原样文本和矩阵示例在 PP 中保持原文。"""
@@ -282,7 +284,7 @@ def test_pp_repairs_preview_markers(source: str, expected: str) -> None:
     [
         r"a\\[3pt]b\\[-1.25em]c\\[0,5em]d\\[\jot]e\\[x,y]f",
         r"x^{a}_{b} + x^{a_{b}}^{c} + x^2^3 + \_{x}_{j}",
-        r"\textcircled{10} + \textcircled{n} + \textcircled{\alpha} + \\textcircled{2}",
+        r"\textcircledX{10} + \\textcircled{n} + \\textcircled{2}",
         r"a\\[1,5pt] & b\\[x,y] & c\\[v]d",
         r"\dagger + \ddagger + \Tildex + \hdotsfor{3} + \poundsign + \textscript{p}",
         r"\\dag + \\ddag + \\textsc{A} + \\pounds",
@@ -292,4 +294,56 @@ def test_pp_repairs_preview_markers(source: str, expected: str) -> None:
 )
 def test_pp_preserves_spacing_and_ambiguous_arguments(source: str) -> None:
     """保留行距、嵌套参数、转义、同前缀命令和歧义配对。"""
+    assert mfr_utils.fix_pp_formulanet_latex(source) == source
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (r"\P \slash \textmu \textlangle x \textrangle \textless \textbar", "¶ / µ ⟨ x ⟩ < |"),
+        (
+            r"\textcircled{10}+\circled{n}+\textcircled{\Delta}",
+            r"\enclose{circle}{10}+\enclose{circle}{n}+\enclose{circle}{\Delta}",
+        ),
+        (r"\int\displaylimits_0^1 x\eqno (1)", r"\int_0^1 x\quad (1)"),
+        (r"\textbf{\em I} + \normalfont x", r"\textbf{ I} +  x"),
+        (r"\eta\textsuperscript{4}_{k}", r"\eta{{}^{4}}_{k}"),
+        (r"\xleftrightarrow{\mathcal{D}}", r"\mathop{\longleftrightarrow}\limits^{\mathcal{D}}"),
+        (r"\begin{array}{cc}\hlineQ_1 & x\end{array}", r"\begin{array}{cc}\hline Q_1 & x\end{array}"),
+        (r"\text{6.00 \times 10^{-04}}+\text{(\beta=0.01)}", r"{6.00 \times 10^{-04}}+{(\beta=0.01)}"),
+        (r"x\kern - \nulldelimiterspace y+\hspace* \text{A}", r"x  y+ \text{A}"),
+        (r"\big \wedge A + x^{\页}", r"\bigwedge A + x^{页}"),
+        (r"x_{i}^{j}_{k}+y^{k}_{i}^{2}", r"x_{i}^{j}{}_{k}+y^{k}_{i}{}^{2}"),
+        (r"u\\[a]_l + v\\[b]^2", r"u\\{}[a]_l + v\\{}[b]^2"),
+        (
+            r"\begin{aligned}x&=\begin{cases}a\\b\end{cases}\end{cases}.",
+            r"\begin{aligned}x&=\begin{cases}a\\b\end{cases}\end{aligned}.",
+        ),
+        (r"\Lambda:=\{x\}}", r"\Lambda:=\{x\}"),
+    ],
+)
+def test_mfr_repairs_exported_formula_commands(source: str, expected: str) -> None:
+    """回放训练图中的符号、排版与环境错误，保证相同输出再次处理不变。"""
+    from mineru.model.mfr.post_process import post_process_formula
+
+    assert post_process_formula(source) == expected
+    assert post_process_formula(expected) == expected
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        r"\upharpoonleft+\upharpoonright+\uparrow+\upsilon+\sideset{}{'}\sum",
+        r"\\P+\Phi+\BarX+\emphasis+\eqnote+\textcircledX{y}",
+        r"\begin{array}{c}\hline x & \multicolumn{2}{p{3em}}{x}\end{array}",
+        r"\begin{array}{ccc}\multicolumn{2}{c}{x}&y\\a&b&c\end{array}",
+        r"\left(\verb|\begin{a}|\right)",
+        r"\kern-3pt + \hspace*{1em} + \text{score 1.0} + \text{gain $x=3$}",
+        r"\xleftrightarrow[below]{above}+\left[\begin{matrix}a&b\end{matrix}\right]",
+        r"x_{i}^{j} + y_{i_{k}}^{j}_{l} + a\\[2pt]_k + b\\[x,y]c",
+        r"x}} + {y",
+    ],
+)
+def test_mfr_preserves_valid_commands_and_ambiguous_syntax(source: str) -> None:
+    """保护合法控制词、可选参数、普通文本和无法简单消歧的分组。"""
     assert mfr_utils.fix_pp_formulanet_latex(source) == source

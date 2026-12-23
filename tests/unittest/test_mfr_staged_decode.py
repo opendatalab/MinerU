@@ -265,6 +265,20 @@ def test_staged_decode_catches_long_cycle_between_checkpoints() -> None:
     assert output[0, 1024] == 2
 
 
+def test_replayed_block_requires_no_new_phrases() -> None:
+    """轮换变量导致周期不固定；即使尾段完全相同，也要保护仍有新项的推导和矩阵。"""
+    from mineru.model.mfr.utils import has_repeating_tail
+
+    order = [0, 1, 2, 0, 1, 3, 2, 0, 0, 2, 3, 1, 2, 0, 1, 3]
+    row = [token for term in order for token in [*range(50, 113), 120 + term]]
+    assert has_repeating_tail(row)
+    changed = row.copy()
+    changed[520], changed[521] = changed[521], changed[520]
+    assert not has_repeating_tail(changed)
+    assert not has_repeating_tail([28 if token == 64 else token for token in row])
+    assert not has_repeating_tail(row[:-1])
+
+
 def test_dense_tail_preserves_sparse_matrix_and_new_terms() -> None:
     """相同片段间夹杂少量变化时识别复读，保留稀疏矩阵的分列和新增项。"""
     from mineru.model.mfr.utils import has_repeating_tail
