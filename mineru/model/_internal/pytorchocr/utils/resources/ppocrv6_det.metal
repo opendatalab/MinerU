@@ -57,3 +57,27 @@ kernel void depthwise(device const float *input, device const float *weight, dev
     }
     output[(pos.z * grid.y + pos.y) * grid.x + pos.x] = sum + bias[channel];
 }
+
+// 1×1 卷积一次读取四个相邻像素，四个输出通道复用输入，仍按原通道顺序累加。
+kernel void pointwise(device const float4 *input, device const float4 *weight, device const float4 *bias,
+                      device float4 *output, constant ConvParams &p, uint2 pos [[thread_position_in_grid]]) {
+    uint plane = p.height * p.width / 4;
+    uint groups = p.outputs / 4;
+    uint batch = pos.y / groups, group = pos.y % groups;
+    uint offset = batch * p.channels * plane + pos.x;
+    float4 a = 0, b = 0, c = 0, d = 0;
+    for (uint i = 0; i < p.channels; ++i) {
+        float4 x = input[offset + i * plane];
+        float4 w = weight[group * p.channels + i];
+        a += x * w.x;
+        b += x * w.y;
+        c += x * w.z;
+        d += x * w.w;
+    }
+    float4 shift = bias[group];
+    uint first = pos.y * 4 * plane + pos.x;
+    output[first] = a + shift.x;
+    output[first + plane] = b + shift.y;
+    output[first + 2 * plane] = c + shift.z;
+    output[first + 3 * plane] = d + shift.w;
+}
