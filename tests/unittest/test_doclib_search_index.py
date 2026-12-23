@@ -92,6 +92,9 @@ async def _old_database(root: Path, monkeypatch: pytest.MonkeyPatch) -> Database
     db = DatabaseManager(str(root / "library.sqlite"))
     with monkeypatch.context() as patch:
         patch.setattr(db_module, "SCHEMA_VERSION", 2)
+        tokenizer = "unicode61 remove_diacritics 2 categories 'L* N* Co Mn Mc'"
+        legacy_sql = [sql.replace(f'tokenize="{tokenizer}"', "tokenize='unicode61'") for sql in db_module._CREATE_TABLES_SQL]
+        patch.setattr(db_module, "_CREATE_TABLES_SQL", legacy_sql)
         await db.initialize()
     await _seed_doc(db)
     await _seed_doc(db, _TEXT_SHA)
@@ -248,6 +251,7 @@ def test_upgrade_records_failed_cache_and_retries_without_exposing_old_index(
         await db.initialize()
         fts = FTSManager(db)
         old_row = await db.fetchone("SELECT text FROM fts_contents WHERE sha256=?", (_SHA,))
+        assert old_row is not None and _URI in strip_sep(old_row["text"])
         await migrate_fts_contents(db, fts, data_dir=str(tmp_path), latex_delimiters=_DELIMITERS)
         assert (await db.fetchone("SELECT error FROM fts_rebuild_queue WHERE sha256=?", (_SHA,)))["error"]
         assert "rebuild deferred" in caplog.text
@@ -270,6 +274,7 @@ def test_index_replacement_and_migration_acknowledgement_are_atomic(tmp_path: Pa
         await _cache(db, tmp_path, _result(), "standard", 1)
         await db.initialize()
         old_row = await db.fetchone("SELECT text FROM fts_contents WHERE sha256=?", (_SHA,))
+        assert old_row is not None and _URI in strip_sep(old_row["text"])
         await db.execute(
             "CREATE TRIGGER fail_ack BEFORE DELETE ON fts_rebuild_queue BEGIN SELECT RAISE(ABORT, 'injected'); END"
         )
@@ -305,3 +310,75 @@ def test_doclib_startup_migrates_before_serving_search(tmp_path: Path, monkeypat
         assert response.json()["total"] == 1
         assert "base64" not in response.text
         assert client.portal.call(app.state.doclib_state.db.fetchall, "SELECT * FROM fts_rebuild_queue") == []
+
+
+def test_metadata_search_survives_partial_source_updates(tmp_path: Path) -> None:
+    """标题和作者可独立命中，解析补齐部分属性后保留另一字段与高档正文。"""
+
+    async def scenario() -> None:
+        """经解析服务更新源属性，再核对索引、文档原值和搜索响应。"""
+        db = DatabaseManager(str(tmp_path / "library.sqlite"))
+        await db.initialize()
+        await _seed_doc(db)
+        fts = FTSManager(db)
+        services = create_parse_services(db, fts, ConfigService(db), str(tmp_path), parse_lock_timeout_sec=60)
+        search = SearchService(db, fts)
+        author = "研究团队"
+        await db.execute("UPDATE docs SET title=?, author=? WHERE sha256=?", ("项目报告", author, _SHA))
+        await fts.replace(sha256=_SHA, tier="advanced", text="계약서를", title="项目报告", author=author)
+        for query in ("项目", "团队", "계약"):
+            rows, total = await search.search(query)
+            assert total == 1 and rows[0]["title"] == "项目报告" and rows[0]["author"] == author
+            assert "\x1f" not in rows[0]["snippet"]
+
+        payload = _result().to_dict()
+        payload["metadata"]["document"] = {"title": "合同管理指南 データベース"}
+        await services.execution._update_source_metadata(_SHA, ParseResult.from_dict(payload))
+        assert await search.search("项目") == ([], 0)
+        assert await db.fetchone("SELECT title, author FROM docs") == {"title": "合同管理指南 データベース", "author": author}
+        for query in ("管理", "データ", "研究", "계약"):
+            rows, total = await search.search(query)
+            assert total == 1 and rows[0]["tier"] == "advanced"
+            assert rows[0]["title"] == "合同管理指南 データベース" and rows[0]["author"] == author
+            response = SearchResponse(query=query, total=total, results=[SearchResult(**row) for row in rows])
+            assert "\\u001f" not in response.model_dump_json()
+
+    asyncio.run(scenario())
+
+
+def test_source_metadata_and_index_rollback_together(tmp_path: Path) -> None:
+    """最后一步更新页数失败时，源属性和已有正文索引也应一起回滚。"""
+
+    async def scenario() -> None:
+        """通过真实触发器中断写入，重试后核对返回的合并值及正文档位。"""
+        db = DatabaseManager(str(tmp_path / "library.sqlite"))
+        await db.initialize()
+        await _seed_doc(db)
+        fts = FTSManager(db)
+        services = create_parse_services(db, fts, ConfigService(db), str(tmp_path), parse_lock_timeout_sec=60)
+        await db.execute("UPDATE docs SET title='old', author='kept', page_count=1")
+        await fts.replace(sha256=_SHA, tier="advanced", text="body", title="old", author="kept")
+        payload = _result().to_dict()
+        payload["metadata"].update(file_suffix="pdf", document={"title": "계약", "page_count": 3})
+        payload["pages"] = [{"page_idx": 0, "blocks": []}]
+        result = ParseResult.from_dict(payload)
+        await db.execute(
+            "CREATE TRIGGER fail_count BEFORE UPDATE OF page_count ON docs BEGIN SELECT RAISE(ABORT, 'page count failed'); END"
+        )
+        with pytest.raises(sqlite3.IntegrityError, match="page count failed"):
+            await services.execution._update_source_metadata(_SHA, result)
+        assert await db.fetchone("SELECT title, page_count FROM docs") == {"title": "old", "page_count": 1}
+        assert await db.fetchone("SELECT title FROM fts_contents") == {"title": "old"}
+        await db.execute("DROP TRIGGER fail_count")
+        merged = await services.execution._update_source_metadata(_SHA, result)
+        assert merged == {"title": "계약", "author": "kept"}
+        assert await db.fetchone("SELECT page_count FROM docs") == {"page_count": 3}
+        assert await db.fetchone("SELECT * FROM fts_contents") == {
+            "sha256": _SHA,
+            "tier": "advanced",
+            "text": "body",
+            "title": tokenize_for_index("계약"),
+            "author": "kept",
+        }
+
+    asyncio.run(scenario())

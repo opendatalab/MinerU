@@ -316,6 +316,7 @@ def _process_text_and_formulas(
             mfd_res,
             need_rec_img,
             ocr_det_type,
+            rescore_empty=parse_mode == "ocr",
         )
 
     # 如果有rec_img则做ocr_rec

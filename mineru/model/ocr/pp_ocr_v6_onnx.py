@@ -185,7 +185,9 @@ class TextDetectorONNX:
         """单图复用同尺寸合批路径，保持四边形及印章多边形的返回类型。"""
         return self.batch_predict([img], max_batch_size=1)[0]
 
-    def _run_det_batch(self, items: list[tuple[int, np.ndarray, np.ndarray, float]]) -> list[tuple[int, DetectionBoxes, float]]:
+    def _run_det_batch(
+        self, items: list[tuple[int, np.ndarray, np.ndarray, float]], recovered_boxes: dict[int, np.ndarray | None] | None
+    ) -> list[tuple[int, DetectionBoxes, float]]:
         """执行同尺寸检测批次；共享推理耗时均摊到各图，后处理使用各自原图信息。"""
         pixels = np.concatenate([item[1] for item in items], axis=0)
         started = time.perf_counter()
@@ -197,6 +199,11 @@ class TextDetectorONNX:
         for position, (index, _, shape_list, preprocess_seconds) in enumerate(items):
             started = time.perf_counter()
             boxes = self._postprocess(predictions[position : position + 1], shape_list[0])
+            if recovered_boxes is not None and index in recovered_boxes and len(boxes) == 0:
+                shape = (int(shape_list[0, 0]), int(shape_list[0, 1]))
+                recovered = self.postprocess_op.rescore_empty(predictions[position, 0], shape)
+                if recovered is not None:
+                    recovered_boxes[index] = self._filter_det_res(recovered, shape)
             results.append((index, boxes, preprocess_seconds + elapsed + time.perf_counter() - started))
         return results
 
@@ -207,8 +214,10 @@ class TextDetectorONNX:
         tqdm_enable: bool = False,
         tqdm_desc: str = "OCR-det Predict",
         tqdm_progress_bar: Optional[Any] = None,
+        *,
+        recovered_boxes: dict[int, np.ndarray | None] | None = None,
     ) -> list[tuple[DetectionBoxes | None, float]]:
-        """按预处理后尺寸分桶，桶满即真批处理，最后恢复输入顺序。"""
+        """按尺寸分桶并恢复输入顺序，仅为 recovered_boxes 指定的原图索引单独回填补检框。"""
         if max_batch_size < 1:
             raise ValueError("max_batch_size must be positive")
         if not img_list:
@@ -225,7 +234,7 @@ class TextDetectorONNX:
 
         def flush(items: list[tuple[int, np.ndarray, np.ndarray, float]]) -> None:
             """回填已完成批次并更新进度，释放桶内的预处理张量。"""
-            for index, boxes, elapsed in self._run_det_batch(items):
+            for index, boxes, elapsed in self._run_det_batch(items, recovered_boxes):
                 results[index] = (boxes, elapsed)
             pbar.update(len(items))
             items.clear()

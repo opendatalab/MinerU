@@ -24,6 +24,7 @@ __all__ = ["PreparedTable", "prepare_table_structure", "recognize_table"]
 Route = Literal["UNet", "LynxTSR"]
 LINE_ALERT = 0.35
 LONG_LINE_RATIO = 0.45
+LINE_CONTRAST = 15
 CUT_GAIN = 0.20
 UNET_MIN_COVERAGE = 0.75
 UNET_MAX_CONFLICT = 0.10
@@ -82,7 +83,29 @@ def _lines(a: np.ndarray) -> np.ndarray:
     k = min(5, max(2, round(min(h, w) / 130)))
     pad = np.pad(a, ((k, k), (0, 0)), constant_values=255)
     bg = np.minimum(pad[: -2 * k], pad[2 * k :])
-    return morphology(bg - np.minimum(bg, a), (max(5, round(w * 0.04)), 1), operation="erode") >= 15
+    return morphology(bg - np.minimum(bg, a), (max(5, round(w * 0.04)), 1), operation="erode") >= LINE_CONTRAST
+
+
+def _border_width(size: int) -> int:
+    """首选模型和穿线检查共用同一侧边范围。"""
+    return max(3, round(size * 0.04))
+
+
+def _inner_lines(gray: np.ndarray, lines: np.ndarray) -> slice:
+    """仅从穿线评分中排除紧邻裁图留白的外框，保留同一边缘区域内的其他分隔线。"""
+    border = _border_width(len(gray))
+
+    def inset(image: np.ndarray, response: np.ndarray) -> int:
+        """从首个有墨迹的位置检查连续长线，外侧已有文字或短线时不跳过后面的长线。"""
+        ink = np.flatnonzero(image[:border].min(axis=1) <= 255 - LINE_CONTRAST)
+        if not len(ink):
+            return 0
+        end = int(ink[0])
+        while end < len(response) and response[end].mean() >= LONG_LINE_RATIO:
+            end += 1
+        return end
+
+    return slice(inset(gray, lines), len(gray) - inset(gray[::-1], lines[::-1]))
 
 
 @dataclass(frozen=True)
@@ -93,6 +116,8 @@ class LineMap:
     vertical: np.ndarray
     scale: float
     margin: int
+    inner_rows: slice
+    inner_cols: slice
 
     @classmethod
     def prepare(cls, rgb: np.ndarray, ocr: np.ndarray | None = None) -> "LineMap":
@@ -101,7 +126,9 @@ class LineMap:
         im = gray_image(rgb)
         if scale < 1:
             im = resize_image(im, None, scale=(scale, scale), interpolation="area")
-        lines = cls(_lines(im), _lines(im.T.copy()).T, scale, 0)
+        horizontal = _lines(im)
+        vertical = _lines(im.T.copy()).T
+        lines = cls(horizontal, vertical, scale, 0, _inner_lines(im, horizontal), _inner_lines(im.T, vertical.T))
         return lines.with_ocr(ocr) if ocr is not None else lines
 
     def with_ocr(self, ocr: np.ndarray) -> "LineMap":
@@ -123,7 +150,9 @@ class LineMap:
             x, y, r, b = np.rint(np.asarray(box) * self.scale).astype(int)
             if r - x > 2 * gap and b - y > 2 * gap:
                 inside[max(0, y + gap) : max(0, b - gap), max(0, x + gap) : max(0, r - gap)] = False
-        return max(float((inside & self.horizontal).sum(1).max() / w), float((inside & self.vertical).sum(0).max() / h))
+        rows = (inside & self.horizontal).sum(1)[self.inner_rows]
+        cols = (inside & self.vertical).sum(0)[self.inner_cols]
+        return max(float(rows.max(initial=0) / w), float(cols.max(initial=0) / h))
 
     def restore_lines(self, rgb: np.ndarray, masked: np.ndarray) -> None:
         """遮罩可能压到格线，按原分辨率保留长横竖线所在行列的像素，不延长真实跨格处的断线。"""
@@ -175,7 +204,7 @@ def _projection(lines: np.ndarray) -> tuple[float, float, int]:
     if min(h, w) < 12:
         return 0.0, 0.0, 0
     scores = lines.mean(1)
-    border = max(3, round(h * 0.04))
+    border = _border_width(h)
     gap = min(5, max(2, round(min(h, w) / 130)))
     hits = np.flatnonzero(scores >= LONG_LINE_RATIO)
     n = int(bool(len(hits))) + int(np.count_nonzero(np.diff(hits) > gap))

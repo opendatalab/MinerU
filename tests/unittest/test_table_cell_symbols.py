@@ -40,6 +40,26 @@ def test_ambiguous_strokes_are_left_alone(pattern: str) -> None:
     assert recover_cell_symbols(grey, cells, 20) == {}
 
 
+@pytest.mark.parametrize("text", ["", "一", "–", "—"])
+def test_ascii_dash_confirms_another_placeholder(text: str) -> None:
+    """已有短横只参与复核，不回写；缺少第二处真实墨迹时保留原文。"""
+    cells = _cells([["10", "20", "30"], ["11", "-", "31"], ["12", text, "32"]])
+    grey = np.full((120, 180), 255, np.uint8)
+    grey[100, 84:96] = 0
+    assert recover_cell_symbols(grey, cells, 20) == {}
+    grey[60, 84:96] = 0
+    assert recover_cell_symbols(grey, cells, 20) == {7: "-"}
+
+
+def test_dash_normalization_requires_numeric_context_and_visible_stroke() -> None:
+    """同表已有两处占位横线时，仍保留非数值行列、区间和无墨迹格。"""
+    cells = _cells([["项目", "10", "20", "30"], ["一", "–", "—", "31"], ["二", "11", "—", "1–3"], ["备注", "—", "", ""]])
+    grey = np.full((160, 240), 255, np.uint8)
+    grey[60, 24:36] = grey[60, 84:96] = grey[60, 144:156] = 0
+    grey[100, 204:216] = grey[140, 84:96] = 0
+    assert recover_cell_symbols(grey, cells, 20) == {5: "-", 6: "-"}
+
+
 def test_check_matrix_preserves_titles_and_literal_letters() -> None:
     """只修复已存在两类符号且有同行同列证据的矩阵内部。"""
     cells = _cells([["", "V", "X", "レ"], ["X", "√", "×", "V"], ["V", "×", "X", "√"], ["", "レ", "√", "×"]])
@@ -85,6 +105,6 @@ def test_render_short_dashes_after_ocr(backend: str, atomic: bool) -> None:
     assert output and output.count("<td>") == len(cells)
     assert "<td>-10</td>" in output
     assert output.count("<td>一</td>") == (2 if atomic else 1)
-    assert output.count("<td>—</td>") == (0 if atomic else 2)
+    assert output.count("<td>-</td>") == (0 if atomic else 2)
     assert output.count("<eq>x</eq>") == int(atomic)
     assert all(call.kwargs["det"] is False for call in ocr.ocr.call_args_list)

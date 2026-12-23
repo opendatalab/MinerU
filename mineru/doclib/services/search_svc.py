@@ -92,8 +92,8 @@ class SearchService:
                 {
                     "sha256": sha,
                     "short_id": doc["short_id"],
-                    "title": row.get("title") or doc.get("title"),
-                    "author": row.get("author") or doc.get("author"),
+                    "title": strip_sep(row.get("title") or "") or doc.get("title"),
+                    "author": strip_sep(row.get("author") or "") or doc.get("author"),
                     "size_bytes": doc["size_bytes"],
                     "page_count": doc.get("page_count"),
                     "tier": result_tier,

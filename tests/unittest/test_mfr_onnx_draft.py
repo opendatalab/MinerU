@@ -120,3 +120,23 @@ def test_gpu_stops_inside_block(pos: int) -> None:
     end = {511: 512, 766: 768, 2559: 2560}[pos]
     assert not active.any() and cursor[0] == end
     assert ids[0, end] == 2 and np.all(ids[0, end + 1 :] == 1)
+
+
+@pytest.mark.parametrize(("period", "prefix", "end"), [(88, 256, 768), (155, 148, 768), (155, 149, 1024)])
+def test_long_cycle_stops_inside_verified_block(period: int, prefix: int, end: int) -> None:
+    """复读行在满足条件的检查点停止，块内后续草稿不写入，仍有新内容的另一行正常继续。"""
+    ids = np.ones((2, end + 5), np.int64)
+    ids[:, 0] = 0
+    ids[:, 1 : prefix + 1] = np.arange(prefix) + 300
+    cycle = np.arange(end + 3 - prefix) % period + 50
+    ids[:, prefix + 1 : end - 1] = cycle[:-5]
+    ids[1, end - 28] = 700
+    main = np.tile(cycle[-5:], (2, 1))
+    inputs = np.column_stack((ids[:, end - 2], main[:, :4]))
+    cursor = np.full(2, end - 2, np.int32)
+    active = np.ones(2, bool)
+    _commit(ids, cursor, active, inputs, main, np.zeros((2, 4), np.int64), None)
+    assert cursor.tolist() == [end, end + 3]
+    assert active.tolist() == [False, True]
+    assert ids[0, end:].tolist() == [2, 1, 1, 1, 1]
+    assert ids[1, end - 1 : end + 4].tolist() == main[1].tolist()

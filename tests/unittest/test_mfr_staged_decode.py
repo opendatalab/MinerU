@@ -224,5 +224,121 @@ def test_repeated_matrix_cells_keep_advancing() -> None:
                     value = i + j if varied and min(i, j) >= n // 2 else int(i == j)
                     ids.extend(38 + int(digit) for digit in str(value))
             for end in range(512, len(ids), 256):
-                history = torch.tensor([ids[max(0, end - 768) : end]])
+                history = torch.tensor([ids[max(0, end - 1024) : end]])
                 assert _repeating_rows(history, 2, 1) == []
+
+
+def test_long_cycle_requires_a_sustained_change_after_the_prefix() -> None:
+    """复现先正常推导后进入 88 步周期的情况，排除仍有新内容和已经结束的行。"""
+    from mineru.model._internal.pytorchocr.modeling.heads.rec_ppformulanet_head import _repeating_rows
+
+    row = torch.cat((torch.arange(256) + 300, torch.arange(512) % 88 + 50))
+    progressing = row.clone()
+    progressing[-20] = 700
+    eos = row.clone()
+    eos[-1] = 2
+    assert _repeating_rows(torch.stack([row, progressing, eos]), 2, 1) == [0]
+
+
+@pytest.mark.parametrize("period", [129, 143, 155, 191])
+def test_longer_cycle_requires_four_copies_and_a_distinct_prefix(period: int) -> None:
+    """长分式需完整复写四次，保护少一个词、整窗同周期和仍在分列的公式。"""
+    from mineru.model._internal.pytorchocr.modeling.heads.rec_ppformulanet_head import _repeating_rows
+
+    repeated = (torch.arange(768) % period) + 50
+    row = repeated.clone()
+    row[: -4 * period] = 300
+    shorter = row.clone()
+    shorter[-4 * period] = 300
+    matrix = row.clone()
+    matrix[matrix == row[-1]] = 28
+    assert _repeating_rows(torch.stack([row, shorter, repeated, matrix]), 2, 1) == [0]
+
+
+def test_staged_decode_catches_long_cycle_between_checkpoints() -> None:
+    """第 769 步才凑满四次，下一检查点仍能看见复读开始前的内容。"""
+    plan = _plan(1)
+    cycle = torch.randint(3, 28, (155,), generator=torch.Generator().manual_seed(7))
+    plan[0, 149:] = cycle.repeat(16)[: 2560 - 149]
+    output, _, _ = _decode(plan)
+    assert torch.equal(output[0, 1:1024], plan[0, :1023])
+    assert output[0, 1024] == 2
+
+
+@pytest.mark.parametrize(
+    "order",
+    [
+        [0, 1, 2, 0, 0, 1, 2, 1, 1, 1, 1, 1],
+        [0, 1, 2, 0, 1, 3, 2, 0, 0, 2, 3, 1, 2, 0, 1, 3],
+        [0, 1, 2, 0, 1, 3, 2, 0, 0, 2, 3, 1, 1, 1, 1, 1],
+    ],
+)
+def test_replayed_block_requires_no_new_phrases(order: list[int]) -> None:
+    """轮换变量导致周期不固定；即使尾段完全相同，也要保护仍有新项的推导和矩阵。"""
+    from mineru.model.mfr.utils import has_repeating_tail
+
+    row = [token for term in order for token in [*range(50, 113), 120 + term]]
+    assert has_repeating_tail(row)
+    changed = row.copy()
+    changed[520], changed[521] = changed[521], changed[520]
+    assert not has_repeating_tail(changed)
+    assert not has_repeating_tail([28 if token == 64 else token for token in row])
+    assert not has_repeating_tail(row[:-1])
+
+
+def test_repeated_environment_requires_unclosed_commands() -> None:
+    """大量环境开始标记未闭合才停止，保护配对环境、普通词元和仍在分列的矩阵。"""
+    from mineru.model.mfr.utils import has_repeating_tail
+
+    row = [t for i in range(24) for t in [82, 2601, 113, 2395, 115, 300 + i % 16, *range(130, 156)]]
+    assert has_repeating_tail(row)
+    assert not has_repeating_tail([83 if t == 82 else t for t in row])
+    assert not has_repeating_tail([28 if t == 130 else t for t in row])
+    row[1::64] = [492] * 12
+    assert not has_repeating_tail(row)
+
+
+def test_overlapping_period_at_checkpoint() -> None:
+    """长积分在检查点差两个词元才循环四次，已有整段可作证据，但出现新项时不能中断。"""
+    from mineru.model.mfr.utils import has_repeating_tail
+
+    period = list(range(100, 250))
+    row = period + list(range(500, 776)) + (period * 4)[:-2]
+    assert has_repeating_tail(row)
+    row[630] = row[22]
+    assert not has_repeating_tail(row)
+
+
+def test_matrix_loop_requires_repeated_equations() -> None:
+    """只识别带等号的整段环境复现，分列或裸控制词本身不能绕过矩阵保护。"""
+    from mineru.model.mfr.utils import has_repeating_tail
+
+    order = [0, 1, 2, 0, 1, 3, 2, 0, 0, 2, 3, 1, 1, 1, 1, 1]
+    block = [82, 2601, 113, 2395, 115, 28, 82, 492, 113, 2395, 115, 51, *range(300, 351)]
+    row = [token for term in order for token in [*block, 400 + term]]
+    assert has_repeating_tail(row)
+    assert not has_repeating_tail([52 if t == 51 else t for t in row])
+    assert not has_repeating_tail([80 if t == 82 else t for t in row])
+
+
+def test_dense_tail_preserves_sparse_matrix_and_new_terms() -> None:
+    """相同片段间夹杂少量变化时识别复读，保留稀疏矩阵的分列和新增项。"""
+    from mineru.model.mfr.utils import has_repeating_tail
+
+    prefix = list(range(30, 94)) * 8
+    tail = [token for i in range(16) for token in [*range(30, 38), *range(32, 39), 39 + i % 3]]
+    assert has_repeating_tail(prefix + tail)
+    assert not has_repeating_tail(prefix + tail[:-1] + [100])
+    matrix = [28 if value == 30 else value for value in prefix + tail]
+    assert not has_repeating_tail(matrix)
+
+
+def test_dense_tail_keeps_increasing_subscripts() -> None:
+    """回放 R4 的 x_17 + ... + x_52，固定模板频繁出现，但下标仍逐项递增。"""
+    from mineru.model.mfr.utils import has_repeating_tail
+
+    terms = []
+    for i in range(17, 54):
+        terms.extend([758, 243, 85, 243, 113, 243, 38 + i // 10, 38 + i % 10, 243, 115, 243, 33])
+    row = list(range(100, 434)) + terms
+    assert not has_repeating_tail(row[:768])

@@ -12,6 +12,9 @@ from . import pytorchocr_utility as utility
 from ..data import create_operators, transform
 from ..postprocess import build_post_process
 
+_DetItem = tuple[int, np.ndarray, np.ndarray, tuple[int, ...]]
+_DetBoxes = np.ndarray | list[np.ndarray]
+
 
 class TextDetector(BaseOCRV20):
     def __init__(self, args, **kwargs):
@@ -185,17 +188,30 @@ class TextDetector(BaseOCRV20):
             raise NotImplementedError
         return preds
 
-    def _postprocess_det_batch(self, preds, batch_shapes, ori_shapes):
+    def _postprocess_det_batch(
+        self,
+        preds: dict[str, np.ndarray],
+        batch_shapes: np.ndarray,
+        batch_items: list[_DetItem],
+        recovered_boxes: dict[int, np.ndarray | None] | None,
+    ) -> list[_DetBoxes]:
         """对完整 batch 执行一次 OCR-det 后处理，再逐张裁剪过滤检测框。"""
         post_results = self.postprocess_op(preds, batch_shapes)
         batch_results = []
-        for post_result, ori_shape in zip(post_results, ori_shapes):
+        for position, (post_result, item) in enumerate(zip(post_results, batch_items, strict=True)):
+            index, _, _, ori_shape = item
             dt_boxes = post_result['points']
             dt_boxes = self._filter_det_res(dt_boxes, ori_shape)
+            if recovered_boxes is not None and index in recovered_boxes and len(dt_boxes) == 0:
+                boxes = self.postprocess_op.rescore_empty(preds["maps"][position, 0], ori_shape[:2])
+                if boxes is not None:
+                    recovered_boxes[index] = self._filter_det_res(boxes, ori_shape)
             batch_results.append(dt_boxes)
         return batch_results
 
-    def _batch_process_preprocessed(self, batch_items):
+    def _batch_process_preprocessed(
+        self, batch_items: list[_DetItem], recovered_boxes: dict[int, np.ndarray | None] | None = None
+    ) -> tuple[list[tuple[_DetBoxes, float]], float]:
         """对已经完成预处理且形状一致的图片执行批量推理。"""
         starttime = time.time()
         if not batch_items:
@@ -203,14 +219,14 @@ class TextDetector(BaseOCRV20):
 
         batch_data = [item[1] for item in batch_items]
         batch_shapes = [item[2] for item in batch_items]
-        ori_shapes = [item[3] for item in batch_items]
 
         try:
             batch_tensor = np.ascontiguousarray(np.stack(batch_data, axis=0))
             batch_shapes = np.stack(batch_shapes, axis=0)
         except Exception:
             batch_results = []
-            for _index, img_processed, shape_list, ori_shape in batch_items:
+            for item in batch_items:
+                _, img_processed, shape_list, _ = item
                 single_tensor = np.expand_dims(np.ascontiguousarray(img_processed), axis=0)
                 single_shape = np.expand_dims(shape_list, axis=0)
                 with torch.inference_mode():
@@ -219,7 +235,7 @@ class TextDetector(BaseOCRV20):
                     inp = self._to_inference_dtype(inp)
                     outputs = self.net(inp)
                 preds = self._build_det_preds(outputs)
-                dt_boxes = self._postprocess_det_batch(preds, single_shape, [ori_shape])[0]
+                dt_boxes = self._postprocess_det_batch(preds, single_shape, [item], recovered_boxes)[0]
                 batch_results.append((dt_boxes, 0))
             return batch_results, time.time() - starttime
 
@@ -230,7 +246,7 @@ class TextDetector(BaseOCRV20):
             outputs = self.net(inp)
 
         preds = self._build_det_preds(outputs)
-        dt_boxes_batch = self._postprocess_det_batch(preds, batch_shapes, ori_shapes)
+        dt_boxes_batch = self._postprocess_det_batch(preds, batch_shapes, batch_items, recovered_boxes)
         total_elapse = time.time() - starttime
         batch_elapse = total_elapse / len(batch_items)
         batch_results = [(dt_boxes, batch_elapse) for dt_boxes in dt_boxes_batch]
@@ -261,12 +277,14 @@ class TextDetector(BaseOCRV20):
 
     def batch_predict(
         self,
-        img_list,
-        max_batch_size=8,
-        tqdm_enable=False,
-        tqdm_desc="OCR-det Predict",
-        tqdm_progress_bar=None,
-    ):
+        img_list: list[np.ndarray],
+        max_batch_size: int = 8,
+        tqdm_enable: bool = False,
+        tqdm_desc: str = "OCR-det Predict",
+        tqdm_progress_bar: tqdm | None = None,
+        *,
+        recovered_boxes: dict[int, np.ndarray | None] | None = None,
+    ) -> list[tuple[_DetBoxes | None, float]]:
         """
         批处理预测方法，支持多张图像同时检测
 
@@ -276,6 +294,7 @@ class TextDetector(BaseOCRV20):
             tqdm_enable: 是否显示内部 OCR-det 进度条
             tqdm_desc: 内部 OCR-det 进度条描述
             tqdm_progress_bar: 外部复用进度条，传入时不在本方法内关闭
+            recovered_boxes: 仅复核字典中的原图索引，补检框单独回填，不改变主批次
 
         Returns:
             batch_results: 批处理结果列表，每个元素为(dt_boxes, elapse)
@@ -307,7 +326,7 @@ class TextDetector(BaseOCRV20):
             for group_items in grouped_items.values():
                 for i in range(0, len(group_items), max_batch_size):
                     batch_items = group_items[i:i + max_batch_size]
-                    group_results, _batch_elapse = self._batch_process_preprocessed(batch_items)
+                    group_results, _batch_elapse = self._batch_process_preprocessed(batch_items, recovered_boxes)
                     for batch_item, batch_result in zip(batch_items, group_results):
                         original_index = batch_item[0]
                         batch_results[original_index] = batch_result
