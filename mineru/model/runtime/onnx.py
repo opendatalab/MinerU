@@ -32,6 +32,13 @@ from .webgpu import (
 from .windows_gpu import GpuAdapter
 
 
+# 识别在不同设备上收益相反，仅对实测型号沿用检测的同卡 WebGPU 优先策略。
+_WEBGPU_REC_DEVICES = {
+    (0x1002, 0x1586),  # Radeon 8060S
+    (0x10DE, 0x2489),  # RTX 3060 Ti
+}
+
+
 class _SerializedSession:
     """Serialize native calls independently of host inference-lock settings."""
 
@@ -230,8 +237,9 @@ def ort_session(
     adapter = route.adapter if route.device == "gpu" else None
     started = time.perf_counter()
     session = None
-    if sys.platform == "win32" and isinstance(adapter, GpuAdapter) and is_detector:
-        # 检测优先使用同卡 WebGPU，失败时仍可用原始选项创建 DirectML 会话。
+    if sys.platform == "win32" and isinstance(adapter, GpuAdapter) and (
+        is_detector or (model_kind == "ocr_rec" and (adapter.vendor_id, adapter.device_id) in _WEBGPU_REC_DEVICES)
+    ):
         try:
             webgpu = windows_webgpu_device(adapter)
             session = create_ort_session(

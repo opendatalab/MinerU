@@ -56,6 +56,9 @@ def test_rescore_uses_original_crop_index_and_no_extra_inference(backend: str) -
         det._preprocess_det_image = lambda x: (x[None], np.array([*x.shape, 1, 1]), (*x.shape, 3))
         inference.side_effect = lambda x: {"maps": x}
         det.net = inference
+    from mineru.model._internal.pytorchocr.data.imaug.operators import DetResizeForTest
+
+    det.resize_op = DetResizeForTest(limit_side_len=960, limit_type="max")
     det.postprocess_op = DBPostProcess(box_thresh=0.5, unclip_ratio=1.5)
     recovered = {0: None, 2: None, 3: None}
     results = det.batch_predict(images, max_batch_size=2, recovered_boxes=recovered)

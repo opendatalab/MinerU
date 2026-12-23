@@ -160,3 +160,30 @@ def test_run_is_serialized_per_session() -> None:
     with ThreadPoolExecutor(max_workers=4) as pool:
         assert list(pool.map(lambda _: session.run(None, {}), range(8))) == [[1]] * 8
     assert maximum == 1
+
+
+@pytest.mark.parametrize(
+    ("vendor", "device", "prefer_webgpu"),
+    [(0x1002, 0x1586, True), (0x10DE, 0x2489, True), (0x8086, 0x7D51, False), (0x1002, 1, False)],
+)
+@pytest.mark.parametrize("unavailable", [False, True])
+def test_windows_ocr_rec_session_preference(
+    monkeypatch: pytest.MonkeyPatch, vendor: int, device: int, prefer_webgpu: bool, unavailable: bool
+) -> None:
+    """只有已验证的设备优先使用同卡 WebGPU，创建失败时重试原 DirectML 会话。"""
+    adapter = GpuAdapter(1, "luid", "gpu", vendor, device, 0)
+    selection = OnnxSelection("gpu", adapter, "configured_gpu", "dml")
+    webgpu = onnx.WebGPUDevice(vendor, device)
+    discover = Mock(return_value=webgpu)
+    session = Mock()
+    factory = Mock(side_effect=[RuntimeError("init"), session] if prefer_webgpu and unavailable else [session])
+    monkeypatch.setattr(onnx, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(onnx, "windows_webgpu_device", discover)
+    monkeypatch.setattr(onnx, "create_ort_session", factory)
+    monkeypatch.setattr(onnx, "confirm_gpu_session", Mock())
+    assert onnx.ort_session("rec.onnx", selection=selection, model_kind="ocr_rec") is session
+    assert discover.call_count == int(prefer_webgpu)
+    expected = [webgpu] if prefer_webgpu else [adapter]
+    if prefer_webgpu and unavailable:
+        expected.append(adapter)
+    assert [call.kwargs["adapter"] for call in factory.call_args_list] == expected

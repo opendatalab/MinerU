@@ -2,6 +2,7 @@
 
 from docvortex.image import gray_image, resize_image
 from PIL import Image
+from ....ocr.batching import prepare_batches
 from ....ocr.image import recognition_batches, resize_text_recognition_batch, resize_text_recognition_image
 import numpy as np
 import math
@@ -325,17 +326,22 @@ class TextRecognizer(BaseOCRV20):
             pbar = tqdm(total=img_num, desc=tqdm_desc, disable=not tqdm_enable)
             should_close_pbar = True
 
+        def prepare(rows: np.ndarray) -> np.ndarray:
+            """标准 CTC 行图共享批缓冲，特殊识别器仍按各自的变换处理。"""
+            return resize_text_recognition_batch(
+                [img_list[i] for i in rows],
+                width_list[rows[-1]],
+                tuple(self.rec_image_shape),
+                self.limited_min_width,
+                self.limited_max_width,
+            )
+
+        prepared = prepare_batches(batches, prepare, prefetch=defer_ctc)
         try:
             for batch_no, batch_indices in enumerate(batches, 1):
                 max_wh_ratio = width_list[batch_indices[-1]]
-                if defer_ctc and device_type == "cuda":
-                    norm_img_batch = resize_text_recognition_batch(
-                        [img_list[i] for i in batch_indices],
-                        max_wh_ratio,
-                        tuple(self.rec_image_shape),
-                        self.limited_min_width,
-                        self.limited_max_width,
-                    )
+                if self.rec_algorithm == "CRNN":
+                    norm_img_batch = next(prepared)
                 else:
                     norm_img_batch = []
                     for ino in batch_indices:
@@ -472,6 +478,7 @@ class TextRecognizer(BaseOCRV20):
                         pbar.update(len(batch_indices))
                 elapse += time.time() - starttime
         finally:
+            prepared.close()
             if should_close_pbar:
                 pbar.close()
 

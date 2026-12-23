@@ -21,7 +21,6 @@ from __future__ import print_function
 from __future__ import unicode_literals
 from docvortex.image import decode_image, gray_image, resize_image
 
-import sys
 import numpy as np
 from PIL import Image
 
@@ -102,6 +101,14 @@ class NormalizeImage(object):
         self.scale = self.scale / self.std
         self.mean = self.mean / self.std
 
+
+    def to_chw(self, image: np.ndarray) -> np.ndarray:
+        """检测输入直接写入连续 CHW 数组，保持原先的 FP32 乘减顺序。"""
+        pixels = np.empty((3, *image.shape[:2]), dtype=np.float32)
+        pixels[:] = image.transpose(2, 0, 1)
+        pixels *= self.scale.reshape(3, 1, 1)
+        pixels -= self.mean.reshape(3, 1, 1)
+        return pixels
 
     def __call__(self, data):
         img = data['image']
@@ -223,18 +230,11 @@ class DetResizeForTest(object):
         # return img, np.array([ori_h, ori_w])
         return img, [ratio_h, ratio_w]
 
-    def resize_image_type0(self, img):
-        """
-        resize image to a size multiple of 32 which is required by the network
-        args:
-            img(array): array with shape [h, w, c]
-        return(tuple):
-            img, (ratio_h, ratio_w)
-        """
-
+    def output_size(self, h: int, w: int) -> tuple[int, int]:
+        """规划分桶与实际缩放共用同一套取整规则，特殊缩放类型按原尺寸分组。"""
+        if self.resize_type != 0:
+            return h, w
         limit_side_len = self.limit_side_len
-        h, w, c = img.shape
-
         # limit the max side
         if self.limit_type == 'max':
             if max(h, w) > limit_side_len:
@@ -267,13 +267,13 @@ class DetResizeForTest(object):
         resize_h = max(int(round(resize_h / 32) * 32), 32)
         resize_w = max(int(round(resize_w / 32) * 32), 32)
 
-        try:
-            if int(resize_w) <= 0 or int(resize_h) <= 0:
-                return None, (None, None)
-            img = resize_image(img, (int(resize_w), int(resize_h)))
-        except:
-            print(img.shape, resize_w, resize_h)
-            sys.exit(0)
+        return resize_h, resize_w
+
+    def resize_image_type0(self, img):
+        """按规划的尺寸缩放，交由调用方处理缩放异常。"""
+        h, w = img.shape[:2]
+        resize_h, resize_w = self.output_size(h, w)
+        img = resize_image(img, (resize_w, resize_h))
         ratio_h = resize_h / float(h)
         ratio_w = resize_w / float(w)
         return img, [ratio_h, ratio_w]

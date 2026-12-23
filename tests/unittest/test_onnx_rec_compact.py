@@ -155,7 +155,7 @@ def test_all_backends_use_compact_graph_and_restore_input_order(
 
     def run(names: list[str], feeds: dict[str, np.ndarray]) -> list[np.ndarray]:
         assert names == [REC_IDS_OUTPUT, REC_SCORES_OUTPUT]
-        labels = feeds["x"][:, 0, 0, 0].astype(np.int64)
+        labels = np.rint((feeds["x"][:, 0, 0, 0] + 1) * 127.5).astype(np.int64)
         batches.append(labels.tolist())
         ids = np.stack([labels, labels, np.zeros_like(labels), labels], axis=1)
         return [ids, np.full(ids.shape, 0.75, dtype=np.float32)]
@@ -166,7 +166,6 @@ def test_all_backends_use_compact_graph_and_restore_input_order(
 
     monkeypatch.setattr(ocr, "ort_session", session)
     rec = ocr.TextRecognizerONNX(str(source), str(dictionary), rec_batch_num=2)
-    monkeypatch.setattr(rec, "_resize_norm_img", lambda image, ratio: np.full((3, 48, 320), image[0, 0, 0], dtype=np.float32))
     inputs = [np.full((10, width, 3), label, dtype=np.uint8) for width, label in [(30, 1), (10, 2), (20, 3), (40, 0), (50, 1)]]
     result, _ = rec(inputs)
     assert result == [("AA", 0.75), ("BB", 0.75), ("CC", 0.75), ("", 1.0), ("AA", 0.75)]

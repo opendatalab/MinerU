@@ -1,6 +1,6 @@
 # ONNX 设备选择、DirectML 与 WebGPU
 
-`model.onnx_device` 控制 ONNX 小模型栈的 CPU/GPU 选择。Windows 使用 DirectML 选卡，正文、表格和印章文本检测优先使用 WebGPU。Linux 的 GPU 路径使用 WebGPU。
+`model.onnx_device` 控制 ONNX 小模型栈的 CPU/GPU 选择。Windows 使用 DirectML 选卡，正文、表格和印章文本检测以及部分设备的文字识别优先使用同卡 WebGPU。Linux 的 GPU 路径使用 WebGPU。
 
 ```yaml
 model:
@@ -180,7 +180,8 @@ Linux 的 Intel 架构限制在选设备时生效，影响该设备上的全部 
 
 | 模型 | Windows | Linux WebGPU |
 |---|---|---|
-| layout / OCR rec / UNet | GPU | GPU |
+| layout / UNet | GPU | GPU |
+| OCR 识别 | 指定型号优先使用同卡 WebGPU，其余使用 DirectML | GPU |
 | MFR（Plus-M） | GPU FP16 编码，NVIDIA GPU 解码，其余 CPU 解码 | 同左，NVIDIA 需确认 Vulkan 设备绑定 |
 | 正文和表格 OCR 检测（Small Det） | WebGPU 优先，DirectML 备用 | GPU |
 | 印章 OCR 检测（PP-OCRv4） | WebGPU 优先，DirectML 备用 | GPU |
@@ -192,9 +193,11 @@ Linux 的 Intel 架构限制在选设备时生效，影响该设备上的全部 
 印章检测按需加载专用的 PP-OCRv4 模型，保留多边形后处理和弯曲文字裁剪。
 三类检测共享设备选型，不单独测速，各自保留独立的参数和会话。选中 CPU 时均使用 CPU，单个会话初始化降级时沿用已选权重。
 
-Windows GPU 上，三类检测按 DXGI LUID、厂商和设备 ID 匹配 WebGPU 注册项。Vulkan 按型号过滤后，
+Windows 的设备选择和自动校准仍使用 DirectML。三类检测优先使用同卡 WebGPU。
+OCR 识别只在实测受益的 Radeon 8060S（`1002:1586`）和 RTX 3060 Ti（`10de:2489`）上沿用这一策略。
+这些会话按 DXGI LUID、厂商和设备 ID 匹配 WebGPU 注册项。Vulkan 按型号过滤后，
 仅在唯一可见显卡的 LUID 与所选适配器一致时启用 WebGPU。插件不可用、无法确认同卡或会话初始化失败时，使用原适配器的 DirectML。
-若 DirectML 初始化也失败，仅该会话回退到 CPU。OCR 识别仍按 DirectML 选型运行。
+若 DirectML 初始化也失败，仅该会话回退到 CPU。
 Windows 上的 LynxTSR 切分模型沿用 ORT 默认的 DirectML metacommands 设置。
 
 | 厂商 | layout | MFR | rec | UNet | 正文、表格和印章检测 |
@@ -238,7 +241,7 @@ MinerU 在 Windows 创建 DirectML 会话前将进程内 ORT 默认日志等级�
 WebGPU 的所有会话创建和 `run` 共用进程内锁，因为多个会话共享 Dawn 状态；CPU 会话不使用此锁。
 参见 [上游并发问题](https://github.com/microsoft/onnxruntime/issues/32561)。
 GPU 会话必须实际启用目标 EP，关闭 Python 层整会话静默回退；不支持的图中算子仍可由 ORT 分配给 CPU。
-WebGPU 初始化失败时，Windows 检测使用原会话选项重试 DirectML，Linux 和 macOS 使用独立选项创建 CPU 会话。回退保留线程、内存及 profiling 设置，隔离插件绑定。
+WebGPU 初始化失败时，Windows 的 OCR 检测和识别使用原会话选项重试 DirectML，Linux 和 macOS 使用独立选项创建 CPU 会话。回退保留线程、内存及 profiling 设置，隔离插件绑定。
 
 ## 六图测速和阈值
 
