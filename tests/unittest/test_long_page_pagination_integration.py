@@ -19,7 +19,6 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from test_cli_parse_full_document import doclib_harness as doclib_harness
 from doclib_test_utils import ParseServices, create_content_read_service, create_parse_services
-from docvortex.document import image_pagination as _image_pagination
 from docvortex.document import pdf_pagination as _pdf_pagination
 from docvortex.document.image_pagination import ImagePaginationOptions
 from docvortex.document.pdf import PDFDocument
@@ -55,9 +54,6 @@ from mineru.types import Tier
 
 requires_pdf_preflight = pytest.mark.skipif(
     not hasattr(_pdf_pagination, "preflight_long_page_pdf"), reason="requires docvortex preflight_long_page_pdf"
-)
-requires_wide_folds = pytest.mark.skipif(
-    not hasattr(_image_pagination.ImagePaginationPlan, "axis"), reason="requires DocVortex horizontal image pagination"
 )
 
 
@@ -102,7 +98,6 @@ def test_fold_plan_validation() -> None:
             PaginationPlan.from_json(json.dumps({**plan, key: value}))
 
 
-@requires_wide_folds
 def test_folded_image_preview_range_and_task(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """WebUI、SDK、API 压缩包使用相同横向计划，选页后不再次纵切。"""
     path = tmp_path / "panels.png"
@@ -614,7 +609,7 @@ def native_doclib(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("mineru.parser.parse", parse_native)
 
 
-@pytest.mark.parametrize("ext", ["png", "pdf", pytest.param("fold.png", marks=requires_wide_folds)])
+@pytest.mark.parametrize("ext", ["png", "pdf", "fold.png"])
 def test_doclib_screenshots_stay_bound_to_batch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ext: str, native_doclib: None
 ) -> None:

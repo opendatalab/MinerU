@@ -164,7 +164,7 @@ Seal 首先以 `rtol=1e-4, atol=1e-5` 比较概率图。若超限，报告保留
   可为 512 步解码段捕获 CUDA Graph。两个 Basic 窗口同时活跃时，新段跳过录图。
 - ONNX 的 CPU 图使用 4 位舍入修正，在初始化时恢复 FP32 权重。解码器以相邻 FP16 值的间距为单位保存偏差。
   GPU 编码器保留零值符号位差异。CPU 解码按行退出，NVIDIA 解码在 GPU 上保留 KV。
-  设备分配、草稿步数和跨批预取见 [ONNX 公式识别](onnx-device.md#plus-m-公式识别)。
+  设备分配、草稿步数和跨批预取见 [ONNX 公式识别](onnx-device.md#plus-m)。
 
 ## 其他 ONNX 模型的 batch 现状
 

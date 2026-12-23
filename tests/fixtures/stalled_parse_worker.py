@@ -20,7 +20,10 @@ def main() -> None:
         """只阻塞第一代测试进程，恢复后的请求完整经过实际解析及产物打包。"""
         if not first:
             return await original(path, **kwargs)
-        Path(marker).write_text(json.dumps({"pid": os.getpid(), "phase": failure}))
+        # 父进程以文件出现为就绪信号，写完后再原子替换，避免读到空文件。
+        pending = Path(marker).with_suffix(".tmp")
+        pending.write_text(json.dumps({"pid": os.getpid(), "phase": failure}))
+        pending.replace(marker)
         if failure == "event_loop":
             time.sleep(90)
         try:

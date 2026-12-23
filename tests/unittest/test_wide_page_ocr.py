@@ -28,7 +28,6 @@ def _wide_pdf() -> bytes:
 
 @pytest.mark.parametrize("asynchronous", [False, True])
 @pytest.mark.parametrize("failed", [False, True])
-@pytest.mark.skipif(not hasattr(image_pagination, "read_single_image_rgb"), reason="requires DocVortex source pixels")
 def test_wide_text_inference(monkeypatch: pytest.MonkeyPatch, asynchronous: bool, failed: bool) -> None:
     """真实窗口只预识别正文，批次失败不部分写回，同步和异步路径均关闭切片。"""
     pdf = _wide_pdf()
@@ -97,7 +96,7 @@ def test_wide_text_limits(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_wide_text_missing_source(monkeypatch: pytest.MonkeyPatch) -> None:
-    """旧版依赖没有源图接口时保持页面推理，不伪造高分辨率输入。"""
-    monkeypatch.delattr(image_pagination, "read_single_image_rgb", raising=False)
+    """无法取得等价源像素时保持页面推理，不伪造高分辨率输入。"""
+    monkeypatch.setattr(image_pagination, "read_single_image_rgb", Mock(return_value=None))
     with Image.new("RGB", (600, 250)) as page:
         assert wide_text.prepare_wide_text(b"", page, [{"type": "text", "bbox": [0, 0, 1, 1]}]) is None

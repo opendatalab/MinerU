@@ -49,7 +49,7 @@ def legacy_pair(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tiny_model_rele
     return source
 
 
-@pytest.mark.parametrize("backend", ["onnx", "torch"])
+@pytest.mark.parametrize("backend", ["onnx", pytest.param("torch", marks=pytest.mark.torch)])
 def test_r4_uses_one_directory_and_repairs_one_member(backend: str, legacy_pair: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """原子模型并发加载只下载一次，离线时准确报缺件，联网后只修复对应成员。"""
     repo = registry.small_model_repo(backend)

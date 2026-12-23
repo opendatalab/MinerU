@@ -1,3 +1,4 @@
+# Copyright (c) Opendatalab. All rights reserved.
 """宽幅单图保留整页版面，只为缩小后的小正文框重取源像素。"""
 
 from __future__ import annotations
@@ -52,14 +53,10 @@ def prepare_wide_text(pdf_bytes: bytes, page: Image, blocks: list[dict[str, Any]
     text = [block for block in blocks if block["type"] == "text"]
     if not text or len(text) > 512 or any(block.get("angle") for block in text):
         return None
-    from docvortex.document import image_pagination
+    from docvortex.document.image_pagination import read_single_image_rgb
 
-    # 已发布的 DocVortex 0.9.0 没有整页单图读取接口。
-    read_rgb = getattr(image_pagination, "read_single_image_rgb", None)
-    if read_rgb is None:
-        return None
     try:
-        source = read_rgb(pdf_bytes, min_width=round(page.width * 1.3), max_pixels=_MAX_SOURCE_PIXELS)
+        source = read_single_image_rgb(pdf_bytes, min_width=round(page.width * 1.3), max_pixels=_MAX_SOURCE_PIXELS)
     except (ValueError, OSError) as error:
         logger.debug("Skipping original image crops for unsupported PDF: {}", error)
         return None
