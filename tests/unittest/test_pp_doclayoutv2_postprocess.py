@@ -405,6 +405,27 @@ def test_non_image_absorption_keeps_parent_position(processor: type[PPDocLayoutV
     assert result == [parent, text]
 
 
+@pytest.mark.torch
+def test_torch_parse_prediction_preserves_detection_indices() -> None:
+    """裁剪、跳过无效框后保留阅读顺序和原始序号，也能处理空页。"""
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("transformers", minversion="5.10.1")
+    from mineru.model.layout.pp_doclayoutv2 import PPDocLayoutV2LayoutModel
+
+    model = object.__new__(PPDocLayoutV2LayoutModel)
+    result = {
+        "scores": torch.tensor([0.85678, 0.75, 0.91321]),
+        "labels": torch.tensor([3, 0, 1]),
+        "boxes": torch.tensor([[-2, 5, 30, 40], [10, 20, 10, 50], [5, 20, 110, 80]], dtype=torch.float32),
+        "order_seq": torch.tensor([1, 3, 5]),
+    }
+    assert model._parse_prediction(result, (100, 100)) == [
+        {"cls_id": 3, "label": "chart", "score": 0.8568, "bbox": (0, 5, 30, 40), "index": 1},
+        {"cls_id": 1, "label": "algorithm", "score": 0.9132, "bbox": (5, 20, 100, 80), "index": 3},
+    ]
+    assert model._parse_prediction({key: value[:0] for key, value in result.items()}, (100, 100)) == []
+
+
 @pytest.mark.parametrize("backend", ["onnx", pytest.param("torch", marks=pytest.mark.torch)])
 @pytest.mark.parametrize("use_filter", [False, True])
 def test_layout_batch_respects_image_absorption_filter_switch(

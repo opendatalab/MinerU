@@ -190,25 +190,21 @@ class PPDocLayoutV2LayoutModel(PPDocLayoutV2PostProcessor):
 
     def _parse_prediction(self, result: Dict[str, torch.Tensor], image_size: Tuple[int, int]) -> List[Dict]:
         layout_res = []
-        for index, (score, label_id, box, _order_seq) in enumerate(
-            zip(
-                result["scores"],
-                result["labels"],
-                result["boxes"],
-                result["order_seq"],
-            ),
-            start=1,
-        ):
-            bbox = self._clip_bbox(box.tolist(), image_size)
+        # Transfer each tensor once per page instead of synchronizing for each detection.
+        scores = result["scores"].tolist()
+        labels = result["labels"].tolist()
+        boxes = result["boxes"].tolist()
+        for index, (score, label_id, box) in enumerate(zip(scores, labels, boxes), start=1):
+            bbox = self._clip_bbox(box, image_size)
             if bbox is None:
                 continue
 
-            cls_id = int(label_id.item())
+            cls_id = int(label_id)
             layout_res.append(
                 {
                     "cls_id": cls_id,
                     "label": self._label_id_to_label_name(cls_id),
-                    "score": round(float(score.item()), 4),
+                    "score": round(float(score), 4),
                     "bbox": bbox,
                     "index": index,
                 }
