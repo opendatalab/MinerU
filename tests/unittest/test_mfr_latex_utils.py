@@ -44,6 +44,10 @@ def test_fix_mathring_font_arguments_repairs_multiple_occurrences() -> None:
         (r"\upalpha + \emph{x}", r"\alpha + {x}"),
         (r"\textcircled{c}  O _ { 1 } , \textcircled{c} O _ { 2 }", "⊙  O _ { 1 } , ⊙ O _ { 2 }"),
         (r"\textcircled{1} + \textcircled{c}", r"\textcircled{1} + ⊙"),
+        (r"\mathrm { ^ { \mathrm { { \textell } } } N F }", r"\mathrm { ^ { \mathrm { { \ell } } } N F }"),
+        (r"{ \theequation \mathit { 1 , 5 2 } }\tag{16}", r"{ {} \mathit { 1 , 5 2 } }\tag{16}"),
+        (r"\textellipsis + \theequationX", r"\textellipsis + \theequationX"),
+        (r"\\textell + \\theequation", r"\\textell + \\theequation"),
     ],
 )
 def test_pp_formulanet_latex_repairs_preserve_current_output(source: str, expected: str) -> None:

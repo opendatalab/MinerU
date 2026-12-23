@@ -344,6 +344,9 @@ def _apply_shared_latex_repairs(s: str, *, fix_delimiter: bool) -> str:
 def fix_pp_formulanet_latex(s: str) -> str:
     """执行 PP-FormulaNet 专用 LaTeX 后处理，不补写 left/right 分隔符。"""
     s = s.replace(r"\textcircled{c}", "⊙")
+    # 仅替换完整命令。独立公式没有文档计数器，用空组占位，保留模型输出的显式编号。
+    s = re.sub(r"(?<!\\)\\textell(?![A-Za-z])", r"\\ell", s)
+    s = re.sub(r"(?<!\\)\\theequation(?![A-Za-z])", "{}", s)
     return _apply_shared_latex_repairs(s, fix_delimiter=False)
 
 
