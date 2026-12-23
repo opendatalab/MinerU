@@ -7,6 +7,7 @@ from doclib_test_utils import DOCLIB_AUTH_HEADERS, TEST_DOCLIB_TOKEN, create_doc
 from mineru.doclib.services.ingest_svc import FileRefreshResult
 
 import asyncio
+import unicodedata
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -73,6 +74,50 @@ def test_filename_prefix_is_applied_only_to_final_token(tmp_path: Path) -> None:
             assert len(await fts.search("benchmark")) == 1
         finally:
             await db.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("use_jieba", [True, False], ids=["jieba", "no-jieba"])
+def test_query_terms_and_ingested_filenames(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, use_jieba: bool) -> None:
+    """核对标点两侧的独立词、显式前缀和真实入库时分列保存的扩展名。"""
+    if not use_jieba:
+        monkeypatch.setattr(fts_module, "jieba", None)
+
+    sep = fts_module.FTS_SEP
+    cases = {
+        "report.pdf": ['"report"', '"pdf"'],
+        "отпуск.pdf": ['"отпуск"', '"pdf"'],
+        "(test*)": ['"test"*'],
+        "C++*": ['"C"*'],
+        "(C++) gui": ['"C"', '"gui"'],
+        "C++ guide": ['"C"', '"guide"'],
+        "C++: guide": ['"C"', '"guide"'],
+        "AT&T": ['"AT"', '"T"'],
+        "(AT&T) serv*": ['"AT"', '"T"', '"serv"*'],
+        "!()++": [],
+        "Größe*": ['"Größe"*'],
+        "отпуск*": ['"отпуск"*'],
+        "계약*": [f'"계{sep}약"*'],
+        "(계약)": [f'"계{sep}약"'],
+        "こんにちは！": [f'"{sep.join("こんにちは")}"'],
+    }
+    for query, expected in cases.items():
+        assert fts_module._literal_query_tokens(fts_module.tokenize_for_query(query)) == expected, query
+
+    async def run() -> None:
+        """按 ingest_svc 的参数写入同名异后缀文件，并用正文排除隐式前缀的干扰。"""
+        db = DatabaseManager(str(tmp_path / "library.sqlite"))
+        await db.initialize()
+        fts = FTSManager(db)
+        names = ["report.pdf", "отпуск.pdf", "Größe.pdf", "testing.txt", "report.txt", "reports.pdf"]
+        for file_id, name in enumerate(names, 1):
+            path = Path(name)
+            await fts.upsert_filename(file_id, path.stem, path.suffix.lstrip("."))
+        for file_id, query in enumerate([*names[:3], "(test*)"], 1):
+            assert [row["file_id"] for row in await fts.search_filenames(query)] == [file_id], query
+        await fts.replace(sha256="doc", tier=None, text="testing", title="", author="")
+        assert [row["sha256"] for row in await fts.search("(test*)")] == ["doc"]
 
     asyncio.run(run())
 
@@ -269,6 +314,9 @@ def test_find_http_exposes_offset_and_validates_pagination(tmp_path: Path) -> No
                 assert response.status_code == 200
                 assert response.json()["total"] == 4
                 assert [int(Path(row["paths"][0]).parent.name) for row in response.json()["results"]] == [3, 4]
+                for endpoint in ("search", "find"):
+                    escaped = await client.get(f"/api/v1/{endpoint}", params={"query": "report\x1fpdf"})
+                    assert escaped.status_code == 200 and escaped.json()["query"] == "report pdf"
                 invalid = await client.get("/api/v1/find", params={"query": "report", "offset": -1})
                 assert invalid.status_code == 400
                 assert invalid.json()["error"]["param"] == "offset"
@@ -318,3 +366,156 @@ def test_find_cli_passes_offset(monkeypatch: pytest.MonkeyPatch) -> None:
     result = CliRunner().invoke(app, ["find", "report", "--ext", "pdf", "--offset", "200", "--json"])
     assert result.exit_code == 0
     assert calls == [{"query": "report", "ext": "pdf", "limit": 50, "offset": 200}]
+
+
+@pytest.mark.parametrize("use_jieba", [True, False], ids=["jieba", "no-jieba"])
+def test_multilingual_content_and_filename_terms(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, use_jieba: bool) -> None:
+    """同一组词检验正文和文件名，不得误中只含分散字母或音节的对照文档。"""
+    if not use_jieba:
+        monkeypatch.setattr(fts_module, "jieba", None)
+
+    async def run() -> None:
+        """保留整词、跨文字词界和短语的真实 SQLite 匹配语义。"""
+        cases = [
+            ("отпуск", ["отпуск", "отпуск*"]),
+            ("человек", ["человек"]),
+            ("μίσθωση", ["μίσθωση", "μίσθωση*"]),
+            ("Größe", ["Größe", "Größe*"]),
+            ("été", ["été", "ete", "e\u0301te\u0301"]),
+            ("cafe", ["café", "cafe"]),
+            ("Hợp đồng", ["Hợp đồng"]),
+            ("Nguyễn", ["Nguyen", "Nguyễn"]),
+            ("tiếng", ["tieng"]),
+            ("계약서를", ["계약", "(계약)", "계약*", "계약 *", "계약"]),
+            ("データベース設計書", ["データベース", "テ\u3099ータ"]),
+            ("おすすめです", ["おすすめ", "(おすすめ)", "おすすめ*"]),
+            ("らーめん屋", ["らーめん"]),
+            ("こんにちは世界", ["こんにちは！"]),
+            ("عقد", ["عقد"]),
+            ("חוזה", ["חוזה"]),
+            ("अनुबंध", ["अनुबंध"]),
+            ("किराया", ["किराया"]),
+            ("สัญญาว่าจ้าง", ["สัญญา"]),
+        ]
+        mixed = [
+            ("项目 年度 报告", ["项目报告", "项目报告*"]),
+            ("annual financial report", ["annual report"]),
+            ("サーバー側の重大なエラー", ["サーバーのエラー"]),
+            ("Python環境の新規インストールと方法", ["Pythonのインストール方法"]),
+            ("メールで担当者へのお電話による問い合わせ", ["メールでのお問い合わせ"]),
+            ("PDF 문서를 빠르게 Word 문서로 변환", ["PDF를 Word로 변환"]),
+        ]
+        # 混合查询允许跨词命中，分散字母反例仅针对整词和短语。
+        scattered = " gap ".join("".join(text for text, _ in cases))
+        cases.extend(mixed)
+        texts = [text for text, _ in cases] + [scattered]
+        db, fts, service = await _filename_library(tmp_path, [f"{text}.pdf" for text in texts])
+        for i, text in enumerate(texts, 1):
+            await fts.replace(sha256=f"{i:064x}", tier="standard", text=text, title="", author="")
+        for i, (_, queries) in enumerate(cases, 1):
+            for query in queries:
+                assert [row["file_id"] for row in await fts.search_filenames(query)] == [i], query
+                assert [row["sha256"] for row in await fts.search(query)] == [f"{i:064x}"], query
+        rows, total = await service.search_filenames("계약")
+        assert total == 1 and fts_module.FTS_SEP not in rows[0]["snippet"]
+
+    asyncio.run(run())
+
+
+def test_multilingual_whole_words_and_explicit_prefixes(tmp_path: Path) -> None:
+    """正文按整词匹配，文件名末词与显式星号均允许更长的词形。"""
+
+    async def run() -> None:
+        """在扩展词形上区分精确与前缀匹配。"""
+        pairs = [("отпуск", "отпуска"), ("μίσθωση", "μίσθωσης"), ("Größe", "Größen")]
+        db, fts, _ = await _filename_library(tmp_path, [f"{word}.pdf" for _, word in pairs])
+        for i, (prefix, word) in enumerate(pairs, 1):
+            await fts.replace(sha256=str(i), tier=None, text=word, title="", author="")
+            assert await fts.search(prefix) == []
+            assert [row["sha256"] for row in await fts.search(prefix + "*")] == [str(i)]
+            assert [row["file_id"] for row in await fts.search_filenames(prefix)] == [i]
+
+    asyncio.run(run())
+
+
+def test_combining_marks_preserve_words_and_highlights(tmp_path: Path) -> None:
+    """泰文、天城文和阿拉伯文的组合标记应参与匹配并保留在高亮范围内。"""
+
+    async def run() -> None:
+        """对照仅组合标记不同的词，并核对正文整词与文件名前缀的区别。"""
+        words = ["กัน", "กิน", "สวัสดี", "किराया", "कराया", "عَقْد"]
+        _, fts, _ = await _filename_library(tmp_path, [f"{word}.pdf" for word in words])
+        for i, word in enumerate(words, 1):
+            await fts.replace(sha256=str(i), tier=None, text=word, title="", author="")
+        for i, word in enumerate(words, 1):
+            rows = await fts.search(word)
+            assert [row["sha256"] for row in rows] == [str(i)], word
+            assert fts_module.strip_sep(rows[0]["snippet"]) == f"<mark>{word}</mark>"
+            assert [row["file_id"] for row in await fts.search_filenames(word)] == [i], word
+        assert await fts.search("ع") == []
+        for idx, (decorated, plain) in enumerate([("⚠️Warning", "Warning"), ("❤️Love", "Love")], start=len(words) + 1):
+            await fts.replace(sha256=f"emoji-{idx}", tier=None, text=decorated, title="", author="")
+            await fts.upsert_filename(idx, decorated, "pdf")
+            for query in (plain, decorated):
+                assert [row["sha256"] for row in await fts.search(query)] == [f"emoji-{idx}"], query
+                assert [row["file_id"] for row in await fts.search_filenames(query)] == [idx], query
+
+    asyncio.run(run())
+
+
+def test_nfd_and_nfc_are_interchangeable_for_both_indexes(tmp_path: Path) -> None:
+    """模拟 macOS 分解形式，验证双向查询及返回文件名不受索引归一化影响。"""
+
+    async def run() -> None:
+        """分别以 NFC 和 NFD 写入同一名称，再以两种形式检索。"""
+        words = [
+            ("été", "ete"),
+            ("계약", "계약"),
+            ("データ", "データ"),
+            ("café", "cafe"),
+            ("Nguyễn", "Nguyen"),
+            ("tiếng", "tieng"),
+            ("Hợp", "Hop"),
+            ("Müller", "Muller"),
+            ("İstanbul", "istanbul"),
+        ]
+        forms = [(word, unicodedata.normalize("NFD", word), plain) for word, plain in words]
+        texts = [text for nfc, nfd, _ in forms for text in (nfc, nfd)]
+        db, fts, service = await _filename_library(tmp_path, [f"{text}.pdf" for text in texts])
+        for i, text in enumerate(texts, 1):
+            await fts.replace(sha256=str(i), tier=None, text=text, title="", author="")
+        for i, (nfc, nfd, plain) in enumerate(forms):
+            for query in (nfc, nfd, plain):
+                assert {row["sha256"] for row in await fts.search(query)} == {str(2 * i + 1), str(2 * i + 2)}
+                rows, total = await service.search_filenames(query)
+                assert total == 2 and {row["filename"] for row in rows} == {f"{nfc}.pdf", f"{nfd}.pdf"}
+
+    asyncio.run(run())
+
+
+def test_script_cluster_boundaries_and_literal_separators(monkeypatch: pytest.MonkeyPatch) -> None:
+    """核对组合标记、长音符、扩展表意文字及用户输入的分隔符。"""
+    sep = fts_module.FTS_SEP
+    for word in ["Größe", "человек", "किराया", "عقد", "İstanbul", "Łódź", "ＡＢＣ", "漢\u0301"]:
+        assert tokenize_for_index(word) == word
+    for clusters in [
+        ["ら", "ー", "め", "ん"],
+        ["サ", "ー", "バ", "ー"],
+        ["ｻ", "ｰ", "ﾊ", "ﾞ", "ｰ"],
+        ["สั", "ญ", "ญ", "า"],
+        ["ສັ", "ນ"],
+        ["မြ", "န်"],
+        ["ខ្", "មែ", "រ"],
+        ["བོ", "ད"],
+        ["㐀", "𠀀", "鿖"],
+    ]:
+        text = "".join(clusters)
+        assert tokenize_for_index(text) == sep.join(clusters)
+        assert fts_module.tokenize_for_query(text) == sep.join(clusters)
+    assert fts_module._literal_query_tokens(fts_module.tokenize_for_query(f"계{sep}약")) == ['"계"', '"약"']
+    assert fts_module.tokenize_for_query("メールでのお問い合わせ") == f"メ{sep}ー{sep}ル で の お 問 い 合 わ せ"
+    text = "ＡＢＣ  合同\u0301！\n계약、สัญญา  résumé 123"
+    assert fts_module.strip_sep(tokenize_for_index(text)) == text
+    monkeypatch.setattr(fts_module, "jieba", None)
+    assert tokenize_for_index("合\u0301同") == f"合\u0301{sep}同"
+    assert fts_module.tokenize_for_query("合\u0301同") == "合\u0301 同"

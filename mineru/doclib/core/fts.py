@@ -1,8 +1,10 @@
-"""FTS5 manager and CJK tokenization."""
+"""FTS5 索引管理与多语种分词。"""
 
 from __future__ import annotations
 
+import re
 import unicodedata
+from collections.abc import Iterator
 from typing import cast
 
 try:
@@ -14,24 +16,154 @@ from ...types import TIER_ORDER, Tier
 from ..rows import FtsContentSearchRow, FtsFilenameSearchRow
 from .db import DatabaseManager
 
-FTS_SEP = ""
+FTS_SEP = "\x1f"
 
 
 # ── tokenization ───────────────────────────────────────────────────
 
 
+def _script(ch: str, previous: str | None) -> str | None:
+    """按基字符区分需要显式分词的文字，其余交给 unicode61。"""
+    cp = ord(ch)
+    if cp < 0x0E00:
+        return None
+    if 0x4E00 <= cp <= 0x9FD5:
+        return "HAN"
+    if (
+        0xAC00 <= cp <= 0xD7A3
+        or 0x1100 <= cp <= 0x11FF
+        or 0x3130 <= cp <= 0x318F
+        or 0xA960 <= cp <= 0xA97F
+        or 0xD7B0 <= cp <= 0xD7FF
+    ):
+        return "HANGUL"
+    if 0x3041 <= cp <= 0x3096 or 0x309D <= cp <= 0x309F:
+        return "HIRAGANA"
+    if cp in (0x30FC, 0xFF70):
+        return "HIRAGANA" if previous == "HIRAGANA" else "KATAKANA"
+    if (
+        0x30A1 <= cp <= 0x30FA
+        or 0x30FD <= cp <= 0x30FF
+        or 0x31F0 <= cp <= 0x31FF
+        or 0xFF66 <= cp <= 0xFF6F
+        or 0xFF71 <= cp <= 0xFF9F
+    ):
+        return "KATAKANA"
+    if 0x3400 <= cp <= 0x4DBF or 0x9FD6 <= cp <= 0x9FFF or 0xF900 <= cp <= 0xFAFF or 0x20000 <= cp <= 0x323AF:
+        return "CJK_EXT"
+    if ch.isalnum():
+        if 0x0E00 <= cp <= 0x0E7F:
+            return "THAI"
+        if 0x0E80 <= cp <= 0x0EFF:
+            return "LAO"
+        if 0x1000 <= cp <= 0x109F or 0xA9E0 <= cp <= 0xA9FF or 0xAA60 <= cp <= 0xAA7F:
+            return "MYANMAR"
+        if 0x1780 <= cp <= 0x17FF:
+            return "KHMER"
+        if 0x0F00 <= cp <= 0x0FFF:
+            return "TIBETAN"
+    return None
+
+
+def _script_runs(text: str) -> Iterator[tuple[str | None, list[str]]]:
+    """合并基字符及后续组合标记，再按相邻文字类型分段。"""
+    script = None
+    clusters: list[str] = []
+    start = 0
+    while start < len(text):
+        end = start + 1
+        while end < len(text) and unicodedata.category(text[end]).startswith("M"):
+            end += 1
+        current = _script(text[start], script)
+        if clusters and current != script:
+            yield script, clusters
+            clusters = []
+        script = current
+        clusters.append(text[start:end])
+        start = end
+    if clusters:
+        yield script, clusters
+
+
+def _han_words(clusters: list[str]) -> Iterator[str]:
+    """仅将汉字段交给 jieba，把单独切出的组合标记接回前一个词。"""
+    if jieba is None:
+        yield from clusters
+        return
+    word = ""
+    for part in jieba.cut("".join(clusters)):
+        if word and not unicodedata.category(part[0]).startswith("M"):
+            yield word
+            word = ""
+        word += part
+    if word:
+        yield word
+
+
 def tokenize_for_index(text: str) -> str:
-    """Tokenize text for FTS storage.  Uses jieba + Unit Separator."""
-    if not text or jieba is None:
-        return text
-    return FTS_SEP.join(jieba.cut(text))
+    """汉字按词、假名等按字簇写入，保留其余文字的原始词界。"""
+    pieces: list[str] = []
+    for script, clusters in _script_runs(unicodedata.normalize("NFC", text)):
+        if script == "HAN":
+            pieces.extend(_han_words(clusters))
+        elif script is None:
+            # 防止附在符号后的组合标记（如 emoji 变体选择符 U+FE0F）在 Mn 词类中粘到后续单词开头。
+            buf: list[str] = []
+            for cluster in clusters:
+                if len(cluster) > 1 and not (cluster[0].isalnum() or unicodedata.category(cluster[0]) == "Co"):
+                    if buf:
+                        pieces.append("".join(buf))
+                        buf.clear()
+                    pieces.append(cluster)
+                else:
+                    buf.append(cluster)
+            if buf:
+                pieces.append("".join(buf))
+        else:
+            pieces.extend(clusters)
+    return FTS_SEP.join(pieces)
+
+
+def _word_edge(run: tuple[str | None, list[str]], edge: int) -> bool:
+    """检查邻段靠近平假名的一端是否为文字，标点和空白均为词界。"""
+    script, clusters = run
+    return script is not None or clusters[edge][0].isalnum()
+
+
+def _query_words(clusters: list[str]) -> Iterator[str]:
+    """按词界拆开文件名和扩展名，单独保留星号供前一个有效词使用。"""
+    word: list[str] = []
+    for cluster in clusters:
+        if cluster[0].isalnum() or unicodedata.category(cluster[0]) == "Co":
+            word.append(cluster)
+            continue
+        if word:
+            yield "".join(word)
+            word.clear()
+        if cluster == "*":
+            yield "*"
+    if word:
+        yield "".join(word)
 
 
 def tokenize_for_query(text: str) -> str:
-    """Tokenize query for FTS search.  Uses jieba + space."""
-    if not text or jieba is None:
-        return text
-    return " ".join(jieba.cut(text))
+    """用分隔符保留连续字簇的短语边界，独立词项之间允许出现其他内容。"""
+    text = unicodedata.normalize("NFC", text).replace(FTS_SEP, " ")
+    runs = list(_script_runs(text))
+    terms: list[str] = []
+    for i, (script, clusters) in enumerate(runs):
+        if script == "HAN":
+            terms.extend(_han_words(clusters))
+        elif script is None:
+            terms.extend(_query_words(clusters))
+        elif script == "HIRAGANA" and (
+            (i > 0 and _word_edge(runs[i - 1], -1)) or (i + 1 < len(runs) and _word_edge(runs[i + 1], 0))
+        ):
+            # 与其他文字连写的平假名允许分散匹配，独立平假名仍需连续。
+            terms.extend(clusters)
+        else:
+            terms.append(FTS_SEP.join(clusters))
+    return " ".join(terms)
 
 
 def strip_sep(text: str) -> str:
@@ -49,6 +181,15 @@ class FTSManager:
     # ── fts_contents ────────────────────────────────────────────
 
     @staticmethod
+    def content_insert_statement(*, sha256: str, tier: Tier | None, text: str, title: str, author: str) -> tuple[str, tuple]:
+        """解析发布和旧索引迁移共用分词逻辑，保留事务内已存在的记录。"""
+        return (
+            "INSERT INTO fts_contents (sha256, tier, text, title, author) "
+            "SELECT ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM fts_contents WHERE sha256=?)",
+            (sha256, tier, tokenize_for_index(text), tokenize_for_index(title or ""), tokenize_for_index(author or ""), sha256),
+        )
+
+    @staticmethod
     def replacement_statements(
         *, sha256: str, tier: Tier | None, text: str, title: str, author: str, keep_higher_or_equal: bool = False
     ) -> list[tuple[str, tuple]]:
@@ -60,11 +201,7 @@ class FTSManager:
             delete_sql += f" AND (tier IS NULL OR tier NOT IN ({','.join('?' for _ in keep)}))"
         return [
             (delete_sql, (sha256, *keep)),
-            (
-                "INSERT INTO fts_contents (sha256, tier, text, title, author) "
-                "SELECT ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM fts_contents WHERE sha256=?)",
-                (sha256, tier, tokenize_for_index(text), title or "", author or "", sha256),
-            ),
+            FTSManager.content_insert_statement(sha256=sha256, tier=tier, text=text, title=title, author=author),
             ("DELETE FROM fts_rebuild_queue WHERE sha256=? AND changes()>0", (sha256,)),
         ]
 
@@ -82,6 +219,18 @@ class FTSManager:
         await self.db.execute_atomic(
             self.replacement_statements(sha256=sha256, tier=tier, text=text, title=title, author=author)
         )
+
+    @staticmethod
+    def metadata_update_statement(sha256: str, *, title: str, author: str) -> tuple[str, tuple]:
+        """构造可与源属性合并写入同一事务的索引更新语句。"""
+        return (
+            "UPDATE fts_contents SET title=?, author=? WHERE sha256=?",
+            (tokenize_for_index(title), tokenize_for_index(author), sha256),
+        )
+
+    async def update_metadata(self, sha256: str, *, title: str, author: str) -> None:
+        """同步已有索引的标题和作者，不改变正文和档位。"""
+        await self.db.execute(*self.metadata_update_statement(sha256, title=title, author=author))
 
     async def search(
         self,
@@ -185,11 +334,12 @@ def _literal_query_tokens(tokenized: str) -> list[str]:
     字面量仍按既有 unicode61 索引分词，标点不保证参与匹配。
     """
     terms: list[str] = []
-    for token in tokenized.split():
+    # str.split() 会把短语内部的分隔符也视为空白。
+    for token in re.findall(rf"[\S{FTS_SEP}]+", tokenized):
         term = token.rstrip("*")
         prefix = term != token
         if not term:
-            # Jieba 会把末尾星号分成独立词项，需将其接回前一个有效词项。
+            # 跨文字分段后末尾星号可能独立成词，需将其接回前一个有效词项。
             if terms and not terms[-1].endswith("*"):
                 terms[-1] += "*"
             continue

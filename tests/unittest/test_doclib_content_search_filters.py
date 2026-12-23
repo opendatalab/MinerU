@@ -62,3 +62,28 @@ def test_search_filters_before_taking_top_ranked_matches(tmp_path: Path) -> None
             await db.close()
 
     asyncio.run(run())
+
+
+def test_multilingual_metadata_respects_type_and_tier_filters(tmp_path: Path) -> None:
+    """仅元数据命中时也要保留类型和档位限制，直读文本不属于解析档位。"""
+
+    async def run() -> None:
+        """让相同词分别命中标题和作者，验证过滤后的字段原文。"""
+        db = DatabaseManager(str(tmp_path / "library.sqlite"))
+        await db.initialize()
+        fts = FTSManager(db)
+        service = SearchService(db, fts)
+        for kind, tier, title, author in [("pdf", "basic", "계약서", ""), ("text", None, "", "계약管理")]:
+            await db.execute(
+                "INSERT INTO docs (sha256, short_id, size_bytes, file_type, first_seen_at, updated_at) "
+                "VALUES (?, ?, 1, ?, 1, 1)",
+                (kind, kind, kind),
+            )
+            await fts.replace(sha256=kind, tier=tier, text="body", title=title, author=author)
+        rows, total = await service.search("계약", min_tier="flash")
+        assert total == 1 and rows[0]["title"] == "계약서"
+        rows, total = await service.search("계약", file_type="text")
+        assert total == 1 and rows[0]["author"] == "계약管理"
+        assert await service.search("계약", file_type="text", tier="basic") == ([], 0)
+
+    asyncio.run(run())

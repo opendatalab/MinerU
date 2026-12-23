@@ -5008,6 +5008,7 @@ def test_process_doc_normalizes_full_document_range_from_actual_pages(tmp_path: 
         return None
 
     service.execution._parse_via_local = _parse  # type: ignore[method-assign]
+    service.execution._update_source_metadata = _skip  # type: ignore[method-assign]
     service.execution._maybe_update_docs_meta = _skip  # type: ignore[method-assign]
 
     assert asyncio.run(service.execution.process_doc(task)) is True
