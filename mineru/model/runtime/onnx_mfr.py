@@ -63,7 +63,7 @@ def draft_cpu_path(path: str, selection: OnnxSelection) -> str:
 
 
 def draft_cpu_threads(configured: int) -> int:
-    """整条草稿推理最多用四个 CPU 线程，用户的更小限制和进程配额仍然有效。"""
+    """草稿的 CPU 推理会话最多用四线程，用户的更小限制和进程配额仍然有效。"""
     from .cpu_threads import effective_cpu_count
     from .onnx import get_op_num_threads
 
@@ -72,7 +72,7 @@ def draft_cpu_threads(configured: int) -> int:
 
 
 def draft_cpu_options() -> ort.SessionOptions:
-    """编码与解码分时执行，前一会话在最后一个 Run 返回时停止自旋，把线程预算让给下一阶段。"""
+    """会话在最后一次 Run 返回时停止自旋，避免空闲线程占用 CPU。"""
     import onnxruntime as ort
 
     options = ort.SessionOptions()

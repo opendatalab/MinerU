@@ -21,7 +21,8 @@
 | NVIDIA WebGPU | WebGPU | WebGPU | 2 |
 | NVIDIA DML | DML | DML | 1 |
 
-- 每个草稿识别器按四线程分时执行编码和解码。可用 `MINERU_INTRA_OP_NUM_THREADS=1` 至 `4` 进一步收紧。Apple Silicon 的 CPU 编码并行处理单图，每路一个线程，调用者也计入预算。其他 CPU 使用批量编码。批宽上限为 8。
+- CPU 解码默认最多四线程。Intel 和 AMD 的 DML、WebGPU 在解码使用四线程且有多批输入时，由调用线程同时预取下一批 GPU 编码，最多提前一批。编码调用与解码共享 CPU 资源，进程未绑定物理核。将 `MINERU_INTRA_OP_NUM_THREADS` 设为 1 至 3 或可用配额不足四线程时，草稿推理改为分时执行。
+- 纯 CPU 始终分时编码和解码。Apple Silicon 的 CPU 编码并行处理单图，每路一个线程，调用者也计入预算。其他 CPU 使用批量编码。批宽上限为 8。
 - Windows NVIDIA 自动模式优先同一张卡的 WebGPU，失败时用原始输入在同卡 DML 重试。显式 `--device dml` 和 `--device webgpu` 固定后端。草稿包已选 GPU 时禁止回退到 CPU 编码，GPU 不可用会抛出异常。Linux WebGPU 复用项目已有选卡条件，当前仅用 Windows 做过真机性能验证。
 - CPU 按行更新 KV，缓存按需扩容，结束行退出当前批次。NVIDIA 将 KV 保留在设备上。两端都只接受与主模型连续一致的候选，再提交主模型给出的第一个修正词，逐词检查 EOS、循环和长度上限。512 项候选只限制草稿，主模型仍在 25,600 词表上选择。
 - 四张解码图共享原来的 decoder.data 和新增的 draft.data。独立文件通过 sha256.json 逐项核对。完整包一起部署，不要混用旧图。

@@ -345,10 +345,14 @@ class PPFormulaNetPlusMONNX:
 
     def _can_pipeline(self) -> bool:
         """按真实会话判断，只让 GPU 编码与独立的 CPU 解码重叠。"""
+        if self._draft:
+            # 仅在验证过的四线程预设下预取下一批，不挤占更小的 CPU 解码预算。
+            adapter = self._selection.adapter
+            if self._intra_op_num_threads != 4 or adapter is None or adapter.vendor_id not in {0x8086, 0x1002}:
+                return False
         encoder = self.session
         return (
-            not self._draft
-            and self._decoder_path is not None
+            self._decoder_path is not None
             and self._gpu_decoder is None
             and self._decoder_session is not None
             and encoder is not None

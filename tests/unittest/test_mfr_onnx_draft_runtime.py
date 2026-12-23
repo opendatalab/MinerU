@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -292,8 +293,6 @@ def test_cpu_budget_shared_across_encoding_and_decoding(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """单图并行时每个会话请求只有一个线程，合批解码保留原序，两个阶段不重叠。"""
-    from threading import Barrier
-
     config = tmp_path / "config.json"
     config.write_text(json.dumps({"PostProcess": {"character_dict": []}}))
     monkeypatch.setattr(cpu_threads, "effective_cpu_count", lambda: 32)
@@ -353,12 +352,13 @@ def test_draft_gpu_uploads_stay_single_threaded(monkeypatch: pytest.MonkeyPatch)
         assert call.kwargs["intra_op_num_threads"] == call.kwargs["inter_op_num_threads"] == 1
 
 
-@pytest.mark.parametrize("vendor,steps", [(0x8086, 2), (0x1002, 4)])
+@pytest.mark.parametrize("vendor,steps", [(0x8086, 2), (0x1002, 4), (0x1234, 2)])
 @pytest.mark.parametrize("ep", ["dml", "webgpu"])
-def test_draft_gpu_encoding_precedes_four_thread_cpu_decode(
-    vendor: int, steps: int, ep: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("budget", [2, 16])
+def test_draft_gpu_prefetch_with_four_thread_cpu_decode(
+    vendor: int, steps: int, ep: str, budget: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """两个集显后端均先完成 GPU 编码，再由四线程 CPU 解码。GPU 失效时禁止改用 CPU 编码。"""
+    """仅已验证的四线程路径允许跨批预取，GPU 失效时仍禁止 CPU 编码。"""
     from mineru.model.runtime import onnx, onnx_device
 
     config = tmp_path / "config.json"
@@ -367,7 +367,7 @@ def test_draft_gpu_encoding_precedes_four_thread_cpu_decode(
     if ep == "webgpu":
         route = OnnxSelection("gpu", WebGPUDevice(vendor, 3), "configured_gpu", ep)
     provider = "DmlExecutionProvider" if ep == "dml" else "WebGpuExecutionProvider"
-    monkeypatch.setattr(cpu_threads, "effective_cpu_count", lambda: 16)
+    monkeypatch.setattr(cpu_threads, "effective_cpu_count", lambda: budget)
     monkeypatch.setenv("MINERU_INTRA_OP_NUM_THREADS", "12")
     monkeypatch.setenv("MINERU_INTER_OP_NUM_THREADS", "12")
     monkeypatch.setattr(mfr, "resolve_model_device", Mock(return_value=RuntimeDevice(route)))
@@ -387,10 +387,15 @@ def test_draft_gpu_encoding_precedes_four_thread_cpu_decode(
     decoder = Mock()
     monkeypatch.setattr(mfr, "CPUBlockDecoder", Mock(return_value=decoder))
     calls = []
+    threads = min(budget, 4)
+    overlap = threads == 4 and vendor in {0x8086, 0x1002}
+    barrier = Barrier(2, timeout=5)
 
     def encode(_: object, feeds: dict[str, np.ndarray]) -> list[np.ndarray]:
         """只允许选定的半精度设备做编码，最后一个 DirectML 批次需要补位。"""
         calls.append("gpu")
+        if overlap and calls.count("gpu") == 2:
+            barrier.wait()
         assert feeds["image"].dtype == np.float16
         return [feeds["image"]]
 
@@ -400,8 +405,10 @@ def test_draft_gpu_encoding_precedes_four_thread_cpu_decode(
         return [feeds["cross"].astype(np.float32)]
 
     def decode(feeds: dict[str, np.ndarray]) -> np.ndarray:
-        """记录批次提交时序，避免 GPU 与 CPU 意外重叠。"""
+        """预取时首批解码必须遇到第二批编码，尾批只处理有效行。"""
         calls.append("cpu")
+        if overlap and len(feeds["cross"]) == 8:
+            barrier.wait()
         return np.tile([[0, 55, 2]], (len(feeds["cross"]), 1))
 
     encoder.run.side_effect = encode
@@ -418,13 +425,16 @@ def test_draft_gpu_encoding_precedes_four_thread_cpu_decode(
         assert call.kwargs["intra_op_num_threads"] == call.kwargs["inter_op_num_threads"] == 1
     assert make_gpu.call_args.kwargs["adapter"] is route.adapter
     assert make_decoder.call_args.args[0] == ("decoder.draft.k4.onnx" if steps == 4 else "decoder.draft.onnx")
-    assert make_decoder.call_args.kwargs["intra_op_num_threads"] == 4
+    assert make_decoder.call_args.kwargs["intra_op_num_threads"] == threads
     assert make_decoder.call_args.kwargs["sess_options"].inter_op_num_threads == 1
-    assert not model._can_pipeline()
+    assert model._can_pipeline() is overlap
     model._preprocess = Mock(return_value=np.ones((1, 1, 1, 1), np.float32))
     model._decode_tokens = Mock(return_value="x")
     assert model._infer_batch([np.ones((5, 5))] * 9) == ["x"] * 9
-    assert calls == ["gpu", "cast", "cpu"] * 2
+    if overlap:
+        assert calls[:2] == ["gpu", "cast"] and calls[-2:] == ["cast", "cpu"]
+    else:
+        assert calls == ["gpu", "cast", "cpu"] * 2
     assert len(encoder.run.call_args.args[1]["image"]) == (8 if ep == "dml" else 1)
     assert len(decoder.decode.call_args.args[0]["cross"]) == 1
     encoder.run.side_effect = ArithmeticError("device lost")
