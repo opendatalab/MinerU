@@ -1,4 +1,4 @@
-"""Production DML presets, explicit calibration sessions, serialization and MFR tails."""
+"""Production DML presets, explicit calibration sessions, and serialization."""
 
 from __future__ import annotations
 
@@ -8,7 +8,6 @@ import time
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-import numpy as np
 from mineru.model.runtime import onnx_device
 from mineru.config import get_config
 
@@ -161,38 +160,3 @@ def test_run_is_serialized_per_session() -> None:
     with ThreadPoolExecutor(max_workers=4) as pool:
         assert list(pool.map(lambda _: session.run(None, {}), range(8))) == [[1]] * 8
     assert maximum == 1
-
-
-@pytest.mark.parametrize(("count", "batch"), [(1, 8), (7, 8), (8, 8), (9, 8), (16, 8), (17, 8), (8, 4)])
-def test_mfr_only_actual_batch_eight_uses_gpu(monkeypatch: pytest.MonkeyPatch, count: int, batch: int) -> None:
-    from mineru.model.mfr import pp_formulanet_plus_m_onnx as mfr
-
-    model = object.__new__(mfr.PPFormulaNetPlusMONNX)
-    model.cpu_tail_enabled = True
-    model._cpu_tail_session = None
-    model._cpu_tail_lock = threading.Lock()
-    model._model_path = "mfr.onnx"
-    model._intra_op_num_threads = 4
-    model.input_name = "image"
-    gpu_calls, cpu_calls = [], []
-
-    def run(calls: list[int], feeds: dict[str, np.ndarray]) -> list[np.ndarray]:
-        tensor = feeds["image"]
-        calls.append(len(tensor))
-        return [tensor[:, 0, 0, 0].astype(np.int64)[:, None]]
-
-    model.session = SimpleNamespace(run=lambda names, feeds: run(gpu_calls, feeds))
-    factory = Mock(return_value=SimpleNamespace(run=lambda names, feeds: run(cpu_calls, feeds)))
-    monkeypatch.setattr(mfr, "create_ort_session", factory)
-    monkeypatch.setattr(model, "_preprocess", lambda crop: np.full((1, 1, 2, 2), crop[0, 0, 0]) if crop.size else None)
-    monkeypatch.setattr(model, "_decode_tokens", lambda tokens: str(tokens[0]))
-    crops = [np.full((value, value, 3), value, dtype=np.uint8) for value in range(count, 0, -1)]
-    crops.insert(1, np.empty((0, 0, 3), dtype=np.uint8))
-    expected = [str(value) for value in range(count, 0, -1)]
-    expected.insert(1, "")
-    for _ in range(2):
-        assert model._infer_batch(crops, batch_size=batch) == expected
-    assert all(size == 8 for size in gpu_calls)
-    assert all(0 < size < 8 for size in cpu_calls)
-    assert sum(gpu_calls + cpu_calls) == count * 2
-    assert factory.call_count == (1 if cpu_calls else 0)

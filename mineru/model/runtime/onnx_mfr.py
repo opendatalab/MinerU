@@ -1,36 +1,48 @@
 # Copyright (c) Opendatalab. All rights reserved.
-"""仅为选定的 GPU 按需派生 Plus-M 半精度图。"""
+"""按所选适配器加载发布包中的 Plus-M 编码图和验证图。"""
 
 from __future__ import annotations
 
 import sys
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
+from zipfile import ZipFile
 
-from filelock import FileLock
 from loguru import logger
-
-from ...config import get_config
-from .._mfr_templates import GraphTemplate, digest
-from .._release import installed_onnx_sha
 
 if TYPE_CHECKING:
     import onnxruntime as ort
 
-    from ..mfr.onnx_gpu_decoder import FP16Decoder
+    from ..mfr.onnx_gpu_decoder import FP16BlockDecoder
     from ..mfr.plus_m_lite import LiteVocabulary
     from .device_types import OnnxSelection
     from .onnx import DirectMLSession, WebGPUSession
 
 __all__ = [
+    "GRAPH_ARCHIVE",
     "draft_cpu_path",
     "draft_cpu_options",
     "draft_cpu_threads",
     "preferred_draft_device",
+    "read_draft_graph",
     "try_create_fp16_encoder",
     "try_create_gpu_decoder",
 ]
+
+GRAPH_ARCHIVE = "graphs.zip"
+
+
+def read_draft_graph(source: str | bytes, options: ort.SessionOptions) -> bytes:
+    """从 graphs.zip/图名 读取选中的图，ORT 直接打开同级权重。内存上传图原样传递。"""
+    if isinstance(source, bytes):
+        return source
+    path = Path(source)
+    archive = path.parent
+    if archive.name != GRAPH_ARCHIVE:
+        raise ValueError(f"Expected a graph in {GRAPH_ARCHIVE}: {source}")
+    options.add_session_config_entry("session.model_external_initializers_file_folder_path", str(archive.parent.absolute()))
+    with ZipFile(archive) as graphs:
+        return graphs.read(path.name)
 
 
 def preferred_draft_device(selection: OnnxSelection) -> OnnxSelection:
@@ -81,40 +93,8 @@ def draft_cpu_options() -> ort.SessionOptions:
     return options
 
 
-def _prepare_fp16_graph(source: Path) -> Path | None:
-    """仅从已知 FP32 权重派生，校验通过后再原子发布到独立的版本缓存。"""
-    name = source.with_suffix(".fp16.onnx").name
-    template = GraphTemplate.load(name)
-    # 未登记的输入按实际内容识别，未知图不能创建或命中官方模型缓存。
-    installed_sha = installed_onnx_sha(source)
-    if (installed_sha or digest(source)) != template.source_sha:
-        return None
-    key = f"plus-m-v2-{template.source_sha[:16]}-{template.target_sha[:16]}"
-    folder = Path(get_config().model.base_dir).expanduser() / ".derived" / "mfr" / key
-    folder.mkdir(parents=True, exist_ok=True)
-    target = folder / name
-    with FileLock(str(folder / "build.lock"), timeout=180):
-        # 版本目录已绑定源和目标摘要，命中发布模型时无需再通读两份权重。
-        if target.is_file() and target.stat().st_size == template.target_size:
-            return target
-        if installed_sha is not None and digest(source) != template.source_sha:
-            return None
-        with TemporaryDirectory(dir=folder) as temp:
-            candidate = Path(temp) / name
-            template.write(source, candidate)
-            candidate.replace(target)
-    return target
-
-
-def _prepare_fp16_encoder(encoder: Path) -> Path | None:
-    """派生已验证的半精度编码器。"""
-    return _prepare_fp16_graph(encoder)
-
-
-def try_create_gpu_decoder(
-    decoder_path: str, selection: OnnxSelection, *, lite: LiteVocabulary | None = None, draft: bool = False
-) -> FP16Decoder | None:
-    """只在选中的 NVIDIA 适配器上派生定长图，其他设备及初始化失败时使用 CPU 分段解码。"""
+def try_create_gpu_decoder(decoder_path: str, selection: OnnxSelection, *, lite: LiteVocabulary) -> FP16BlockDecoder | None:
+    """仅为绑定到具体 NVIDIA 适配器的会话加载定长解码图，失败由调用方决定是否重试。"""
     from .webgpu import WebGPUDevice
     from .windows_gpu import GpuAdapter
 
@@ -129,22 +109,19 @@ def try_create_gpu_decoder(
         return None
 
     try:
-        from ..mfr.onnx_gpu_decoder import FP16BlockDecoder, FP16Decoder
+        from ..mfr.onnx_gpu_decoder import FP16BlockDecoder
 
-        if lite:
-            if draft:
-                name = "decoder.dml.draft.onnx" if selection.backend == "dml" else "decoder.draft.fp16.onnx"
-                return FP16BlockDecoder(Path(decoder_path).with_name(name), adapter, spacing=lite.spacing_patterns())
-            return FP16Decoder(Path(decoder_path).with_suffix(".fp16.onnx"), adapter, spacing=lite.spacing_patterns())
-        path = _prepare_fp16_graph(Path(decoder_path))
-        return FP16Decoder(path, adapter) if path is not None else None
+        name = "decoder.dml.draft.onnx" if selection.backend == "dml" else "decoder.draft.fp16.onnx"
+        decoder = FP16BlockDecoder(Path(decoder_path).with_name(name), adapter, spacing=lite.spacing_patterns())
+        logger.info("Formula R4 GPU decoder: graph={}, gpu={}", name, adapter)
+        return decoder
     except Exception as error:
-        logger.warning("Formula GPU decoder unavailable, using CPU FP32 decoder: {}", error)
+        logger.warning("Formula {} decoder initialization failed on {}: {}", selection.backend, adapter, error)
         return None
 
 
 def try_create_fp16_encoder(
-    encoder_path: str, selection: OnnxSelection, intra_op_num_threads: int, *, lite: bool = False, draft: bool = False
+    encoder_path: str, selection: OnnxSelection
 ) -> tuple[DirectMLSession | WebGPUSession, ort.InferenceSession] | None:
     """只在已选 GPU 上尝试半精度编码，避免通用会话自动把半精度图交给 CPU。"""
     from .webgpu import WebGPUDevice
@@ -160,22 +137,23 @@ def try_create_fp16_encoder(
     from .onnx_device import confirm_gpu_session
 
     try:
-        path = Path(encoder_path).with_suffix(".fp16.onnx") if lite else _prepare_fp16_encoder(Path(encoder_path))
-        if path is None:
-            return None
+        path = Path(encoder_path).with_suffix(".fp16.onnx")
         from ..mfr.onnx_graph import build_cross_kv_cast
 
         promote = create_ort_session(build_cross_kv_cast(), intra_op_num_threads=1, inter_op_num_threads=1)
-        if draft:
-            encoder = create_ort_session(
-                str(path), adapter=selection.adapter, model_kind="mfr", intra_op_num_threads=1, inter_op_num_threads=1
-            )
-        else:
-            encoder = create_ort_session(
-                str(path), adapter=selection.adapter, model_kind="mfr", intra_op_num_threads=intra_op_num_threads
-            )
+        import onnxruntime as ort
+
+        options = ort.SessionOptions()
+        encoder = create_ort_session(
+            read_draft_graph(str(path), options),
+            adapter=selection.adapter,
+            model_kind="mfr",
+            intra_op_num_threads=1,
+            inter_op_num_threads=1,
+            sess_options=options,
+        )
     except Exception as error:
-        logger.warning("Formula FP16 encoder preparation failed, retrying FP32: {}", error)
+        logger.warning("Formula {} FP16 encoder initialization failed on {}: {}", selection.backend, selection.adapter, error)
         return None
     confirm_gpu_session(selection)
     return encoder, promote

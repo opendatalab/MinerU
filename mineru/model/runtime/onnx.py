@@ -202,7 +202,7 @@ def create_ort_session(
 
 
 def ort_session(
-    model_path: str,
+    model_path: str | bytes,
     device: str | None = None,
     intra_op_num_threads: int = 0,
     *,

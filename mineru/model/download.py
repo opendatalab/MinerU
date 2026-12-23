@@ -84,7 +84,7 @@ class ModelRepo:
     local_name: str = ""
     paths: dict[str, str] = field(default_factory=dict)
     download_mode: DownloadMode = "full"
-    legacy_name: str | None = None
+    has_release_manifest: bool = False
 
     def __post_init__(self) -> None:
         """缺少本地名称时使用稳定仓库名。"""
@@ -360,7 +360,7 @@ def _model_path_missing(path: ModelPath) -> list[str]:
     """验证请求范围内的完成清单，目录继承祖先清单时也必须包含自身文件。"""
     local_path = path.local_path()
     repo_root = path.repo.local_dir()
-    if path.repo.legacy_name:
+    if path.repo.has_release_manifest:
         try:
             expected = _release.requested_files(path.repo.name, [path.relative_path])
         except ValueError:
@@ -453,7 +453,7 @@ def _repo_completion_paths(repo: ModelRepo) -> list[ModelPath]:
 
 def _schedule_legacy_upgrade(repo: ModelRepo, paths: Sequence[ModelPath]) -> None:
     """使用后捕获旧标记范围，在下载锁外安排元数据迁移，不影响当前模型加载。"""
-    if repo.legacy_name:
+    if repo.has_release_manifest:
         return
     try:
         root = repo.local_dir().absolute()
@@ -591,7 +591,7 @@ def download_model_repo(
 ) -> Path:
     """在仓库锁内验证或补齐请求资源，成功后发布可离线验证的完成清单。"""
     completion_paths = _repo_completion_paths(repo)
-    if repo.legacy_name:
+    if repo.has_release_manifest:
         return download_model_files(repo, completion_paths, source=source, local_as_auto=local_as_auto, reuse_ready=reuse_ready)
     relative_paths = [path.relative_path for path in completion_paths] if repo.download_mode == "required_paths" else None
     lock_path = repo.lock_path()
@@ -622,8 +622,8 @@ def download_model_repo(
 
 
 def _prepare_release(repo: ModelRepo, paths: list[str], source: str | None, local_as_auto: bool, *, reuse_ready: bool) -> Path:
-    """在仓库锁内先补齐可离线迁移的资源，仅对剩余缺口解析下载来源。"""
-    assert repo.legacy_name
+    """按当前版本清单补齐请求的资源，仅在文件缺失时解析下载来源。"""
+    assert repo.has_release_manifest
     root = repo.local_dir()
     expected = _release.requested_files(repo.name, paths)
     # 推理只检查就绪状态，显式下载仍能修复 verify 查出的同尺寸损坏。
@@ -634,7 +634,7 @@ def _prepare_release(repo: ModelRepo, paths: list[str], source: str | None, loca
         return root
     # 暂存目录在仓库锁内跨请求复用，允许 SDK 续传；未校验的数据不会被模型加载。
     staging = root.parent / ".downloads" / repo.local_name
-    pending = _release.reuse_local(root.parent / repo.legacy_name, root, staging, missing)
+    pending = _release.resume_staged(root, staging, missing)
     if not pending:
         return root
     remote = "local" if source == "local" else resolve_model_source(source, allow_auto=True, local_as_auto=local_as_auto)
@@ -667,7 +667,7 @@ def download_model_files(
     lock_path = repo.lock_path()
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with FileLock(str(lock_path)):
-        if repo.legacy_name:
+        if repo.has_release_manifest:
             return _prepare_release(repo, relative_paths, source, local_as_auto, reuse_ready=reuse_ready)
         if reuse_ready:
             ready_result = _verify_paths(repo, model_paths)
@@ -695,7 +695,7 @@ def download_model_files(
 
 def verify_model_repo(repo: ModelRepo, *, verify_hash: bool = False) -> ModelReadyResult:
     """只读预检不扫描权重，显式完整性校验另行核对小模型发布清单的摘要。"""
-    if verify_hash and repo.legacy_name:
+    if verify_hash and repo.has_release_manifest:
         root = repo.local_dir()
         missing = [name for name, spec in _release.manifest(repo.name).items() if not _release.matches(root / name, spec)]
         return ModelReadyResult(ready=not missing, root=root, missing_paths=missing)

@@ -140,13 +140,6 @@ def lynx_table_model_init(lang: str | None = None, *, small_backend: str | None 
     )
 
 
-def mfr_model_init(weight_dir: str, device: str = "cpu") -> "FormulaRecognizer":
-    """初始化默认 Torch 公式模型 plus-M，精度由设备策略决定。"""
-    from ..mfr.pp_formulanet.predict_formula import FormulaRecognizer
-
-    return FormulaRecognizer(weight_dir, device, model_name="PP-FormulaNet_plus-M")
-
-
 def pp_doclayout_v4_model_init(weight: str, device: str = "cpu") -> "PPDocLayoutV4LayoutModel":
     """在指定设备上初始化 PP-DocLayoutV4 版面分析模型。"""
 
@@ -279,38 +272,11 @@ def _create_atom_model(model_name: str, **kwargs: Any) -> Any:
                 kwargs.get("device"),
             )
     elif model_name == AtomicModelName.MFR:
-        from ...config import get_config
+        from ..mfr.plus_m_lite import load_plus_m_lite
 
-        lite_dir = get_config().model.mfr_lite_dir
-        if lite_dir:
-            from ..mfr.plus_m_lite import load_plus_m_lite
-
-            return load_plus_m_lite(lite_dir, small_backend, kwargs.get("device"))
-        if small_backend == "onnx":
-            from ..download import download_model_files
-            from ..mfr.pp_formulanet_plus_m_onnx import PPFormulaNetPlusMONNX
-
-            repo = MINERU_4_MODELS_ONNX
-            encoder = repo.pp_formulanet_plus_m_encoder
-            decoder = repo.pp_formulanet_plus_m_decoder
-            config = repo.pp_formulanet_plus_m_config
-            download_model_files(repo, [encoder, decoder, config], reuse_ready=True)
-            atom_model = PPFormulaNetPlusMONNX(
-                model_path=str(encoder.local_path()),
-                decoder_path=str(decoder.local_path()),
-                config_path=str(config.local_path()),
-                device=kwargs.get("device"),
-            )
-        else:
-            from ..registry import MINERU_4_MODELS_TORCH
-
-            # 按文件检查手工放置的资源，不要求模型目录存在下载完成标记。
-            weights_path = MINERU_4_MODELS_TORCH.pp_formulanet_plus_m_weights.ensure()
-            MINERU_4_MODELS_TORCH.pp_formulanet_plus_m_config.ensure()
-            atom_model = mfr_model_init(
-                str(weights_path.parent),
-                kwargs.get("device"),
-            )
+        # 整个目录只入一次下载锁，包含本设备未选用的图，便于离线切换设备。
+        folder = small_model_repo(small_backend).pp_formulanet_plus_m.ensure()
+        atom_model = load_plus_m_lite(folder, small_backend, kwargs.get("device"))
     elif model_name in (AtomicModelName.OCR, AtomicModelName.TableOCR):
         table_ocr = model_name == AtomicModelName.TableOCR
         lang = normalize_ocr_model_lang(kwargs.get("lang"))

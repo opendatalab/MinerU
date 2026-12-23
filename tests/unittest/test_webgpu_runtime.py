@@ -4,7 +4,6 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, replace
 import json
 import os
-from pathlib import Path
 import sys
 import threading
 import time
@@ -367,20 +366,6 @@ def test_webgpu_creation_and_two_session_runs_share_lock(monkeypatch: pytest.Mon
     with ThreadPoolExecutor(max_workers=4) as pool:
         list(pool.map(task, range(12)))
     assert maximum == 1
-
-
-@pytest.mark.parametrize("provider", ["CPUExecutionProvider", "DmlExecutionProvider", webgpu.WEBGPU_PROVIDER])
-def test_mfr_tail_policy_uses_actual_provider(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider: str) -> None:
-    from mineru.model.mfr import pp_formulanet_plus_m_onnx as mfr
-
-    config = tmp_path / "model.yml"
-    config.write_text("PostProcess:\n  character_dict: []\n")
-    session = SimpleNamespace(get_providers=lambda: [provider], get_inputs=lambda: [SimpleNamespace(name="image")])
-    monkeypatch.setattr(mfr, "ort_session", Mock(return_value=session))
-    for name in ("UniMERNetDecode", "UniMERNetImgDecode", "UniMERNetTestTransform", "LatexImageFormat"):
-        monkeypatch.setattr(mfr, name, Mock())
-    model = mfr.PPFormulaNetPlusMONNX("mfr.onnx", str(config))
-    assert model.cpu_tail_enabled is (provider != "CPUExecutionProvider")
 
 
 @pytest.mark.parametrize(("lang", "kind"), [("ch", "ocr_det"), ("seal", "seal_det")])

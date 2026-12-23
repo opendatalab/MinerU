@@ -1,5 +1,5 @@
 # Copyright (c) Opendatalab. All rights reserved.
-"""Plus-M 固定批宽的 FP16 单步和草稿验证，常驻 GPU 的缓存只在有效位置参与计算。"""
+"""Plus-M 固定批宽的 FP16 草稿验证，常驻 GPU 的缓存只在有效位置参与计算。"""
 
 from __future__ import annotations
 
@@ -10,19 +10,20 @@ from onnx import TensorProto as T, helper
 import onnxruntime as ort
 
 from ..runtime.onnx import DirectMLSession, WebGPUSession, create_ort_session
+from ..runtime.onnx_mfr import read_draft_graph
 from ..runtime.webgpu import WebGPUDevice
 from ..runtime.windows_gpu import GpuAdapter
 from .onnx_draft import LIMIT, commit_block
 
-__all__ = ["FP16Decoder", "FP16BlockDecoder"]
+__all__ = ["FP16BlockDecoder"]
 
 _BATCH = 8
 
 
-class FP16Decoder:
+class FP16BlockDecoder:
     """在同一适配器上复用 12 块自注意力缓存，按真实行数返回结果。"""
 
-    def __init__(self, path: Path, adapter: GpuAdapter | WebGPUDevice, *, spacing: np.ndarray | None = None) -> None:
+    def __init__(self, path: Path, adapter: GpuAdapter | WebGPUDevice, *, spacing: np.ndarray) -> None:
         """沿用编码器选中的设备，避免多卡机器的缓存被分配到默认适配器。"""
         self.ep = "dml" if isinstance(adapter, GpuAdapter) else "webgpu"
         self._spacing = spacing
@@ -35,10 +36,26 @@ class FP16Decoder:
         if isinstance(adapter, GpuAdapter) and adapter.index != 0:
             self.upload = {rank: self._create_upload_session(adapter, rank) for rank in (3, 4)}
 
+        with self.session.locked_session() as session:
+            self.width = session.get_inputs()[0].shape[1]
+            self.synchronized = session.get_inputs()[1].shape[0] == 1
+            self.head_output = session.get_outputs()[-1].name
+            if self.width not in (2, 3, 5) or session.get_outputs()[-1].shape != [8, self.width, self.width - 1]:
+                raise ValueError("Expected a Plus-M GPU draft graph")
+        self.last_calls = 0
+
     @staticmethod
     def _session(source: str | bytes, adapter: GpuAdapter | WebGPUDevice) -> DirectMLSession | WebGPUSession:
-        """单步模型的解码图和上传图沿用既有会话设置。"""
-        return create_ort_session(source, adapter=adapter, model_kind="mfr")
+        """GPU 草稿图和非默认卡的上传图仅保留一个 CPU 调用线程。"""
+        options = ort.SessionOptions()
+        return create_ort_session(
+            read_draft_graph(source, options),
+            adapter=adapter,
+            model_kind="mfr",
+            intra_op_num_threads=1,
+            inter_op_num_threads=1,
+            sess_options=options,
+        )
 
     def _create_upload_session(self, adapter: GpuAdapter, rank: int) -> DirectMLSession:
         """非默认 DirectML 设备由绑定同一 DXGI 索引的 Identity 会话分配输出。"""
@@ -94,70 +111,6 @@ class FP16Decoder:
                 binding.bind_ortvalue_output(f"{name}.p{i}", self.buffers[suffix])
             binding.bind_ortvalue_output(name, self.buffers[suffix])
         return memory
-
-    def _generate(self, session: ort.InferenceSession, feeds: dict[str, np.ndarray]) -> np.ndarray:
-        """用每行有效长度隔离旧缓存。只上传一次交叉注意力输入，每步回读预测。"""
-        count = len(feeds["encoder/cross_0_0"])
-        if not 1 <= count <= _BATCH:
-            raise ValueError("Expected one to eight formulas")
-        binding = session.io_binding()
-        result = np.empty((_BATCH, 1), np.int64)
-        binding.bind_output("ids", "cpu", 0, np.int64, result.shape, result.ctypes.data)
-        _memory = self._bind_cache(binding, feeds, 1)
-        active = np.ones(count, bool)
-        ids = np.ones((count, LIMIT + 1), np.int64)
-        ids[:, 0] = 0
-        tok = np.ones((_BATCH, 1), np.int64)
-        pos = np.empty((1, 1), np.int64)
-        lens = np.empty(_BATCH, np.int32)
-        total = np.empty(1, np.int32)
-        for step in range(1, LIMIT + 1):
-            tok[:count, 0] = ids[:, step - 1]
-            pos.fill(step + 1)
-            lens.fill(step - 1)
-            total.fill(step)
-            for key, data in (("token", tok), ("pos", pos), ("lens", lens), ("total", total)):
-                binding.bind_cpu_input(key, data)
-            binding.synchronize_inputs()
-            session.run_with_iobinding(binding)
-            binding.synchronize_outputs()
-            ids[active, step] = result[:count, 0][active] if step < LIMIT else 2
-            active &= ids[:, step] != 2
-            if step % 512 == 0:
-                for j in np.flatnonzero(active):
-                    seq = ids[j, step - 255 : step + 1]
-                    if any(np.array_equal(seq[p:], seq[:-p]) for p in range(1, 33)):
-                        ids[j, step] = 2
-                        active[j] = False
-            elif self._spacing is not None and step > 512 and step % 256 == 0:
-                # 段中只截断纯间距循环，周期矩阵和普通长推导仍交给原有的段末检查。
-                tail = ids[:, None, step - 255 : step + 1]
-                stop = active & np.all(tail == self._spacing, axis=2).any(axis=1)
-                ids[stop, step] = 2
-                active[stop] = False
-            if not active.any():
-                return ids[:, : step + 1].copy()
-        raise RuntimeError("Decoder failed to stop")
-
-
-class FP16BlockDecoder(FP16Decoder):
-    """复用项目的 GPU 会话锁、设备选择和缓存分配，拒绝的后缀下轮覆盖。"""
-
-    @staticmethod
-    def _session(source: str | bytes, adapter: GpuAdapter | WebGPUDevice) -> DirectMLSession | WebGPUSession:
-        """GPU 草稿图和非默认卡的上传图仅保留一个 CPU 调用线程。"""
-        return create_ort_session(source, adapter=adapter, model_kind="mfr", intra_op_num_threads=1, inter_op_num_threads=1)
-
-    def __init__(self, path: Path, adapter: GpuAdapter | WebGPUDevice, *, spacing: np.ndarray | None) -> None:
-        """由图的固定输入宽度决定每次最多验证多少个位置。"""
-        super().__init__(path, adapter, spacing=spacing)
-        with self.session.locked_session() as session:
-            self.width = session.get_inputs()[0].shape[1]
-            self.synchronized = session.get_inputs()[1].shape[0] == 1
-            self.head_output = session.get_outputs()[-1].name
-            if self.width not in (2, 3, 5) or session.get_outputs()[-1].shape != [8, self.width, self.width - 1]:
-                raise ValueError("Expected a Plus-M GPU draft graph")
-        self.last_calls = 0
 
     def _generate(self, session: ort.InferenceSession, feeds: dict[str, np.ndarray]) -> np.ndarray:
         """按位置把同层呈现缓存绑定在同一设备缓冲区，不回读 KV 或全词表 logits。"""

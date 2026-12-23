@@ -5,9 +5,6 @@
 内部用 ONNX Runtime 推理从 MinerU Torch 权重导出的 PP-FormulaNet_plus-M ONNX 模型。
 
 编码器一次计算所有交叉注意力 K/V，选中的 NVIDIA GPU 使用定长缓存，其余设备由 CPU 解码。
-仅导出对照工具直接加载历史单图。
-
-预处理/后处理参数与 RapidDoc ``inference.yml`` 一致。
 """
 
 from __future__ import annotations
@@ -21,7 +18,6 @@ from pathlib import Path
 from typing import Any, List, Optional, Tuple
 
 import numpy as np
-import yaml
 from loguru import logger
 from tqdm import tqdm
 
@@ -33,6 +29,7 @@ from ..runtime.onnx_mfr import (
     draft_cpu_path,
     draft_cpu_threads,
     preferred_draft_device,
+    read_draft_graph,
     try_create_fp16_encoder,
     try_create_gpu_decoder,
 )
@@ -55,89 +52,44 @@ _EOS_TOKEN_ID = 2
 
 
 class PPFormulaNetPlusMONNX:
-    """PP-FormulaNet-Plus-M 的 ONNX 推理封装。
-
-    与 ``FormulaRecognizer`` 的 ``predict`` / ``batch_predict`` 接口完全一致。
-
-    差异：
-    - 构造函数接收 onnx 文件路径 + yml 配置路径，而非 HF 模型目录
-    - 不依赖 torch / transformers，使用 onnxruntime、numpy 及共享图像预处理
-    - 统一输出 token IDs（非 logits），单步模型和草稿模型共享后处理
-    """
-
-    _decoder_path = None
-    _decoder_session = None
-    _gpu_decoder = None
-    _cpu_draft = None
-    _draft = False
-    _encode_singly = False
-    _encoder_workers = 1
-    _draft_gpu = False
-    _prefer_webgpu = False
+    """使用发布包的编码图、草稿验证图和原始分词器识别公式。"""
 
     def __init__(
         self,
         model_path: str,
-        config_path: str,
-        device: Optional[str] = None,
+        config: bytes,
         intra_op_num_threads: int = 0,
         *,
-        decoder_path: str | None = None,
-        lite: LiteVocabulary | None = None,
-        draft: bool = False,
+        decoder_path: str,
+        lite: LiteVocabulary,
     ) -> None:
-        """初始化统一选型的公式模型，并复用 Plus-M 的纯 Python 处理器。"""
-        self.device = "cpu"
-        if draft:
-            intra_op_num_threads = draft_cpu_threads(intra_op_num_threads)
-            self._draft_lock = threading.Lock()
-        # 导出对照脚本需要直接执行传入的原图，生产路径传入配套的双图。
-        self._selection = resolve_model_device("onnx", intra_op_num_threads=intra_op_num_threads).selection
+        """沿用当前设备预设，按需加载配套的编码和解码会话。"""
+        self._intra_op_num_threads = draft_cpu_threads(intra_op_num_threads)
+        self._draft_lock = threading.Lock()
+        self._encoder_lock = threading.Lock()
+        self._selection = resolve_model_device("onnx", intra_op_num_threads=self._intra_op_num_threads).selection
         assert isinstance(self._selection, OnnxSelection)
         self._model_path = model_path
-        self._decoder_path = draft_cpu_path(decoder_path, self._selection) if draft and decoder_path else decoder_path
-        self._intra_op_num_threads = intra_op_num_threads
-        self._kv_cast = None
-        self._draft = draft
+        self._decoder_path = draft_cpu_path(decoder_path, self._selection)
         self._lite = lite
-        if draft and (lite is None or lite.original_ids is None):
-            raise ValueError("Formula ONNX draft requires the compact Plus-M vocabulary")
-        if lite and decoder_path is None:
-            raise ValueError("Plus-M Lite requires both encoder and decoder")
-        if decoder_path is None:
-            self.session = ort_session(model_path, device, intra_op_num_threads, model_kind="mfr", selection=self._selection)
-        else:
-            self._encoder_lock = threading.Lock()
-            self._draft_gpu = draft and self._selection.device == "gpu"
-            route = preferred_draft_device(self._selection) if draft else self._selection
-            self._prefer_webgpu = route != self._selection
-            if not self._init_fp16(route) and not (self._prefer_webgpu and self._retry_directml()):
-                self.session = self._fp32_encoder()
-            self._cross_names = [item.name for item in self.session.get_outputs()]
-            if self._gpu_decoder is None:
-                self._load_cpu_decoder()
-        provider = self.session.get_providers()[0]
-        self.cpu_tail_enabled = decoder_path is None and provider in {"DmlExecutionProvider", "WebGpuExecutionProvider"}
-        self._cpu_tail_session = None
-        self._cpu_tail_lock = threading.Lock()
+        self._kv_cast = None
+        self._gpu_decoder = None
+        self._cpu_draft = None
+        self._encode_singly = False
+        self._encoder_workers = 1
+        route = preferred_draft_device(self._selection)
+        self._prefer_webgpu = route != self._selection
+        if not self._init_fp16(route) and not (self._prefer_webgpu and self._retry_directml()):
+            self.session = self._fp32_encoder()
+        self._cross_names = [item.name for item in self.session.get_outputs()]
+        if self._gpu_decoder is None:
+            self._load_cpu_decoder()
         self.input_name = self.session.get_inputs()[0].name
-
-        # 轻量包把原配置逐项等值转为 JSON，直接读取完整 tokenizer。
-        with open(config_path, encoding="utf-8") as f:
-            config = json.load(f) if lite else yaml.safe_load(f)
-        char_dict = config["PostProcess"]["character_dict"]
-
-        self.decoder = UniMERNetDecode(character_list=char_dict, original_ids=lite.original_ids if lite else None)
-        self.tokenizer = self.decoder.tokenizer
-        self.image_decoder = UniMERNetImgDecode(input_size=(384, 384), keep_gray=lite is not None)
+        char_dict = json.loads(config)["PostProcess"]["character_dict"]
+        self.decoder = UniMERNetDecode(character_list=char_dict, original_ids=lite.original_ids)
+        self.image_decoder = UniMERNetImgDecode(input_size=(384, 384), keep_gray=True)
         self.image_transform = UniMERNetTestTransform()
         self.image_formatter = LatexImageFormat()
-
-        logger.debug(
-            "PPFormulaNetPlusMONNX loaded: {} (config={})",
-            Path(model_path).name,
-            Path(config_path).name,
-        )
 
     # ------------------------------------------------------------------
     # bbox 工具（与 FormulaRecognizer._normalize_bbox 一致）
@@ -224,12 +176,11 @@ class PPFormulaNetPlusMONNX:
     # ------------------------------------------------------------------
     def _init_fp16(self, route: OnnxSelection) -> bool:
         """使用同一适配器创建编码解码对，优先路径缺少 GPU 解码时保留原 DirectML 机会。"""
-        threads = 1 if self._draft else self._intra_op_num_threads
-        half = try_create_fp16_encoder(self._model_path, route, threads, lite=self._lite is not None, draft=self._draft)
+        half = try_create_fp16_encoder(self._model_path, route)
         if half is None:
             return False
-        decoder = try_create_gpu_decoder(self._decoder_path, route, lite=self._lite, draft=self._draft)
-        if self._draft_gpu and route.adapter.vendor_id == 0x10DE and decoder is None:
+        decoder = try_create_gpu_decoder(self._decoder_path, route, lite=self._lite)
+        if route.adapter.vendor_id == 0x10DE and decoder is None:
             # NVIDIA 整对切换，避免复用已释放解码器的同组 DML 编码会话。
             return False
         self.session, self._kv_cast = half
@@ -248,36 +199,33 @@ class PPFormulaNetPlusMONNX:
         return self._init_fp16(self._selection)
 
     def _fp32_encoder(self) -> Any:
-        """草稿包只有选择 ONNX CPU 才能创建 CPU 编码器，旧包保留原有回退规则。"""
-        if self._draft_gpu:
+        """只在选择 ONNX CPU 时创建 CPU 编码器。"""
+        if self._selection.device == "gpu":
             raise RuntimeError("Plus-M ONNX draft requires a working GPU encoder for the selected GPU backend")
-        self._encode_singly = self._draft and is_mac_environment() and is_apple_silicon_cpu()
+        self._encode_singly = is_mac_environment() and is_apple_silicon_cpu()
         threads = self._intra_op_num_threads
         if self._encode_singly:
             # 单图会话只有调用线程，四路编码与四线程解码分时使用同一预算。
             self._encoder_workers = threads
             threads = 1
-        if self._draft:
-            return ort_session(
-                self._model_path,
-                intra_op_num_threads=threads,
-                model_kind="mfr",
-                selection=self._selection,
-                sess_options=draft_cpu_options(),
-            )
-        return ort_session(self._model_path, intra_op_num_threads=threads, model_kind="mfr", selection=self._selection)
+        options = draft_cpu_options()
+        return ort_session(
+            read_draft_graph(self._model_path, options),
+            intra_op_num_threads=threads,
+            model_kind="mfr",
+            selection=self._selection,
+            sess_options=options,
+        )
 
     def _load_cpu_decoder(self) -> None:
         """按需加载并校验 CPU 解码器，GPU 路径无需同时驻留两套权重。"""
         threads = self._intra_op_num_threads
-        if self._draft:
-            decoder = create_ort_session(self._decoder_path, intra_op_num_threads=threads, sess_options=draft_cpu_options())
-            self._cpu_draft = CPUBlockDecoder(decoder, self._cross_names, self._lite.spacing_patterns())
-        else:
-            decoder = create_ort_session(self._decoder_path, intra_op_num_threads=threads)
-            if [item.name for item in decoder.get_inputs()] != self._cross_names:
-                raise ValueError("Formula ONNX encoder and decoder cache names do not match")
-        self._decoder_session = decoder
+        options = draft_cpu_options()
+        decoder = create_ort_session(
+            read_draft_graph(self._decoder_path, options), intra_op_num_threads=threads, sess_options=options
+        )
+        self._cpu_draft = CPUBlockDecoder(decoder, self._cross_names, self._lite.spacing_patterns())
+        logger.info("Formula R4 CPU decoder: graph={}, threads={}", Path(self._decoder_path).name, threads)
 
     def _encode(self, inputs: np.ndarray, step: int) -> dict[str, np.ndarray]:
         """仅对 DirectML 补齐编码批宽，仅将有效 KV 交给解码器。"""
@@ -313,58 +261,41 @@ class PPFormulaNetPlusMONNX:
         return feeds
 
     def _prepare_staged(self, inputs: np.ndarray, step: int) -> dict[str, np.ndarray] | np.ndarray:
-        """在原锁内完成半精度推理和重试，返回 GPU 解码结果或交给 CPU 的缓存。"""
-        feeds = None
-        if self._kv_cast is not None or self.session is None or self._decoder_session is None:
-            with self._encoder_lock:
-                while self._kv_cast is not None:
-                    try:
-                        feeds = self._encode(inputs, step)
-                        if self._gpu_decoder is not None:
-                            return self._gpu_decoder.decode(feeds)
-                        break
-                    except Exception as error:
-                        feeds = None
-                        self._gpu_decoder = None
-                        self.session = None
-                        self._kv_cast = None
-                        if self._prefer_webgpu:
-                            logger.warning("Formula WebGPU inference failed, retrying DirectML: {}", error)
-                            if self._retry_directml():
-                                continue
-                        if self._draft_gpu:
-                            raise RuntimeError("Plus-M ONNX draft GPU inference failed, CPU encoding is disabled") from error
-                        logger.warning("Formula FP16 inference failed, retrying FP32 with CPU decoding: {}", error)
-                if self.session is None:
-                    self.session = self._fp32_encoder()
-                if self._decoder_session is None:
-                    self._load_cpu_decoder()
-        if feeds is None:
-            feeds = self._encode(inputs, step)
-        return feeds
+        """在批次锁内完成编码，Windows NVIDIA 优选路径失败时仅重试同卡 DML。"""
+        if self._selection.device != "gpu":
+            return self._encode(inputs, step)
+        with self._encoder_lock:
+            while self.session is not None:
+                try:
+                    feeds = self._encode(inputs, step)
+                    return self._gpu_decoder.decode(feeds) if self._gpu_decoder is not None else feeds
+                except Exception as error:
+                    self._gpu_decoder = None
+                    self.session = None
+                    self._kv_cast = None
+                    if self._prefer_webgpu:
+                        logger.warning("Formula WebGPU inference failed, retrying DirectML: {}", error)
+                        if self._retry_directml():
+                            continue
+                    raise RuntimeError("Plus-M ONNX draft GPU inference failed, CPU encoding is disabled") from error
+            raise RuntimeError("Plus-M ONNX draft requires a working GPU encoder for the selected GPU backend")
 
     def _can_pipeline(self) -> bool:
-        """按真实会话判断，只让 GPU 编码与独立的 CPU 解码重叠。"""
-        if self._draft:
-            # 仅在验证过的四线程预设下预取下一批，不挤占更小的 CPU 解码预算。
-            adapter = self._selection.adapter
-            if self._intra_op_num_threads != 4 or adapter is None or adapter.vendor_id not in {0x8086, 0x1002}:
-                return False
-        encoder = self.session
+        """仅在 Intel 和 AMD 的四线程预设下让 GPU 编码与独立 CPU 解码重叠。"""
+        adapter = self._selection.adapter
         return (
-            self._decoder_path is not None
-            and self._gpu_decoder is None
-            and self._decoder_session is not None
-            and encoder is not None
-            and encoder.get_providers()[0] in {"DmlExecutionProvider", "WebGpuExecutionProvider"}
-            and self._decoder_session.get_providers() == ["CPUExecutionProvider"]
+            self._intra_op_num_threads == 4
+            and adapter is not None
+            and adapter.vendor_id in {0x8086, 0x1002}
+            and self._cpu_draft is not None
+            and self.session is not None
+            and self.session.get_providers()[0] in {"DmlExecutionProvider", "WebGpuExecutionProvider"}
+            and self._cpu_draft.session.get_providers() == ["CPUExecutionProvider"]
         )
 
     def _decode_cpu(self, feeds: dict[str, np.ndarray]) -> np.ndarray:
-        """CPU 解码异常交给调用方，不能触发编码器的精度回退。"""
-        if self._cpu_draft is not None:
-            return self._cpu_draft.decode(feeds)
-        return self._decoder_session.run(None, feeds)[0]
+        """CPU 解码异常直接交给调用方。"""
+        return self._cpu_draft.decode(feeds)
 
     @staticmethod
     def _check_predictions(preds: np.ndarray, count: int) -> np.ndarray:
@@ -376,19 +307,8 @@ class PPFormulaNetPlusMONNX:
     def _run_batch(self, inputs: np.ndarray, step: int) -> np.ndarray:
         """在批次内完成设备分流和解码，返回后立即释放本批的交叉注意力缓存。"""
         count = len(inputs)
-        if self._decoder_path is not None:
-            prepared = self._prepare_staged(inputs, step)
-            preds = self._decode_cpu(prepared) if isinstance(prepared, dict) else prepared
-        else:
-            session = self.session
-            if self.cpu_tail_enabled and count < CPU_BATCH_SIZE:
-                with self._cpu_tail_lock:
-                    if self._cpu_tail_session is None:
-                        self._cpu_tail_session = create_ort_session(
-                            self._model_path, intra_op_num_threads=self._intra_op_num_threads
-                        )
-                    session = self._cpu_tail_session
-            preds = session.run(None, {self.input_name: inputs})[0]
+        prepared = self._prepare_staged(inputs, step)
+        preds = self._decode_cpu(prepared) if isinstance(prepared, dict) else prepared
         return self._check_predictions(preds, count)
 
     def _infer_batch(self, crops: List[np.ndarray], batch_size: int = CPU_BATCH_SIZE) -> List[str]:
@@ -440,7 +360,7 @@ class PPFormulaNetPlusMONNX:
                 if isinstance(prepared, dict) and self._can_pipeline() and start + step < len(valid_inputs):
                     pending = worker.submit(self._decode_cpu, prepared)
                 else:
-                    # 最后一批或编码器回退 CPU 后直接串行完成。
+                    # 最后一批直接串行完成。
                     worker = None
                     preds = self._decode_cpu(prepared) if isinstance(prepared, dict) else prepared
                     collect(start, self._check_predictions(preds, len(inputs)))
@@ -474,11 +394,9 @@ class PPFormulaNetPlusMONNX:
         interline_enable: bool = True,
     ) -> list:
         """按 CPU batch=8 上限跨页识别公式，并按原目标回填，避免无效框导致错位。"""
-        if self._draft:
-            # 同一实例的并发请求不能在另一批解码期间启动裁图或其他推理线程。
-            with self._draft_lock:
-                return self._predict_images(images_mfd_res, images, batch_size, interline_enable)
-        return self._predict_images(images_mfd_res, images, batch_size, interline_enable)
+        # 同一实例的并发请求不能在另一批解码期间启动裁图或其他推理线程。
+        with self._draft_lock:
+            return self._predict_images(images_mfd_res, images, batch_size, interline_enable)
 
     def _predict_images(self, images_mfd_res: list, images: list, batch_size: int, interline_enable: bool) -> list:
         """按原页和公式顺序收集裁图、调用推理并回填有效的预测结果。"""

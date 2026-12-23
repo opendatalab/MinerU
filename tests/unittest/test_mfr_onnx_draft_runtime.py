@@ -22,7 +22,8 @@ from mineru.model.runtime.device_types import OnnxSelection, RuntimeDevice
 from mineru.model.runtime.onnx import create_ort_session
 from mineru.model.runtime.webgpu import WebGPUDevice
 from mineru.model.runtime.windows_gpu import GpuAdapter
-from tools.mfr_onnx_draft.graph import Ops
+from zipfile import ZipFile
+from onnx import numpy_helper
 
 
 def _counter(k: int) -> CPUBlockDecoder:
@@ -39,8 +40,19 @@ def _counter(k: int) -> CPUBlockDecoder:
         h.make_tensor_value_info("next_proposals", T.INT64, ["batch", k]),
     ]
     graph = h.make_graph([], "counter", inputs, outputs)
-    op = Ops(graph, "counter")
-    c = op.const
+
+    def op(name: str, *args: str, out: str | None = None, **attrs: int) -> str:
+        """追加一个测试节点，使用唯一输出名。"""
+        result = out or f"node_{len(graph.node)}"
+        graph.node.append(h.make_node(name, list(args), [result], **attrs))
+        return result
+
+    def c(value: int | list[int]) -> str:
+        """为测试图创建整型标量或索引。"""
+        name = f"c_{len(graph.initializer)}"
+        graph.initializer.append(numpy_helper.from_array(np.asarray(value, np.int64), name))
+        return name
+
     size = op("Gather", op("Shape", "end"), c(0))
     row = op("Unsqueeze", op("Range", c(0), size, c(1)), c([1]))
     zero = op("Mul", row, c(0))
@@ -120,7 +132,7 @@ def test_draft_gpu_has_separate_graphs(vendor: int, monkeypatch: pytest.MonkeyPa
         (_selection(vendor), "decoder.dml.draft.onnx"),
         (OnnxSelection("gpu", device, "configured_gpu", "webgpu"), "decoder.draft.fp16.onnx"),
     ):
-        obj = onnx_mfr.try_create_gpu_decoder("decoder.draft.onnx", selection, lite=lite, draft=True)
+        obj = onnx_mfr.try_create_gpu_decoder("decoder.draft.onnx", selection, lite=lite)
         if vendor == 0x10DE:
             assert obj is make.return_value
             assert make.call_args.args == (Path(expected), selection.adapter)
@@ -128,7 +140,7 @@ def test_draft_gpu_has_separate_graphs(vendor: int, monkeypatch: pytest.MonkeyPa
             assert obj is None
             make.assert_not_called()
     unbound = OnnxSelection("gpu", WebGPUDevice(vendor, 3), "configured_gpu", "webgpu")
-    assert onnx_mfr.try_create_gpu_decoder("decoder.draft.onnx", unbound, lite=lite, draft=True) is None
+    assert onnx_mfr.try_create_gpu_decoder("decoder.draft.onnx", unbound, lite=lite) is None
 
 
 def test_draft_threads_respect_limits(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -153,8 +165,11 @@ def test_draft_threads_respect_limits(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.mark.parametrize("failure", ["init", "decode", "both", "unavailable", "run"])
 def test_draft_gpu_retries_original_batch_once(failure: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """优选失败后原批重做 DML 编码，两组 GPU 会话均失败时拒绝以 CPU 编码继续。"""
-    config = tmp_path / "config.json"
-    config.write_text(json.dumps({"PostProcess": {"character_dict": []}}))
+    archive = tmp_path / "graphs.zip"
+    with ZipFile(archive, "w") as graphs:
+        for name in plus_m_lite.GRAPH_MEMBERS:
+            graphs.writestr(name, name.encode())
+    config = json.dumps({"PostProcess": {"character_dict": []}}).encode()
     initial = _selection(0x10DE)
     preferred = OnnxSelection("gpu", WebGPUDevice(0x10DE, 3), "configured_gpu", "webgpu")
     calls = []
@@ -180,9 +195,8 @@ def test_draft_gpu_retries_original_batch_once(failure: str, tmp_path: Path, mon
         s.run.side_effect = run
         return s
 
-    def half(_: str, route: OnnxSelection, threads: int, *, lite: bool, draft: bool) -> tuple[Mock, Mock] | None:
+    def half(_: str, route: OnnxSelection) -> tuple[Mock, Mock] | None:
         """只对指定的优选初始化失败注入空结果。"""
-        assert lite and draft and threads == 1
         encoders.append(route)
         if failure == "unavailable" or (failure == "init" and route == preferred):
             return None
@@ -201,11 +215,10 @@ def test_draft_gpu_retries_original_batch_once(failure: str, tmp_path: Path, mon
     def load() -> mfr.PPFormulaNetPlusMONNX:
         """从原先选定的同卡 DML 启动一次真实的草稿路由选择。"""
         return mfr.PPFormulaNetPlusMONNX(
-            "encoder.onnx",
-            str(config),
-            decoder_path="decoder.draft.onnx",
+            str(archive / "encoder.onnx"),
+            config,
+            decoder_path=str(archive / "decoder.draft.onnx"),
             lite=plus_m_lite.LiteVocabulary(np.arange(25600, dtype=np.int32)),
-            draft=True,
         )
 
     if failure == "unavailable":
@@ -248,43 +261,6 @@ def test_cpu_draft_variant_is_vendor_specific() -> None:
             assert onnx_mfr.draft_cpu_path(name, selection) == (k4 if vendor == 0x1002 else name)
 
 
-def test_draft_manifest_rejects_incomplete_or_mixed_files(tmp_path: Path) -> None:
-    """只接受完整的独立草稿图组合，错误清单必须先于路径访问和建图失败。"""
-    root = tmp_path / "onnx"
-    root.mkdir()
-    expected = plus_m_lite._DRAFT_FILES
-    for files in (expected - {"draft.data"}, expected - {"decoder.draft.k4.onnx"}, expected | {"decoder.onnx"}):
-        (root / "sha256.json").write_text(json.dumps(dict.fromkeys(files, "wrong")))
-        with pytest.raises(ValueError, match="manifest"):
-            plus_m_lite.load_plus_m_lite(str(tmp_path), "onnx")
-
-
-def test_shared_weights_restore_every_graph(tmp_path: Path) -> None:
-    """按实际内容去重，验证同名但数值不同的权重和不同名称的相同参数都能还原。"""
-    import onnx
-    from onnx import numpy_helper
-
-    from tools.mfr_onnx_draft.export_pack import share_draft_data
-
-    paths = []
-    for i in range(2):
-        src = h.make_tensor_value_info("input", T.FLOAT, [1, 256])
-        dst = h.make_tensor_value_info("output", T.FLOAT, [1, 256])
-        first = numpy_helper.from_array(np.ones((1, 256), dtype=np.float32), f"common{i}")
-        second = numpy_helper.from_array(np.full((1, 256), i + 2, dtype=np.float32), "branch")
-        graph = h.make_graph(
-            [h.make_node("Sum", ["input", first.name, second.name], ["output"])], "shared", [src], [dst], [first, second]
-        )
-        path = tmp_path / f"decoder{i}.onnx"
-        onnx.save(h.make_model(graph, opset_imports=[h.make_opsetid("", 17)], ir_version=8), path)
-        paths.append(path)
-    data = share_draft_data(paths)
-    assert data.stat().st_size == 3 * 1024
-    for i, path in enumerate(paths):
-        out = create_ort_session(str(path)).run(None, {"input": np.ones((1, 256), np.float32)})
-        assert np.all(out[0] == i + 4)
-
-
 @pytest.mark.parametrize("mac,limit", [(True, 12), (True, 2), (True, 1), (False, 12), (False, 2)])
 def test_cpu_budget_shared_across_encoding_and_decoding(
     mac: bool,
@@ -293,8 +269,11 @@ def test_cpu_budget_shared_across_encoding_and_decoding(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """单图并行时每个会话请求只有一个线程，合批解码保留原序，两个阶段不重叠。"""
-    config = tmp_path / "config.json"
-    config.write_text(json.dumps({"PostProcess": {"character_dict": []}}))
+    archive = tmp_path / "graphs.zip"
+    with ZipFile(archive, "w") as graphs:
+        for name in plus_m_lite.GRAPH_MEMBERS:
+            graphs.writestr(name, name.encode())
+    config = json.dumps({"PostProcess": {"character_dict": []}}).encode()
     monkeypatch.setattr(cpu_threads, "effective_cpu_count", lambda: 32)
     monkeypatch.setattr(mfr, "is_mac_environment", lambda: mac)
     monkeypatch.setattr(mfr, "is_apple_silicon_cpu", lambda: mac)
@@ -320,12 +299,11 @@ def test_cpu_budget_shared_across_encoding_and_decoding(
     monkeypatch.setattr(mfr, "create_ort_session", make_decoder)
     monkeypatch.setattr(mfr, "CPUBlockDecoder", Mock())
     model = mfr.PPFormulaNetPlusMONNX(
-        "encoder.onnx",
-        str(config),
+        str(archive / "encoder.onnx"),
+        config,
         intra_op_num_threads=limit,
-        decoder_path="decoder.draft.onnx",
+        decoder_path=str(archive / "decoder.draft.onnx"),
         lite=plus_m_lite.LiteVocabulary(np.arange(25600, dtype=np.int32)),
-        draft=True,
     )
     assert model._encoder_workers * make_encoder.call_args.kwargs["intra_op_num_threads"] == cap
     assert make_decoder.call_args.kwargs["intra_op_num_threads"] == cap
@@ -335,7 +313,7 @@ def test_cpu_budget_shared_across_encoding_and_decoding(
     assert encoder.run.call_count == (4 if mac else 1)
 
 
-def test_draft_gpu_uploads_stay_single_threaded(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_draft_gpu_uploads_stay_single_threaded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """在非默认 DML 卡上，上传图和主验证图都不能从环境继承过大的线程池。"""
     from mineru.model.runtime.onnx import DirectMLSession
 
@@ -345,7 +323,11 @@ def test_draft_gpu_uploads_stay_single_threaded(monkeypatch: pytest.MonkeyPatch)
     native.get_outputs.return_value = [SimpleNamespace(name="draft", shape=[8, 2, 1])]
     sessions = Mock(side_effect=[DirectMLSession(native) for _ in range(3)])
     monkeypatch.setattr(onnx_gpu_decoder, "create_ort_session", sessions)
-    decoder = onnx_gpu_decoder.FP16BlockDecoder(Path("decoder.dml.draft.onnx"), adapter, spacing=None)
+    archive = tmp_path / "graphs.zip"
+    with ZipFile(archive, "w") as graphs:
+        graphs.writestr("decoder.dml.draft.onnx", b"graph")
+    decoder = onnx_gpu_decoder.FP16BlockDecoder(archive / "decoder.dml.draft.onnx", adapter, spacing=np.zeros((2, 256)))
+    assert sessions.call_args_list[0].args[0] == b"graph"
     assert decoder.width == 2 and sessions.call_count == 3
     for call in sessions.call_args_list:
         assert call.kwargs["adapter"] is adapter
@@ -361,8 +343,11 @@ def test_draft_gpu_prefetch_with_four_thread_cpu_decode(
     """仅已验证的四线程路径允许跨批预取，GPU 失效时仍禁止 CPU 编码。"""
     from mineru.model.runtime import onnx, onnx_device
 
-    config = tmp_path / "config.json"
-    config.write_text(json.dumps({"PostProcess": {"character_dict": []}}))
+    archive = tmp_path / "graphs.zip"
+    with ZipFile(archive, "w") as graphs:
+        for name in plus_m_lite.GRAPH_MEMBERS:
+            graphs.writestr(name, name.encode())
+    config = json.dumps({"PostProcess": {"character_dict": []}}).encode()
     route = _selection(vendor)
     if ep == "webgpu":
         route = OnnxSelection("gpu", WebGPUDevice(vendor, 3), "configured_gpu", ep)
@@ -384,7 +369,7 @@ def test_draft_gpu_prefetch_with_four_thread_cpu_decode(
     monkeypatch.setattr(onnx, "create_ort_session", make_gpu)
     make_decoder = Mock(return_value=cpu_session)
     monkeypatch.setattr(mfr, "create_ort_session", make_decoder)
-    decoder = Mock()
+    decoder = Mock(session=cpu_session)
     monkeypatch.setattr(mfr, "CPUBlockDecoder", Mock(return_value=decoder))
     calls = []
     threads = min(budget, 4)
@@ -415,16 +400,15 @@ def test_draft_gpu_prefetch_with_four_thread_cpu_decode(
     cast.run.side_effect = promote
     decoder.decode.side_effect = decode
     model = mfr.PPFormulaNetPlusMONNX(
-        "encoder.onnx",
-        str(config),
-        decoder_path="decoder.draft.onnx",
+        str(archive / "encoder.onnx"),
+        config,
+        decoder_path=str(archive / "decoder.draft.onnx"),
         lite=plus_m_lite.LiteVocabulary(np.arange(25600, dtype=np.int32)),
-        draft=True,
     )
     for call in make_gpu.call_args_list:
         assert call.kwargs["intra_op_num_threads"] == call.kwargs["inter_op_num_threads"] == 1
     assert make_gpu.call_args.kwargs["adapter"] is route.adapter
-    assert make_decoder.call_args.args[0] == ("decoder.draft.k4.onnx" if steps == 4 else "decoder.draft.onnx")
+    assert make_decoder.call_args.args[0] == (b"decoder.draft.k4.onnx" if steps == 4 else b"decoder.draft.onnx")
     assert make_decoder.call_args.kwargs["intra_op_num_threads"] == threads
     assert make_decoder.call_args.kwargs["sess_options"].inter_op_num_threads == 1
     assert model._can_pipeline() is overlap

@@ -1258,12 +1258,6 @@ def _ensure_managed_parse_server_models_ready(tier: ManagedServerTier, param: st
         result = verify_model_repo(repo)
         if result.ready:
             continue
-        if repo.legacy_name and (result.root.parent / repo.legacy_name).is_dir():
-            try:
-                repo.ensure(source="local")
-                continue
-            except FileNotFoundError:
-                result = verify_model_repo(repo)
         missing_repos.append(_format_missing_model_repo(repo, result.missing_paths))
 
     if not missing_repos:

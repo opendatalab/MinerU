@@ -14,7 +14,7 @@ if TYPE_CHECKING:
 
 MINERU_4_MODELS_TORCH = ModelRepo(
     name="MinerU-4.5_models_torch",
-    legacy_name="MinerU-4_models_torch",
+    has_release_manifest=True,
     download_mode="required_paths",
     repos={
         "huggingface": "opendatalab/MinerU-4.5_models_torch",
@@ -22,8 +22,7 @@ MINERU_4_MODELS_TORCH = ModelRepo(
     },
     paths={
         "pp_doclayout_v4": "Layout/PP-DocLayoutV4",
-        "pp_formulanet_plus_m_weights": "MFR/pp_formulanet_plus_m/PP-FormulaNet_plus-M.pth",
-        "pp_formulanet_plus_m_config": "MFR/pp_formulanet_plus_m/PP-FormulaNet_plus-M_inference.yml",
+        "pp_formulanet_plus_m": "MFR/pp_formulanet_plus_m_lite",
         "ocr_det": "OCR/paddleocr/ch_PP-OCRv6_tiny_det_infer.safetensors",
         "table_det": "OCR/paddleocr/ch_PP-OCRv6_small_det_infer.safetensors",
         "ocr_rec": "OCR/paddleocr/ch_PP-OCRv6_small_rec_infer.safetensors",
@@ -45,7 +44,7 @@ MINERU_2_5_PRO_2605_1_2B = ModelRepo(
 # ONNX 小模型归属同一个仓库，表格文件与 Torch 仓库逐字节一致。
 MINERU_4_MODELS_ONNX = ModelRepo(
     name="MinerU-4.5_models_onnx",
-    legacy_name="MinerU-4_models_onnx",
+    has_release_manifest=True,
     download_mode="required_paths",
     repos={
         "huggingface": "opendatalab/MinerU-4.5_models_onnx",
@@ -62,9 +61,7 @@ MINERU_4_MODELS_ONNX = ModelRepo(
         "ocr_rec_config": "OCR/paddleocr/ch_PP-OCRv6_small_rec_inference.yml",
         "seal_det": "OCR/paddleocr/seal_PP-OCRv4_det_infer.onnx",
         "seal_det_config": "OCR/paddleocr/seal_PP-OCRv4_det_inference.yml",
-        "pp_formulanet_plus_m_encoder": "MFR/pp_formulanet_plus_m/encoder.onnx",
-        "pp_formulanet_plus_m_decoder": "MFR/pp_formulanet_plus_m/decoder.onnx",
-        "pp_formulanet_plus_m_config": "MFR/pp_formulanet_plus_m/PP-FormulaNet_plus-M_inference.yml",
+        "pp_formulanet_plus_m": "MFR/pp_formulanet_plus_m_lite",
         "lynxtsr_splitter": "Table/LynxTSR/eyes_splitter.onnx",
         "lynxtsr_head": "Table/LynxTSR/head.onnx",
         "unet_structure": "Table/unet.onnx",

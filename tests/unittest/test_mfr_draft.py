@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import json
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -18,34 +16,6 @@ def test_draft_mode(device: str) -> None:
     from mineru.model._internal.pytorchocr.modeling.heads.formula_draft import draft_mode
 
     assert draft_mode(device) == ("fast" if device in ("cpu", "mps") else "aligned")
-
-
-@torch.inference_mode()
-def test_frozen_draft_and_teacher(tmp_path: Path) -> None:
-    """用真实草稿权重验证导出摘要、索引和 CPU 浮点类型，拒绝带草稿的错配包。"""
-    pytest.importorskip("safetensors")
-    from mineru.model._internal.pytorchocr.modeling.heads.formula_draft import FormulaDraft
-    from mineru.model._mfr_templates import digest
-    from mineru.model.mfr.plus_m_lite import DRAFT_FILE, load_plus_m_lite, validate_draft
-
-    file = Path(__file__).resolve().parents[2] / "scripts" / "data" / DRAFT_FILE
-    checks = {
-        "PP-FormulaNet_plus-M.safetensors": "dab6f2b433a6288a8961f4e51b5a4c9eca75ce761727cd5d1556081d89b7ccf8",
-        "PP-FormulaNet_plus-M_inference.json": "abbfa10f81f12305dda7c51a84e618571347043ef926586e38fcc4703b05cfdb",
-        "original_ids.npy": "2876bd8e458e778dd5a789a650e3a20ea5bdaadb1568ef062ed9a9ca3d25b7fc",
-        DRAFT_FILE: digest(file),
-    }
-    validate_draft(checks)
-    draft = FormulaDraft(file).float().eval()
-    assert draft.mapping.dtype == draft.rev.dtype == torch.long
-    guesses = draft(torch.zeros(3, 512), torch.tensor([[0], [2], [25599]]))
-    assert guesses.shape == (3, 4) and torch.isin(guesses, draft.rev).all()
-    folder = tmp_path / "torch"
-    folder.mkdir()
-    for key in ("original_ids.npy", DRAFT_FILE, "PP-FormulaNet_plus-M.safetensors"):
-        (folder / "sha256.json").write_text(json.dumps({**checks, key: "bad"}))
-        with pytest.raises(ValueError, match="draft head or teacher"):
-            load_plus_m_lite(str(tmp_path), "torch")
 
 
 class _Proposals(torch.nn.Module):

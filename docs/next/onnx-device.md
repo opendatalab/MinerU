@@ -181,7 +181,7 @@ Linux 的 Intel 架构限制在选设备时生效，影响该设备上的全部 
 | 模型 | Windows | Linux WebGPU |
 |---|---|---|
 | layout / OCR rec / UNet | GPU | GPU |
-| MFR（Plus-M） | GPU 优先 FP16 编码，NVIDIA 优先 GPU 解码，其余 CPU 解码 | 同左，NVIDIA 需确认 Vulkan 设备绑定 |
+| MFR（Plus-M） | GPU FP16 编码，NVIDIA GPU 解码，其余 CPU 解码 | 同左，NVIDIA 需确认 Vulkan 设备绑定 |
 | 正文和表格 OCR 检测（Small Det） | WebGPU 优先，DirectML 备用 | GPU |
 | 印章 OCR 检测（PP-OCRv4） | WebGPU 优先，DirectML 备用 | GPU |
 | LynxTSR 切分（`eyes_splitter.onnx`） | GPU | GPU |
@@ -209,21 +209,24 @@ Intel layout 优先首轮响应；NVIDIA layout 采用后续补测结论。
 
 ### Plus-M 公式识别
 
-对已验证的 [Plus-M 模型](model-assets.md#plus-m)，DirectML 和 WebGPU 优先用 FP16 编码。
-DirectML 按选中适配器的 DXGI 厂商 ID 判断。Linux WebGPU 在 Vulkan 设备绑定与所选适配器一致时启用 NVIDIA 路径。
-多卡机器只看本次选中的设备，其他模型的选型和用户的 CPU 设置保持不变。
+[Plus-M Lite R4](model-assets.md#plus-m) 直接读取随包发布的编码图和解码图，使用已选适配器的厂商 ID 决定解码路径。K 为单轮最多提议的词数，主模型同时校验 K+1 个位置。
 
-- NVIDIA（`0x10DE`）优先在同一 GPU 上用 FP16 解码。解码批宽固定为 8，预分配约 240 MiB 的自注意力缓存，
-  按有效长度复用。每批交叉注意力缓存经主机中转一次，逐步解码时只回读预测 ID。
-- AMD、Intel、其他厂商和未确认绑定的 WebGPU 设备使用 CPU FP32 分段解码。单线程 ONNX Cast
-  将 12 路有效交叉注意力缓存一次转为 FP32。GPU 解码器派生或初始化失败时也走这条路径。
+| 已选设备 | 编码 | 解码 |
+| --- | --- | --- |
+| CPU | CPU FP32 | CPU K2 |
+| Intel DirectML 或 WebGPU | GPU FP16 | CPU K2 |
+| AMD DirectML 或 WebGPU | GPU FP16 | CPU K4 |
+| NVIDIA DirectML | GPU FP16 | 同卡 DirectML K1 |
+| NVIDIA WebGPU | GPU FP16 | 同卡 WebGPU K2 |
 
-DirectML 尾批编码补零至指定批宽（默认 8），WebGPU 和 CPU 编码按实际行数执行。
-只返回真实行的预测。未拆分的旧图沿用原策略，使用 GPU 时 1–7 张的尾批复用惰性创建的 CPU 会话。
+Intel 和 AMD 上，CPU 会话将有效行的 12 路交叉注意力缓存转成 FP32。解码使用四线程且有多批输入时，
+可同时编码下一批。用户设置或进程配额限制为一至三线程时按顺序执行。纯 CPU 路径始终按顺序编解码。Apple Silicon 的 CPU 编码按单图并行，调用线程计入线程预算。
+每批最多 8 张，DirectML 编码尾批补零，WebGPU 和 CPU 按实际行数编码，输出只保留真实行。
 
-编码器未匹配或半精度编码器初始化失败时使用 FP32 编码器。半精度执行失败或交叉注意力特征含非有限值时，
-该批用原始输入重试一次，后续保持 FP32 编码、CPU 分段解码。FP32 编码器仍优先使用选中的 GPU，
-初始化失败时回退 CPU。CPU 解码异常直接上报。
+Windows NVIDIA 在进程选择 DirectML 且未显式指定执行后端时，仅公式模型优先尝试同卡 WebGPU K2。
+初始化或推理失败时改用同卡 DirectML K1 的编码器和解码器，推理中的批次用原输入重试。
+显式指定的执行后端保持固定。Linux NVIDIA WebGPU 需要确认 Vulkan 设备绑定。
+已选 GPU 时，如果所需的 GPU 会话最终不可用，公式识别会报错。其他模型的设备选择保持不变。
 
 ### 会话执行与回退
 

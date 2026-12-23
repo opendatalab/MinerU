@@ -176,14 +176,13 @@ def test_perspective_crop_keeps_numeric_contract() -> None:
     _assert_model_reference(get_rotate_crop_image(image, points), "perspective")
 
 
-@pytest.mark.parametrize("paddle_compatible", [False, True])
-def test_formula_tensor_keeps_original_gray_and_channel_values(paddle_compatible: bool) -> None:
-    """两种公式预处理保持冻结的灰度舍入和归一化模型张量。"""
+def test_formula_tensor_keeps_original_gray_and_channel_values() -> None:
+    """公式预处理保持冻结的灰度舍入和归一化模型张量。"""
     from mineru.model.mfr.pp_formulanet.processors import UniMERNetTestTransform
 
     image = np.random.default_rng(11).integers(0, 256, (17, 19, 3), dtype=np.uint8)
-    actual = UniMERNetTestTransform(paddle_compatible=paddle_compatible).transform(image)
-    _assert_model_reference(actual, f"formula:{paddle_compatible}")
+    actual = UniMERNetTestTransform().transform(image)
+    _assert_model_reference(actual, "formula:False")
 
 
 @pytest.mark.parametrize("shape", [(1, 1), (1, 17), (19, 1), (23, 27)])

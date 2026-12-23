@@ -23,6 +23,7 @@ from mineru.kit.commands import api_server, models, parse, router, vlm_server, w
 from mineru.kit.main import app
 from mineru.kit.vlm_server import mlx_vlm_server
 from mineru.parser.base import ParseResult
+from mineru.model import _release
 from mineru.model.registry import MODEL_COMPLETE_MARKER, ModelRepo
 from mineru.types import Tier
 from mineru.version import __version__
@@ -53,6 +54,12 @@ def _prepare_model_repo(repo: ModelRepo, *, legacy: bool = False) -> None:
         _prepare_model_directory(
             repo.local_dir(), list(repo.paths.values()) or ["config.json", "model.safetensors"], legacy=legacy
         )
+        return
+    if repo.has_release_manifest:
+        for relative in _release.manifest(repo.name):
+            target = repo.local_dir() / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(b"x")
         return
     for model_path in repo.required_paths():
         target = model_path.local_path()
@@ -1456,10 +1463,7 @@ def test_models_verify_repo_ignores_backend_options(tmp_path: Path, monkeypatch:
 
     # 聚合 ONNX 仓库必须具有每个必需文件，根目录标记不能替代文件检查。
     repo = next(r for r in models.MODEL_REPOS if r.name == "MinerU-4.5_models_onnx")
-    for path in repo.required_paths():
-        target = path.local_path()
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(b"x")
+    _prepare_model_repo(repo)
 
     result = runner.invoke(
         app, ["models", "verify", "MinerU-4.5_models_onnx", "--small-backend", "torch", "--vlm-engine", "vllm"]
