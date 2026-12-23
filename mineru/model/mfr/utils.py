@@ -1,5 +1,6 @@
 # Copyright (c) Opendatalab. All rights reserved.
 import re
+from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass
 
@@ -109,7 +110,12 @@ def fix_latex_left_right(s: str, fix_delimiter: bool = True) -> str:
     """按需补齐分隔符；数量失衡时移除定界命令，否则修复跨组配对。"""
     if fix_delimiter:
         s = _fix_left_right_delimiters(s)
-    balance = sum(1 if name == r"\left" else -1 for _, name, _, _ in _iter_left_right_commands(s))
+    balance = 0
+    for _, name, _, _ in _iter_left_right_commands(s):
+        balance += 1 if name == r"\left" else -1
+        # 对齐环境中，前一行多出的右命令不能由后续行的左命令抵消。
+        if balance < 0 and s.lstrip().startswith(r"\begin{"):
+            return _remove_left_right_commands(s)
     return _remove_left_right_commands(s) if balance else fix_left_right_pairs(s)
 
 
@@ -152,10 +158,14 @@ def fix_left_right_pairs(latex_formula: str) -> str:
         elif char == "}" and brace_stack and not is_escaped(latex_formula, i):
             brace_stack.pop()
         elif char == "&" and left_stack and not is_escaped(latex_formula, i):
-            # 列分隔处左定界符所在组已闭合，即使下一列深度相同也不能配对。
+            # 同一层的 & 也会切断配对。遇到内嵌环境时，保留包在整个矩阵外的定界符。
+            last_begin = latex_formula.rfind(r"\begin{", 0, i)
             for idx in left_stack:
-                if pairs[idx].left_depth > len(brace_stack):
-                    pairs[idx].crosses_alignment = True
+                pair = pairs[idx]
+                if pair.left_depth > len(brace_stack) or (
+                    pair.left_depth == len(brace_stack) and 0 <= last_begin < pair.left_pos
+                ):
+                    pair.crosses_alignment = True
         i += 1
 
     close_positions: list[int | None] = [None] * len(pairs)
@@ -179,7 +189,7 @@ def fix_left_right_pairs(latex_formula: str) -> str:
             close_positions[idx] = right_pos
             continue
         target = find_group_end(latex_formula, pair.left_pos, pair.left_depth)
-        if target == -1:
+        if target == -1 and not pair.crosses_alignment:
             continue
         has_script = _has_following_script(latex_formula, right_end)
         if pair.crosses_alignment or (has_script and right_has_delim and latex_formula[right_end - 1] != "."):
@@ -341,13 +351,63 @@ def _apply_shared_latex_repairs(s: str, *, fix_delimiter: bool) -> str:
     return remove_unsupported_commands(s)
 
 
+def _repair_alignment_braces(s: str) -> str:
+    """仅对花括号失衡的单层对齐环境，按单元格移除孤立右括号或在末尾补一个右括号。"""
+    if s.count(r"\begin{") != 1 or s.count(r"\end{") != 1 or r"\substack" in s:
+        return s
+    plain = re.sub(r"\\.", "", s)
+    if plain.count("{") == plain.count("}"):
+        return s
+    match = re.search(r"\\begin\{(array|aligned|align\*?)\}(.*?)\\end\{\1\}", s, re.DOTALL)
+    if not match:
+        return s
+    parts = re.split(r"(\\\\|(?<!\\)&)", match[2])
+    for i in range(0, len(parts), 2):
+        cell = parts[i]
+        depth = 0
+        extra = []
+        for token in re.finditer(r"\\.|[{}]", cell):
+            if token[0] == "{":
+                depth += 1
+            elif token[0] == "}":
+                if depth:
+                    depth -= 1
+                else:
+                    extra.append(token.start())
+        if depth + len(extra) == 1:
+            parts[i] = cell + "}" if depth else cell[: extra[0]] + cell[extra[0] + 1 :]
+    return s[: match.start(2)] + "".join(parts) + s[match.end(2) :]
+
+
 def fix_pp_formulanet_latex(s: str) -> str:
     """执行 PP-FormulaNet 专用 LaTeX 后处理，不补写 left/right 分隔符。"""
     s = s.replace(r"\textcircled{c}", "⊙")
     # 仅替换完整命令。独立公式没有文档计数器，用空组占位，保留模型输出的显式编号。
     s = re.sub(r"(?<!\\)\\textell(?![A-Za-z])", r"\\ell", s)
     s = re.sub(r"(?<!\\)\\theequation(?![A-Za-z])", "{}", s)
-    return _apply_shared_latex_repairs(s, fix_delimiter=False)
+    # 只合并被空白隔开的相同上下标标记或定界符尺寸命令。
+    s = re.sub(r"(?<!\\)([_^]|\\[bB]igg?)\s+\1(?![A-Za-z])", r"\1", s)
+    return _apply_shared_latex_repairs(_repair_alignment_braces(s), fix_delimiter=False)
+
+
+def has_repeating_tail(row: list[int]) -> bool:
+    """检查 Plus-M 最近三段已确认的词元，识别中途出现的长周期和夹杂少量变化的密集复读。"""
+    # 紧凑词表中 28 是 &。稀疏矩阵会连续输出相同的零元素，仍在分列时保留原有判断。
+    if len(row) < 768 or 28 in row[-128:]:
+        return False
+    tail = row[-256:]
+    previous, current = set(row[:-256]), set(tail)
+    if not current <= previous:
+        return False
+    # 词元种类至少减半，且同一段 8 个词元在尾窗中出现至少 16 次。
+    if len(current) * 2 <= len(previous):
+        counts = Counter(zip(*(tail[i:] for i in range(8))))
+        # 单个模板高频出现时，下标仍可能逐项递增，要求整个尾窗的片段也足够集中。
+        if len(counts) <= 128 and max(counts.values()) >= 16:
+            return True
+    # 短周期已有专门保护。较长周期须连续覆盖 512 步，且更早一段并非同样的周期。
+    recent = row[-512:]
+    return any(recent[p:] == recent[:-p] and row[p:] != row[:-p] for p in range(33, 129))
 
 
 def largest_power_of_two_leq(value: int) -> int:

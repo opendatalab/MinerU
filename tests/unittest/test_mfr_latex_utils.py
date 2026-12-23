@@ -216,3 +216,39 @@ def test_pp_preserves_baseline_formulas(source: str) -> None:
     """验证原先无需移动的宏、注释、原样文本和矩阵示例在 PP 中保持原文。"""
     assert mfr_utils.fix_left_right_pairs(source) == source
     assert mfr_utils.fix_pp_formulanet_latex(source) == source
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            r"\begin{aligned}\left(a &= b\right) \\ \left[c\right]\end{aligned}",
+            r"\begin{aligned}(a &= b) \\ \left[c\right]\end{aligned}",
+        ),
+        (r"\begin{array}{ll} x\right. & y \\ \left. z & w \end{array}", r"\begin{array}{ll} x & y \\  z & w \end{array}"),
+        (r"\begin{aligned}x &= y }\\ z &= {w\end{aligned}", r"\begin{aligned}x &= y }\\ z &= {w\end{aligned}"),
+        (r"\begin{aligned}x &= y }\\ z &= w\end{aligned}", r"\begin{aligned}x &= y \\ z &= w\end{aligned}"),
+        (r"\begin{array}{rl}{x & \{y\}\\ {z} & w\end{array}", r"\begin{array}{rl}{x }& \{y\}\\ {z} & w\end{array}"),
+        (r"\bigg \bigg ] + x _ _ {j} + y ^ ^ {2}", r"\bigg ] + x _ {j} + y ^ {2}"),
+    ],
+)
+def test_pp_repairs_broken_alignment_and_duplicate_markers(source: str, expected: str) -> None:
+    """复现预览区跨列定界符、行末花括号和相邻重复命令的错误。"""
+    assert mfr_utils.fix_pp_formulanet_latex(source) == expected
+    assert mfr_utils.fix_pp_formulanet_latex(expected) == expected
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        r"\left(\begin{matrix}a & b\\c & d\end{matrix}\right)",
+        r"\begin{aligned}\left(x\&y\right)&=z\end{aligned}",
+        r"\begin{aligned}\sum_{\substack{i\\j}} &={x\end{aligned}",
+        r"\begin{array}{c}\begin{array}{c}{x\end{array}\end{array}",
+        r"\begin{aligned} x &= {{y \end{aligned}",
+        r"\big \bigcup A + \_ _ {i} + x ^ {2} _ {j}",
+    ],
+)
+def test_pp_preserves_escaped_markers_and_ambiguous_groups(source: str) -> None:
+    """保护嵌套环境、转义符号和无法通过单个括号修复的分组。"""
+    assert mfr_utils.fix_pp_formulanet_latex(source) == source

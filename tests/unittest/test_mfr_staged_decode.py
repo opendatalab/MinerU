@@ -226,3 +226,38 @@ def test_repeated_matrix_cells_keep_advancing() -> None:
             for end in range(512, len(ids), 256):
                 history = torch.tensor([ids[max(0, end - 768) : end]])
                 assert _repeating_rows(history, 2, 1) == []
+
+
+def test_long_cycle_requires_a_sustained_change_after_the_prefix() -> None:
+    """复现先正常推导后进入 88 步周期的情况，排除仍有新内容和已经结束的行。"""
+    from mineru.model._internal.pytorchocr.modeling.heads.rec_ppformulanet_head import _repeating_rows
+
+    row = torch.cat((torch.arange(256) + 300, torch.arange(512) % 88 + 50))
+    progressing = row.clone()
+    progressing[-20] = 700
+    eos = row.clone()
+    eos[-1] = 2
+    assert _repeating_rows(torch.stack([row, progressing, eos]), 2, 1) == [0]
+
+
+def test_dense_tail_preserves_sparse_matrix_and_new_terms() -> None:
+    """相同片段间夹杂少量变化时识别复读，保留稀疏矩阵的分列和新增项。"""
+    from mineru.model.mfr.utils import has_repeating_tail
+
+    prefix = list(range(30, 94)) * 8
+    tail = [token for i in range(16) for token in [*range(30, 38), *range(32, 39), 39 + i % 3]]
+    assert has_repeating_tail(prefix + tail)
+    assert not has_repeating_tail(prefix + tail[:-1] + [100])
+    matrix = [28 if value == 30 else value for value in prefix + tail]
+    assert not has_repeating_tail(matrix)
+
+
+def test_dense_tail_keeps_increasing_subscripts() -> None:
+    """回放 R4 的 x_17 + ... + x_52，固定模板频繁出现，但下标仍逐项递增。"""
+    from mineru.model.mfr.utils import has_repeating_tail
+
+    terms = []
+    for i in range(17, 54):
+        terms.extend([758, 243, 85, 243, 113, 243, 38 + i // 10, 38 + i % 10, 243, 115, 243, 33])
+    row = list(range(100, 434)) + terms
+    assert not has_repeating_tail(row[:768])

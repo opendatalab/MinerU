@@ -10,6 +10,8 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from .utils import has_repeating_tail
+
 if TYPE_CHECKING:
     import onnxruntime as ort
 
@@ -70,6 +72,8 @@ def commit_block(
                     if any(np.array_equal(recent[p:], recent[:-p]) for p in range(1, 33)):
                         output[pos] = 2
                 elif spacing is not None and np.all(recent == spacing, axis=1).any():
+                    output[pos] = 2
+                if output[pos] != 2 and pos >= 768 and has_repeating_tail(output[pos - 767 : pos + 1].tolist()):
                     output[pos] = 2
             if output[pos] == 2:
                 active[row] = False

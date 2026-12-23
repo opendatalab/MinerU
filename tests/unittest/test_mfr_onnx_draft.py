@@ -120,3 +120,21 @@ def test_gpu_stops_inside_block(pos: int) -> None:
     end = {511: 512, 766: 768, 2559: 2560}[pos]
     assert not active.any() and cursor[0] == end
     assert ids[0, end] == 2 and np.all(ids[0, end + 1 :] == 1)
+
+
+def test_long_cycle_stops_inside_verified_block() -> None:
+    """复读行在 768 步处停止，块内后续草稿不写入，仍有新内容的另一行正常继续。"""
+    ids = np.ones((2, 773), np.int64)
+    ids[:, 0] = 0
+    ids[:, 1:257] = np.arange(256) + 300
+    ids[:, 257:767] = np.arange(510) % 88 + 50
+    ids[1, 740] = 700
+    main = np.tile(np.arange(510, 515) % 88 + 50, (2, 1))
+    inputs = np.column_stack((ids[:, 766], main[:, :4]))
+    cursor = np.full(2, 766, np.int32)
+    active = np.ones(2, bool)
+    _commit(ids, cursor, active, inputs, main, np.zeros((2, 4), np.int64), None)
+    assert cursor.tolist() == [768, 771]
+    assert active.tolist() == [False, True]
+    assert ids[0, 768:].tolist() == [2, 1, 1, 1, 1]
+    assert ids[1, 767:772].tolist() == main[1].tolist()

@@ -24,6 +24,7 @@ from typing import Optional, Tuple, Union, List, Dict, Any
 from dataclasses import dataclass, fields, is_dataclass
 
 from sympy import totient
+from .....mfr.utils import has_repeating_tail
 from .generation_cache import GrowingLayerCache
 
 from .rec_unimernet_head import (
@@ -79,7 +80,7 @@ def _repeating_rows(tokens: torch.Tensor, eos: int, pad: int) -> list[int]:
         tail = row[-_REPEAT_WINDOW:]
         if eos in tail or pad in tail:
             continue
-        if any(tail[p:] == tail[:-p] for p in periods) or _repeating_phrases(row):
+        if any(tail[p:] == tail[:-p] for p in periods) or _repeating_phrases(row) or has_repeating_tail(row):
             repeated.append(i)
     return repeated
 
