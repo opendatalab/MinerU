@@ -20,7 +20,7 @@ from mineru.cli.main import app
 from mineru.doclib.client import DoclibClient
 from mineru.doclib.core import fts as fts_module
 from mineru.doclib.core.db import DatabaseManager
-from mineru.doclib.core.fts import FTSManager, tokenize_for_index
+from mineru.doclib.core.fts import FTSManager, strip_sep, tokenize_for_index
 
 from mineru.doclib.services.search_svc import SearchService
 from mineru.doclib.types import FindResponse
@@ -157,6 +157,69 @@ def test_doclib_search_keeps_unicode61_punctuation_semantics(
             for query in ("C++ guide", "C# guide", "C guide"):
                 assert {row["file_id"] for row in await fts.search_filenames(query)} == {1, 2, 3}, query
                 assert {row["sha256"] for row in await fts.search(query)} == {f"{file_id:064x}" for file_id in (1, 2, 3)}, query
+        finally:
+            await db.close()
+
+    asyncio.run(run())
+
+
+def test_doclib_search_matches_words_that_jieba_splits_into_letters(tmp_path: Path) -> None:
+    """非汉字、非 ASCII 的单词按相连字母匹配，不会命中仅分散含有这些字母的文档。"""
+
+    async def run() -> None:
+        """每个检索词各有一份包含该词的文档，以及一份只是分散包含其字母的对照文档。"""
+        documents = {
+            "отпуск": ("Заявление на отпуск", "Инструкция по охране труда"),
+            "μίσθωση": ("Σύμβαση μίσθωσης κατοικίας", "Επιβεβαίωση παραλαβής μισθού"),
+            "Größe": ("Größe der Wohnung", "Grüße aus der schönen Goethestraße"),
+            "été": ("Vacances d'été", "Où va-t-elle après le congé"),
+            "đồng": ("Hợp đồng thuê nhà", "Hồ sơ ứng tuyển và đơn xin việc"),
+            "계약": ("임대차 계약서를 검토", "회계 규약 안내"),
+            "データベース": ("データベース設計書", "スポーツデータのベスト記録"),
+            "おすすめ": ("今月のおすすめ商品", "お申し込みを進めます"),
+            "عقد": ("عقد إيجار شقة", "تقرير عدد الموظفين"),
+            "חוזה": ("חוזה שכירות", "הזמנה ולוח אירועים"),
+            "अनुबंध": ("किराया अनुबंध", "अवकाश नियम संबंधी सूचना"),
+            "สัญญา": ("สัญญาเช่าบ้าน", "บัญชีรายการสินค้า"),
+        }
+        texts = [text for pair in documents.values() for text in pair]
+        db, fts, _ = await _filename_library(tmp_path, [f"{text}.pdf" for text in texts])
+        try:
+            for file_id, text in enumerate(texts, start=1):
+                await fts.replace(sha256=f"{file_id:064x}", tier="flash", text=text, title="", author="")
+            for index, word in enumerate(documents):
+                file_id = 2 * index + 1
+                for query in (word, f"{word}*"):
+                    assert [row["file_id"] for row in await fts.search_filenames(query)] == [file_id], query
+                    rows = await fts.search(query)
+                    assert [row["sha256"] for row in rows] == [f"{file_id:064x}"], query
+                    assert f"<mark>{word}</mark>" in strip_sep(rows[0]["snippet"]), query
+        finally:
+            await db.close()
+
+    asyncio.run(run())
+
+
+def test_doclib_search_does_not_require_separate_words_to_be_adjacent(tmp_path: Path) -> None:
+    """中文分词、英文单词及连写的不同文字仍是独立条件，词序和间隔与文档不同时也能命中。"""
+
+    async def run() -> None:
+        """每份文档都包含查询中的全部单词，但都不包含连续的查询原文。"""
+        documents = {
+            "项目报告": "报告附录：三季度项目进展",
+            "annual report": "The report lists the annual results",
+            "サーバーのエラー": "エラーが出たサーバーの再起動",
+            "Pythonのインストール方法": "インストール方法と Python の設定",
+            "メールでのお問い合わせ": "お問い合わせはメールで、担当者の名前を添えて",
+            "PDF를 Word로 변환": "PDF 파일을 Word 문서로 변환하고 표를 유지",
+        }
+        db, fts, _ = await _filename_library(tmp_path, [f"{text}.pdf" for text in documents.values()])
+        try:
+            for file_id, text in enumerate(documents.values(), start=1):
+                await fts.replace(sha256=f"{file_id:064x}", tier="flash", text=text, title="", author="")
+            for file_id, query in enumerate(documents, start=1):
+                assert [row["file_id"] for row in await fts.search_filenames(query)] == [file_id], query
+                assert [row["sha256"] for row in await fts.search(query)] == [f"{file_id:064x}"], query
         finally:
             await db.close()
 

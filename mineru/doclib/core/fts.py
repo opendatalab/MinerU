@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import re
 import unicodedata
+from collections.abc import Iterable
+from itertools import groupby
 from typing import cast
 
 try:
@@ -15,6 +18,8 @@ from ..rows import FtsContentSearchRow, FtsFilenameSearchRow
 from .db import DatabaseManager
 
 FTS_SEP = ""
+# jieba 默认只切分 ASCII 和该范围内的汉字，其余字符逐字输出。
+_JIEBA_HAN = re.compile("[\u4e00-\u9fd5]")
 
 
 # ── tokenization ───────────────────────────────────────────────────
@@ -28,10 +33,10 @@ def tokenize_for_index(text: str) -> str:
 
 
 def tokenize_for_query(text: str) -> str:
-    """Tokenize query for FTS search.  Uses jieba + space."""
+    """Tokenize query for FTS search.  Uses jieba + space, and FTS_SEP between the split letters of a word."""
     if not text or jieba is None:
         return text
-    return " ".join(jieba.cut(text))
+    return " ".join(_join_split_letters(jieba.cut(text)))
 
 
 def strip_sep(text: str) -> str:
@@ -179,13 +184,45 @@ class FTSManager:
 # ── helpers ────────────────────────────────────────────────────────
 
 
+def _letter_script(token: str) -> str | None:
+    """返回字母所属的文字，取自 Unicode 名称首词（如 CYRILLIC）；ASCII 单词归入 LATIN，标点和含汉字的词返回 None。"""
+    if not token.isalnum() or _JIEBA_HAN.search(token):
+        return None
+    if token.isascii():
+        return "LATIN"
+    # 长音符“ー”的名称以 KATAKANA-HIRAGANA 开头，归入片假名。
+    return re.split("[ -]", unicodedata.name(token, ""), maxsplit=1)[0]
+
+
+def _join_split_letters(tokens: Iterable[str]) -> list[str]:
+    """将被 jieba 逐字切开的单词接回一个词项，避免变成一组不分先后的单字母条件。
+
+    韩文、假名、俄文及带附加符号的拉丁文等在索引中逐字成词；同一单词的字母用 FTS_SEP 连接，由 FTS5 按短语匹配。
+    日文和韩文常与其他文字连写，因此只连接同种文字，不同文字之间仍是独立条件。
+    """
+    # unicode61 不索引附加符号，忽略后天城文、泰文等单词的字母才相邻。
+    letters = (token for token in tokens if not unicodedata.category(token[0]).startswith("M"))
+    terms: list[str] = []
+    for _, group in groupby(letters, key=str.isalnum):
+        chunk = list(group)
+        for script, same_script in groupby(chunk, key=_letter_script):
+            run = list(same_script)
+            # 与其他文字连写的平假名多为助词和词尾，要求其相连会漏掉词形不同的文档。
+            if script is None or "".join(run).isascii() or (script == "HIRAGANA" and run != chunk):
+                terms.extend(run)
+            else:
+                terms.append(FTS_SEP.join(run))
+    return terms
+
+
 def _literal_query_tokens(tokenized: str) -> list[str]:
     """将检索词转为 FTS5 引号字面量，前缀星号保留在引号外。
 
     字面量仍按既有 unicode61 索引分词，标点不保证参与匹配。
     """
     terms: list[str] = []
-    for token in tokenized.split():
+    # str.split() 会把词项内部的 FTS_SEP 也视为空白。
+    for token in re.findall(rf"[\S{FTS_SEP}]+", tokenized):
         term = token.rstrip("*")
         prefix = term != token
         if not term:
