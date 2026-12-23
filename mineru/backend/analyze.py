@@ -61,7 +61,7 @@ def doc_analyze(
     elif file_suffix in ("csv", "tsv"):
         from .analysis.csv import analyze_csv
 
-        result = analyze_csv(file_bytes)
+        result = analyze_csv(file_bytes, prefer_tab=file_suffix == "tsv")
     elif file_suffix == "epub":
         from .analysis.epub import analyze_epub
 

@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 
 import pytest
+from bs4 import BeautifulSoup
 from docvortex.document.detection import guess_suffix_by_bytes, guess_suffix_by_path
 
 from mineru.backend.analyze import aio_doc_analyze, doc_analyze
@@ -16,7 +17,72 @@ from mineru.parser import api_server, parse, parse_async
 from mineru.parser.api_server import FileStore
 from mineru.render.html import render_html
 from mineru.render.markdown import render_markdown
-from mineru.types import TableBlock, TableBodyBlock
+from mineru.types import MiddleJson, TableBlock, TableBodyBlock
+
+_AMBIGUOUS_DATA = b"group, cohort, status\tcount\ntrial, A, open\t12\ncontrol, B, closed\t34\n"
+_TSV_MARKDOWN = "| group, cohort, status | count |\n| --- | --- |\n| trial, A, open | 12 |\n| control, B, closed | 34 |"
+
+
+def _html_rows(middle: MiddleJson) -> list[list[str]]:
+    """逐行读取渲染后的单元格，保留 Markdown 会折叠的空格和制表符。"""
+    soup = BeautifulSoup(render_html(middle), "html.parser")
+    return [[cell.get_text() for cell in row.select("th, td")] for row in soup.select("table tr")]
+
+
+def test_ambiguous_tsv_preserves_cells_across_analyze_and_parse(tmp_path: Path) -> None:
+    """验证同步和异步入口都按 TSV 后缀保留单元格内的逗号。"""
+    tsv_path = tmp_path / "ambiguous.tsv"
+    tsv_path.write_bytes(_AMBIGUOUS_DATA)
+    middle, _ = doc_analyze(_AMBIGUOUS_DATA, file_suffix="tsv")
+    async_middle, _ = asyncio.run(aio_doc_analyze(_AMBIGUOUS_DATA, file_suffix="tsv"))
+    result = parse(tsv_path)
+    async_result = asyncio.run(parse_async(tsv_path))
+
+    for document in (middle, async_middle, result.middle_json, async_result.middle_json):
+        assert _html_rows(document) == [
+            ["group, cohort, status", "count"],
+            ["trial, A, open", "12"],
+            ["control, B, closed", "34"],
+        ]
+        assert render_markdown(document) == _TSV_MARKDOWN
+
+
+def test_ambiguous_csv_keeps_comma_delimiter() -> None:
+    """验证相同内容按 CSV 嗅探时仍以逗号分列，末列内保留制表符。"""
+    middle, _ = doc_analyze(_AMBIGUOUS_DATA, file_suffix="csv")
+    assert _html_rows(middle) == [
+        ["group", " cohort", " status\tcount"],
+        ["trial", " A", " open\t12"],
+        ["control", " B", " closed\t34"],
+    ]
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    [
+        (b"name,age\nAlice,30\n", [["name", "age"], ["Alice", "30"]]),
+        (b"sep=;\nname\tlabel;age\nAlice\tA;30\n", [["name\tlabel", "age"], ["Alice\tA", "30"]]),
+    ],
+    ids=["comma-fallback", "explicit-separator"],
+)
+def test_tsv_delimiter_preference(payload: bytes, expected: list[list[str]]) -> None:
+    """验证 TSV 支持逗号回退和显式分隔符优先。"""
+    middle, _ = doc_analyze(payload, file_suffix="tsv")
+    assert _html_rows(middle) == expected
+
+
+def test_ambiguous_tsv_parse_server_preserves_cells(tmp_path: Path) -> None:
+    """验证 parse-server 写出的 Markdown 仍保留含逗号的两列 TSV。"""
+    source = tmp_path / "ambiguous.tsv"
+    source.write_bytes(_AMBIGUOUS_DATA)
+    file_store = FileStore(tmp_path / "api-files")
+    request = execution_request(file_store, stored_source(file_store, source), tier="standard", output_formats=["default"])
+    record = api_server.ExecutionStore().create(request, file_store)
+
+    asyncio.run(api_server._run_execution(record, file_store, image_analysis=True))
+
+    assert record.status == "completed"
+    assert execution_output(file_store, record, "markdown.md").decode() == _TSV_MARKDOWN
 
 
 def test_csv_doc_analyze_sync_async_and_render_contracts_match() -> None:
