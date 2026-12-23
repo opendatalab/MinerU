@@ -12,11 +12,11 @@ if TYPE_CHECKING:
 PPOCRV6_DICT_PATH = Path(__file__).with_name("data") / "ppocrv6_dict.txt"
 
 
-def ocr_detector(repo: ModelRepo, lang: str, *, table: bool = False) -> ModelPath:
-    """表格方向与表内检测统一使用 Small，印章使用专用权重，正文使用 Tiny。"""
+def ocr_detector(repo: ModelRepo, lang: str, *, table: bool = False, accelerated: bool = False) -> ModelPath:
+    """CPU 正文使用 Tiny，GPU 正文与所有表格共用 Small 权重，印章始终使用专用权重。"""
     if lang == "seal":
         return repo.seal_det
-    return repo.table_det if table else repo.ocr_det
+    return repo.table_det if table or accelerated else repo.ocr_det
 
 
 __all__ = ["PPOCRV6_DICT_PATH", "ocr_detector"]

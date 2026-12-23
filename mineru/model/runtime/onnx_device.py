@@ -18,10 +18,13 @@ from .device_types import OnnxSelection
 # Require at least 20% lower GPU inference time; simplified to 0.8 at the user's request.
 # Evidence: docs/next/onnx-selection-validation.md. Each backend can be calibrated independently.
 ONNX_GPU_TIME_RATIO_THRESHOLDS: dict[str, float | None] = {"dml": 0.8, "webgpu": 0.8}
+OCR_DET_KINDS = ("ocr_det", "table_det", "seal_det")
+# 三类检测共享 DirectML 回退预设，避免新输入尺寸反复触发高开销的首次推理。
+_DET_METACOMMANDS = dict.fromkeys(OCR_DET_KINDS, False)
 METACOMMANDS: dict[str, dict[str, bool]] = {
-    "intel": {"layout": False, "mfr": True, "ocr_rec": False, "unet": False, "ocr_det": False, "table_det": False},
-    "amd": {"layout": True, "mfr": True, "ocr_rec": True, "unet": True, "ocr_det": False, "table_det": False},
-    "nvidia": {"layout": True, "mfr": True, "ocr_rec": False, "unet": False, "ocr_det": False, "table_det": False},
+    "intel": {"layout": False, "mfr": True, "ocr_rec": False, "unet": False, **_DET_METACOMMANDS},
+    "amd": {"layout": True, "mfr": True, "ocr_rec": True, "unet": True, **_DET_METACOMMANDS},
+    "nvidia": {"layout": True, "mfr": True, "ocr_rec": False, "unet": False, **_DET_METACOMMANDS},
 }
 
 
@@ -234,6 +237,7 @@ def confirm_gpu_session(selection: OnnxSelection) -> None:
 
 __all__ = [
     "METACOMMANDS",
+    "OCR_DET_KINDS",
     "ONNX_GPU_TIME_RATIO_THRESHOLDS",
     "OnnxSelection",
     "choose_gpu",

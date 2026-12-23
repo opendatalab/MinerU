@@ -140,13 +140,6 @@ def lynx_table_model_init(lang: str | None = None, *, small_backend: str | None 
     )
 
 
-def mfr_model_init(weight_dir: str, device: str = "cpu") -> "FormulaRecognizer":
-    """初始化默认 Torch 公式模型 plus-M，精度由设备策略决定。"""
-    from ..mfr.pp_formulanet.predict_formula import FormulaRecognizer
-
-    return FormulaRecognizer(weight_dir, device, model_name="PP-FormulaNet_plus-M")
-
-
 def pp_doclayout_v4_model_init(weight: str, device: str = "cpu") -> "PPDocLayoutV4LayoutModel":
     """在指定设备上初始化 PP-DocLayoutV4 版面分析模型。"""
 
@@ -279,31 +272,11 @@ def _create_atom_model(model_name: str, **kwargs: Any) -> Any:
                 kwargs.get("device"),
             )
     elif model_name == AtomicModelName.MFR:
-        if small_backend == "onnx":
-            from ..download import download_model_files
-            from ..mfr.pp_formulanet_plus_m_onnx import PPFormulaNetPlusMONNX
+        from ..mfr.plus_m_lite import load_plus_m_lite
 
-            repo = MINERU_4_MODELS_ONNX
-            encoder = repo.pp_formulanet_plus_m_encoder
-            decoder = repo.pp_formulanet_plus_m_decoder
-            config = repo.pp_formulanet_plus_m_config
-            download_model_files(repo, [encoder, decoder, config], reuse_ready=True)
-            atom_model = PPFormulaNetPlusMONNX(
-                model_path=str(encoder.local_path()),
-                decoder_path=str(decoder.local_path()),
-                config_path=str(config.local_path()),
-                device=kwargs.get("device"),
-            )
-        else:
-            from ..registry import MINERU_4_MODELS_TORCH
-
-            # 按文件检查手工放置的资源，不要求模型目录存在下载完成标记。
-            weights_path = MINERU_4_MODELS_TORCH.pp_formulanet_plus_m_weights.ensure()
-            MINERU_4_MODELS_TORCH.pp_formulanet_plus_m_config.ensure()
-            atom_model = mfr_model_init(
-                str(weights_path.parent),
-                kwargs.get("device"),
-            )
+        # 整个目录只入一次下载锁，包含本设备未选用的图，便于离线切换设备。
+        folder = small_model_repo(small_backend).pp_formulanet_plus_m.ensure()
+        atom_model = load_plus_m_lite(folder, small_backend, kwargs.get("device"))
     elif model_name in (AtomicModelName.OCR, AtomicModelName.TableOCR):
         table_ocr = model_name == AtomicModelName.TableOCR
         lang = normalize_ocr_model_lang(kwargs.get("lang"))
@@ -314,7 +287,10 @@ def _create_atom_model(model_name: str, **kwargs: Any) -> Any:
         if small_backend == "onnx":
             from ..ocr.pp_ocr_v6_onnx import PPOCRv6ONNX
 
-            detector = ocr_detector(MINERU_4_MODELS_ONNX, lang, table=table_ocr)
+            # ONNX 包装层的 device 字符串始终是 cpu，权重必须跟随当前作用域中的实际选型。
+            detector = ocr_detector(
+                MINERU_4_MODELS_ONNX, lang, table=table_ocr, accelerated=not resolve_model_device("onnx").is_cpu
+            )
 
             atom_model = PPOCRv6ONNX(
                 det_model_path=str(detector.ensure()),

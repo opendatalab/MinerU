@@ -11,6 +11,9 @@ from .pp_doclayout_v4_base import PP_DOCLAYOUT_V4_LABEL_TO_ID, PPDocLayoutV4Post
 
 __all__ = ["decode_layout"]
 
+# 图片恢复和同查询公式竞争共用的最低候选分数。
+_RECOVERY_SCORE = 0.2
+
 
 def _cycle(graph: list[set[int]]) -> list[int]:
     """按查询顺序寻找首个环，保证重叠环的断边次序稳定。"""
@@ -102,7 +105,7 @@ def _select_layout_labels(
     images = np.flatnonzero(keep & (labels == image) & (scores < 0.7))
     if not len(images):
         return keep
-    candidates = np.flatnonzero((labels == formula) & (scores >= 0.2))
+    candidates = np.flatnonzero((labels == formula) & (scores >= _RECOVERY_SCORE))
     for index in candidates[np.isin(queries[candidates], queries[images])]:
         width, height = np.ptp(corners[index], axis=0)
         if height <= 0 or width < 4 * height:
@@ -119,7 +122,7 @@ def _recover_embedded_images(labels: np.ndarray, scores: np.ndarray, corners: np
     """同一题干中已有多幅独立小图时，补回大小相近且不与已识别内容冲突的漏图。"""
     image = labels == PP_DOCLAYOUT_V4_LABEL_TO_ID["image"]
     anchors = np.flatnonzero(image & keep)
-    weak = np.flatnonzero(image & ~keep & (scores >= 0.2))
+    weak = np.flatnonzero(image & ~keep & (scores >= _RECOVERY_SCORE))
     if len(anchors) < 2 or not len(weak):
         return
 
@@ -150,6 +153,8 @@ def decode_layout(
     relative: np.ndarray,
     successor: np.ndarray,
     thresholds: list[float],
+    *,
+    retain_candidates: bool = False,
 ) -> dict[str, np.ndarray]:
     """两后端共用 V4 解码，按原候选查询计算阅读顺序，再保留选中类别的外接框。"""
     if (labels < 0).any() or (labels >= len(thresholds)).any():
@@ -166,10 +171,29 @@ def decode_layout(
     selected = selected[order]
     keep = accepted[selected]
     final = selected[keep]
-    quads = corners[final]
-    return {
+    quads = corners[final].reshape(-1, 4, 2)
+    if quads.dtype.kind != "f":
+        quads = quads.astype(np.float64)
+    result = {
         "scores": scores[final],
         "labels": labels[final],
+        "quads": quads,
         "boxes": np.concatenate([quads.min(1), quads.max(1)], axis=1),
         "order_seq": ranks[order][keep],
     }
+    if retain_candidates and np.any((labels == PP_DOCLAYOUT_V4_LABEL_TO_ID["image"]) & (scores >= _RECOVERY_SCORE)):
+        # 原图结果仍用于定框。只保存可能参与筛选的查询子矩阵，避免持有整批顺序头。
+        eligible = scores >= min(_RECOVERY_SCORE, min(thresholds))
+        ids, inverse = np.unique(queries[eligible], return_inverse=True)
+        if len(ids) and (ids[0] < 0 or ids[-1] >= len(relative)):
+            raise ValueError("Invalid PP-DocLayoutV4 query index")
+        index = np.ix_(ids, ids)
+        result.update(
+            candidate_labels=labels[eligible],
+            candidate_scores=scores[eligible],
+            candidate_quads=corners[eligible],
+            candidate_queries=inverse,
+            candidate_relative=relative[index],
+            candidate_successor=successor[index],
+        )
+    return result

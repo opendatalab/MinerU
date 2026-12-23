@@ -12,19 +12,14 @@
       "sha256": "12073ce49d0f7c96fc5ad5ebda2098267913b6b4a21fe453a9085765034ee408"
     },
     {
-      "path": "MFR/pp_formulanet_plus_m/PP-FormulaNet_plus-M_inference.yml",
-      "size": 2244564,
-      "sha256": "87b5f3d7f2b2fe553627d77b37f496608ca150ebd0ef62d362591edca47b5538"
+      "path": "MFR/pp_formulanet_plus_m_lite/graphs.zip",
+      "size": 20678475,
+      "sha256": "531ad1c92aaa1fa84f7f0f30f5344bed5b085e021354a3fd73241b350162857d"
     },
     {
-      "path": "MFR/pp_formulanet_plus_m/decoder.onnx",
-      "size": 298788702,
-      "sha256": "ae3292cd9c747428e96f78152951f1fb3edaf02d5184d3768e6be5c8b1fe4535"
-    },
-    {
-      "path": "MFR/pp_formulanet_plus_m/encoder.onnx",
-      "size": 292682901,
-      "sha256": "9a169a347b2527e3d5f50fa39ec7e5bc87b13e15ca1825790b393f721e848038"
+      "path": "MFR/pp_formulanet_plus_m_lite/weights.data",
+      "size": 181646464,
+      "sha256": "1a06e1d27c810ffece90908b51af070c5ee066280cc970939d62a7c00a3893dd"
     },
     {
       "path": "OCR/paddleocr/ch_PP-OCRv6_small_det_infer.onnx",

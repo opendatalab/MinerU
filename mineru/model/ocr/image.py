@@ -131,6 +131,33 @@ def _recognition_width(max_wh_ratio: float, image_shape: tuple[int, int, int], m
     return max(min(int(height * ratio), max_width), min_width)
 
 
+def recognition_batches(
+    ratios: list[float],
+    batch_size: int,
+    *,
+    split_wide_batches: bool,
+    image_shape: tuple[int, int, int],
+    min_width: int = 16,
+    max_width: int = 2560,
+) -> list[np.ndarray]:
+    """按宽高比分批。正文短行补零过多会改变识别结果，只拆原批次中过短的前缀。"""
+    order = np.argsort(np.asarray(ratios))
+    batches = []
+    for start in range(0, len(order), batch_size):
+        rows = order[start : start + batch_size]
+        if split_wide_batches and len(rows) > 1:
+            width = _recognition_width(ratios[rows[-1]], image_shape, min_width, max_width)
+            # 仅当与长行混批会额外补零超过画布的 2/3 时拆分，保留其余行的批宽及后续批次边界。
+            cut = 0
+            while 3 * _recognition_width(ratios[rows[cut]], image_shape, min_width, max_width) < width:
+                cut += 1
+            if cut:
+                batches.append(rows[:cut])
+                rows = rows[cut:]
+        batches.append(rows)
+    return batches
+
+
 def _resize_recognition_strip(img: np.ndarray, channels: int, height: int, width: int, min_width: int) -> np.ndarray:
     """按单行宽高比缩放有效像素，批内剩余宽度由调用方补零。"""
     if img.ndim != 3 or img.shape[2] != channels or min(img.shape[:2]) <= 0:
@@ -198,6 +225,7 @@ __all__ = [
     "img_decode",
     "mask_formula_regions_for_ocr_det",
     "preprocess_image",
+    "recognition_batches",
     "resize_text_recognition_batch",
     "resize_text_recognition_image",
     "rgb_to_bgr",

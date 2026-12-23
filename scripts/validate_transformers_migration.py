@@ -163,9 +163,11 @@ def _operation(args: argparse.Namespace, manifest: dict[str, Any]) -> Callable[[
         images = [Image.open(item["image"]).convert("RGB") for item in manifest["pages"]]
         return lambda: model.batch_predict(images, batch_size=2)
     if args.kind == "mfr":
-        from mineru.model.mfr.pp_formulanet.predict_formula import FormulaRecognizer
+        from mineru.model.mfr.plus_m_lite import load_plus_m_lite
+        from mineru.model.registry import MINERU_4_MODELS_TORCH
 
-        model = FormulaRecognizer(str(model_root / "MinerU-4.5_models_torch/MFR/pp_formulanet_plus_m"), args.device)
+        repo = MINERU_4_MODELS_TORCH
+        model = load_plus_m_lite(model_root / repo.name / repo.paths["pp_formulanet_plus_m"], "torch", args.device)
         images = [np.asarray(Image.open(path).convert("RGB")) for path in manifest["formulas"]]
         if not images:
             raise ValueError("The manifest must contain at least one formula crop")

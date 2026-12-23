@@ -13,6 +13,31 @@ from mineru.model.runtime.onnx_rec import REC_IDS_OUTPUT, REC_SCORES_OUTPUT
 from mineru.model.runtime.webgpu import WEBGPU_PROVIDER
 
 
+def test_onnx_rec_split_preserves_input_order() -> None:
+    """正文一批拆成两批时，校验实际张量、原始行顺序和进度。"""
+    rec = TextRecognizerONNX.__new__(TextRecognizerONNX)
+    rec.rec_batch_num = 6
+    rec.input_name = "x"
+    rec.img_c, rec.img_h, rec.img_w = 3, 48, 320
+    rec.character = ["", "A", "B", "C"]
+    shapes = []
+
+    def run(names: list[str], feed: dict[str, np.ndarray]) -> list[np.ndarray]:
+        """以有效区首像素作为字符编号，避免依赖并发调度顺序。"""
+        x = feed["x"]
+        shapes.append((len(x), x.shape[-1]))
+        ids = np.rint((x[:, 0, 0, :1] + 1) * 127.5).astype(np.int64)
+        return [ids, np.full_like(ids, 0.75, dtype=np.float32)]
+
+    rec.session = SimpleNamespace(run=run, get_providers=lambda: ["CPUExecutionProvider"])
+    items = [np.full((48, width, 3), label, dtype=np.uint8) for label, width in enumerate((1029, 247, 507), 1)]
+    progress = Mock()
+    result, _ = rec(items, split_wide_batches=True, tqdm_progress_bar=progress)
+    assert sorted(shapes) == [(1, 320), (2, 1029)]
+    assert result == [("A", 0.75), ("B", 0.75), ("C", 0.75)]
+    assert progress.update.call_args_list == [call(1), call(2)]
+
+
 @pytest.mark.parametrize(
     ("wrapper", "providers"),
     [

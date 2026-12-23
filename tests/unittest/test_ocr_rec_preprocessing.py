@@ -3,7 +3,29 @@
 import numpy as np
 import pytest
 
-from mineru.model.ocr.image import resize_text_recognition_batch, resize_text_recognition_image
+from mineru.model.ocr.image import recognition_batches, resize_text_recognition_batch, resize_text_recognition_image
+
+
+@pytest.mark.parametrize(
+    ("widths", "expected"),
+    [
+        ([], []),
+        ([320], [[0]]),
+        ([960, 110], [[1, 0]]),
+        ([961, 110], [[1], [0]]),
+        ([3000, 854, 853], [[2], [1, 0]]),
+        ([1029, 247, 507, 795, 942, 968, 1331], [[1], [2, 3, 4, 5, 0], [6]]),
+        ([476, 57, 706, 166, 666], [[1, 3, 0, 4, 2]]),
+    ],
+)
+def test_rec_split_only_short_prefix(widths: list[int], expected: list[list[int]]) -> None:
+    """按实际画布宽度拆分，覆盖三倍边界、最小宽度、超长行、古籍及繁体标题。"""
+    ratios = [width / 48 for width in widths]
+    batches = recognition_batches(ratios, 6, split_wide_batches=True, image_shape=(3, 48, 320))
+    assert [rows.tolist() for rows in batches] == expected
+    original = recognition_batches(ratios, 6, split_wide_batches=False, image_shape=(3, 48, 320))
+    order = np.argsort(ratios).tolist()
+    assert [rows.tolist() for rows in original] == [order[i : i + 6] for i in range(0, len(order), 6)]
 
 
 def test_batch_uint8_is_bit_exact_for_all_values() -> None:

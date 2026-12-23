@@ -34,6 +34,7 @@ class VulkanDevice(GpuClassification):
     dedicated_memory_bytes: int | None = None
     memory_error: str | None = None
     luid: str | None = None
+    available_memory_bytes: int | None = None
 
     @property
     def identity(self) -> GpuIdentity:
@@ -130,6 +131,34 @@ class _MemoryProperties(ct.Structure):
     ]
 
 
+class _MemoryBudget(ct.Structure):
+    """VK_EXT_memory_budget 按物理堆给出预算与本进程用量。"""
+
+    _fields_ = [
+        ("sType", ct.c_uint32),
+        ("pNext", ct.c_void_p),
+        ("budget", ct.c_uint64 * 16),
+        ("usage", ct.c_uint64 * 16),
+    ]
+
+
+class _MemoryProperties2(ct.Structure):
+    """通过 Vulkan 1.1 的 pNext 链读取一次预算快照。"""
+
+    _fields_ = [("sType", ct.c_uint32), ("pNext", ct.c_void_p), ("memory", _MemoryProperties)]
+
+
+def _available_device_memory(library: Any, handle: ct.c_void_p) -> int:
+    """仅考虑单个本地堆能提供的余量，驱动未填充扩展时按零处理。"""
+    budget = _MemoryBudget(sType=1000237000)
+    info = _MemoryProperties2(sType=1000059006, pNext=ct.addressof(budget))
+    query = library.vkGetPhysicalDeviceMemoryProperties2
+    query.argtypes, query.restype = [ct.c_void_p, ct.POINTER(_MemoryProperties2)], None
+    query(handle, ct.byref(info))
+    local = [i for i in range(min(info.memory.heap_count, 16)) if info.memory.heaps[i].flags & 1]
+    return max([0, *(budget.budget[i] - budget.usage[i] for i in local)])
+
+
 def _device_memory(library: Any, handle: ct.c_void_p) -> int | None:
     """读取独显本地堆总容量，每个物理堆只计一次，不查询预算或共享内存。"""
     properties = library.vkGetPhysicalDeviceMemoryProperties
@@ -145,8 +174,8 @@ def _check(result: int, operation: str) -> None:
         raise RuntimeError(f"Vulkan {operation} failed ({result})")
 
 
-def enumerate_vulkan_devices(*, include_memory: bool = False) -> tuple[VulkanDevice, ...]:
-    """遵守 ICD 和设备过滤枚举 GPU；按需只为独显读取本地堆总容量。"""
+def enumerate_vulkan_devices(*, include_memory: bool = False, include_budget: bool = False) -> tuple[VulkanDevice, ...]:
+    """遵守 ICD 和设备过滤枚举 GPU，独显总容量和实时预算分别按需读取。"""
     library = ct.WinDLL("vulkan-1.dll") if sys.platform == "win32" else ct.CDLL("libvulkan.so.1")
     create = library.vkCreateInstance
     create.argtypes = [ct.POINTER(_InstanceCreateInfo), ct.c_void_p, ct.POINTER(ct.c_void_p)]
@@ -195,6 +224,11 @@ def enumerate_vulkan_devices(*, include_memory: bool = False) -> tuple[VulkanDev
                                 total,
                                 memory_error,
                                 luid=_device_luid(library, handle) if sys.platform == "win32" else None,
+                                available_memory_bytes=(
+                                    _available_device_memory(library, handle)
+                                    if include_budget and value.deviceType == 2
+                                    else None
+                                ),
                             ),
                             classify_vulkan_gpu(value.deviceType),
                         )
@@ -221,7 +255,7 @@ def _environment(values: dict[str, str]) -> Iterator[None]:
 
 
 @contextmanager
-def restrict_vulkan_device(vendor_id: int, device_id: int) -> Iterator[None]:
+def restrict_vulkan_device(vendor_id: int, device_id: int) -> Iterator[tuple[VulkanDevice, ...]]:
     """Verify a restriction before Dawn initialization; never infer success from env vars.
 
     Loader filters require Vulkan-Loader >= 1.4.326. Mesa device-select is an
@@ -239,7 +273,7 @@ def restrict_vulkan_device(vendor_id: int, device_id: int) -> Iterator[None]:
         with _environment(values):
             filtered = enumerate_vulkan_devices()
             if filtered and all((d.vendor_id, d.device_id) == (vendor_id, device_id) for d in filtered):
-                yield
+                yield filtered
                 return
     raise RuntimeError("Cannot restrict Dawn to the supported GPU; update Vulkan loader or enable Mesa device-select")
 

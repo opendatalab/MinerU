@@ -53,8 +53,8 @@ def test_window_inline_inference_runs_outside_local_lock(
             [picture],
             [np.asarray(picture).copy()],
             deepcopy(layouts),
-            [],
-            [],
+            [[]],
+            [[]],
             [[]],
             None,
         )

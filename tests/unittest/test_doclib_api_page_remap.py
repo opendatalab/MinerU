@@ -142,3 +142,89 @@ def test_empty_api_page_remap_is_unchanged() -> None:
     before = deepcopy(result.to_dict())
     _remap_api_result_pages_to_page_range(result, "11,13-14")
     assert result.to_dict() == before
+
+
+def test_source_geometry_remaps_before_cached_screenshot(tmp_path: Path) -> None:
+    """按非连续页重映射并重读缓存，仅截图视图投影到原文，重复映射不能再转一次。"""
+    from mineru.doclib.core.parse_artifacts import load_pages_from_done_batches
+    from mineru.integrations.source_geometry import SOURCE_TRANSFORMS
+
+    result = _api_result()
+    inverse = [[0, 1, 0], [-1, 0, 1], [0, 0, 1]]
+    result.middle_json.extensions[SOURCE_TRANSFORMS] = {"1": inverse}
+    for _ in range(2):
+        _remap_api_result_pages_to_page_range(result, "11,13-14")
+    assert result.middle_json.extensions[SOURCE_TRANSFORMS] == {"12": inverse}
+    sha = "a" * 64
+    path = Path(parse_batch_json_path(str(tmp_path), sha, "standard", "11,13-14", 1))
+    path.parent.mkdir(parents=True)
+    path.write_text(result.to_json(), encoding="utf-8")
+    batches = [{"page_range": "11,13-14", "done_at": 1}]
+    pages = load_pages_from_done_batches(str(tmp_path), sha, "standard", batches, image_sources_by_page={})
+    assert pages[1].blocks[0].bbox == pytest.approx((0.1, 0.1, 0.3, 0.9))
+    assert pages[0].blocks[0].bbox == (0.1, 0.1, 0.9, 0.3)
+    original = load_pages_from_done_batches(str(tmp_path), sha, "standard", batches)
+    assert original == result.pages
+
+
+def test_source_mapping_failure_is_atomic() -> None:
+    """错误的逆映射页号不能导致布局、正文或来源扩展部分更新。"""
+    from mineru.integrations.source_geometry import SOURCE_TRANSFORMS
+
+    result = _api_result()
+    result.middle_json.extensions[SOURCE_TRANSFORMS] = {"3": [[1, 0, 0], [0, 1, 0], [0, 0, 1]]}
+    before = deepcopy(result.to_dict())
+    with pytest.raises(ParseFailure, match="Invalid source transform page"):
+        _remap_api_result_pages_to_page_range(result, "11,13-14")
+    assert result.to_dict() == before
+
+
+def test_doclib_crops_rotated_pdf_in_display_space(tmp_path: Path) -> None:
+    """原 PDF 已有 /Rotate，截图只应用一次页图逆变换，目标红块应填满裁图。"""
+    import asyncio
+
+    from PIL import Image
+    from pypdf import PdfWriter
+    from reportlab.pdfgen.canvas import Canvas
+
+    from mineru.config import Config
+    from mineru.doclib.locators import ContentCursor
+    from mineru.doclib.services.content_read_svc import ContentReadService, _ReadPlan
+    from mineru.integrations.source_geometry import SOURCE_TRANSFORMS, source_page
+
+    buf = BytesIO()
+    canvas = Canvas(buf, pagesize=(200, 100))
+    canvas.setFillColorRGB(1, 0, 0)
+    canvas.rect(20, 70, 160, 20, stroke=0, fill=1)
+    canvas.showPage()
+    canvas.save()
+    source = tmp_path / "rotated.pdf"
+    writer = PdfWriter()
+    writer.append(BytesIO(buf.getvalue()))
+    writer.pages[0].rotate(90)
+    writer.write(source)
+    result = _api_result()
+    page = result.pages[0]
+    view = source_page(page, {SOURCE_TRANSFORMS: {"0": [[0, -1, 1], [1, 0, 0], [0, 0, 1]]}})
+    assert page.blocks[0].bbox == (0.1, 0.1, 0.9, 0.3)
+    assert view.blocks[0].bbox == pytest.approx((0.7, 0.1, 0.9, 0.9))
+    service = ContentReadService(None, data_dir=str(tmp_path), latex_delimiters=Config().render.latex_delimiters)
+    plan = _ReadPlan(
+        "a" * 64,
+        "a" * 12,
+        "standard",
+        "1",
+        None,
+        None,
+        0,
+        256,
+        "image",
+        False,
+        image_source=source,
+        target=ContentCursor("a" * 12, "standard", 1, 1),
+        image_format="png",
+    )
+    asset = asyncio.run(service._render_source_image_asset(plan, view))
+    with Image.open(asset.path) as crop:
+        assert crop.height / crop.width == pytest.approx(8, rel=0.05)
+        assert crop.convert("RGB").getpixel((crop.width // 2, crop.height // 2)) == (255, 0, 0)

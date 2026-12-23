@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from ...errors import MineruError
+from ...integrations.source_geometry import source_page
 from ...parser.page_range import format_page_range as _page_numbers_to_range_str, parse_page_range_set
 from ...parser.pagination import SINGLE_PAGE_IMAGE_PLAN, PaginationPlan
 from ...types import MiddleJson, PageInfo, Tier
@@ -204,9 +205,12 @@ def load_pages_from_done_batches(
             if image_sources_by_page is not None:
                 source = _batch_image_source(fpath, sha256, parse_result, saved is not None)
             for page in parse_result.pages:
-                pages_by_page_idx[page.page_idx] = page
                 if image_sources_by_page is not None:
+                    # 仅原文截图需要源坐标，正文和素材仍保留解析空间。
+                    if requested_page_numbers is None or page.page_idx + 1 in requested_page_numbers:
+                        page = source_page(page, parse_result.extensions)
                     image_sources_by_page[page.page_idx] = source
+                pages_by_page_idx[page.page_idx] = page
         except (OSError, ValueError, TypeError, KeyError, RecursionError):
             stale_page_numbers.update(parse_page_range_set(row["page_range"]))
     uncovered_stale = stale_page_numbers - {index + 1 for index in pages_by_page_idx}

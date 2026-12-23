@@ -98,7 +98,7 @@ def test_staged_decode_preserves_history_and_order() -> None:
     assert capacities == [2560] * 5
 
 
-def test_staged_decode_stops_only_exact_repetitions() -> None:
+def test_staged_decode_keeps_original_short_period_guard() -> None:
     """终止持续重复的单行，保留有细微差异的推导、自然 EOS 和不同相位的循环。"""
     plan = _plan(4)
     plan[0] = 3 + torch.arange(2560) % 6
@@ -165,3 +165,64 @@ def test_parallel_formula_keeps_group_eos() -> None:
     assert (output[0, 3:6] == 2).all()
     assert (output[0, 6:] == 1).all()
     assert torch.equal(output[1, 3:], plan[1, :519])
+
+
+def test_staged_decode_retires_repeated_phrases_per_row() -> None:
+    """局部循环先结束，回到旧片段的行在下一个检查点退出，另一行继续正常续写。"""
+    plan = _plan(3)
+    steps = torch.arange(256)
+    varied = 3 + (steps // 17 + steps % 17) % 37
+    phrase = varied[:24].repeat(11)[:256]
+    plan[0, :256] = phrase
+    plan[0, 178] = 46
+    plan[0, 256:512] = varied
+    # 连续两段各有自己的内容，第三段开始原样复读第一段，两段之间共享一个长片段。
+    first = torch.arange(64) % 37 + 3
+    second = first.clone()
+    second[28:52] += 5
+    plan[1, :768] = torch.cat((first.repeat(4), second.repeat(4), first.repeat(4)))
+    plan[2, 1108] = 2
+    output, calls, _ = _decode(plan)
+    assert calls == [(0, [0, 1, 2]), (512, [1, 2]), (1024, [2])]
+    assert output.shape == (3, 1110)
+    for row, end in enumerate([512, 768, 1109]):
+        assert torch.equal(output[row, 1:end], plan[row, : end - 1])
+        assert output[row, end] == 2
+        assert (output[row, end + 1 :] == 1).all()
+
+
+def test_staged_decode_keeps_progressing_rows() -> None:
+    """矩阵行结构相近但内容有变化，切换到全新片段或遇到结束标记时也不应判成循环。"""
+    from mineru.model._internal.pytorchocr.modeling.heads.rec_ppformulanet_head import _repeating_rows
+
+    row = (torch.arange(64) % 37 + 3).repeat(12)
+    changed = row.clone()
+    changed[534:554] += 5
+    unrelated = row.clone()
+    unrelated[512:] = torch.arange(256) % 6 + 3
+    unrelated[600] = 47
+    eos = row.clone()
+    eos[512:] = 4
+    eos[600] = 2
+    pad = eos.clone()
+    pad[600] = 1
+    assert _repeating_rows(torch.stack([row, changed, unrelated, eos, pad]), 2, 1) == []
+
+
+def test_repeated_matrix_cells_keep_advancing() -> None:
+    """回放 Plus-M 词表中的单位阵和右下角逐项变化的矩阵，避免因结构相似丢掉末行。"""
+    from mineru.model._internal.pytorchocr.modeling.heads.rec_ppformulanet_head import _repeating_rows
+
+    for n in (12, 16):
+        for varied in (False, True):
+            # 词表将四个连续的 c 编为一个 token，数字逐位编码。只需构造完整检查点之前的前缀。
+            ids = [82, 2722, 113, 2502, 115, 113] + [19321] * (n // 4) + [115]
+            for i in range(n):
+                for j in range(n):
+                    if i or j:
+                        ids.extend([243, 28 if j else 1900, 243])
+                    value = i + j if varied and min(i, j) >= n // 2 else int(i == j)
+                    ids.extend(38 + int(digit) for digit in str(value))
+            for end in range(512, len(ids), 256):
+                history = torch.tensor([ids[max(0, end - 768) : end]])
+                assert _repeating_rows(history, 2, 1) == []

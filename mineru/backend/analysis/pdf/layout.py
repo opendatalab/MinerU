@@ -12,6 +12,7 @@ from docvortex.assets import image_size as _normalize_page_size
 from docvortex.geometry import normalize_to_int_bbox
 from PIL import Image
 
+from ....model.vlm.formula import recover_repeated_array
 from ....types import BlockType
 from .constants import (
     VLM_LAYOUT_LABEL_MAP,
@@ -81,8 +82,10 @@ def _collect_table_items(
 def _build_vl_style_layout_blocks(
     images_layout_res: list[list[dict[str, Any]]],
     images_pil_list: list[Image.Image],
+    *,
+    preserve_vertical: bool = False,
 ) -> list[list[Any]]:
-    """按页构造 Hybrid high 模式传给 VLM 的外部 layout blocks。"""
+    """按页转换本地版面，仅在 Basic OCR 组行前保留竖排提示。"""
     blocks_list: list[list[Any]] = []
     for layout_res, image in zip(images_layout_res, images_pil_list):
         page_size = _normalize_page_size(image)
@@ -90,6 +93,8 @@ def _build_vl_style_layout_blocks(
         for layout_item in layout_res:
             content_block = _layout_item_to_content_block(layout_item, page_size)
             if content_block is not None:
+                if preserve_vertical and layout_item.get("label") == "vertical_text":
+                    content_block["_vertical_text"] = True
                 page_blocks.append(content_block)
         blocks_list.append(page_blocks)
     return blocks_list
@@ -99,13 +104,20 @@ def _convert_vlm_results_to_model_list(
     vlm_results: Iterable[Iterable[Mapping[str, Any]]],
 ) -> list[list[dict[str, Any]]]:
     """将 VLM 结果投影为允许进入 Analyze 的字段，丢弃未采用的外部属性。"""
-    return [
+    pages = [
         [
             {field_name: deepcopy(value) for field_name, value in dict(block).items() if field_name in VLM_MODEL_LIST_FIELDS}
             for block in page_blocks
         ]
         for page_blocks in vlm_results
     ]
+    for page in pages:
+        for block in page:
+            content = block.get("content")
+            if block.get("type") == BlockType.EQUATION and isinstance(content, str):
+                if recovered := recover_repeated_array(content):
+                    block["content"] = recovered
+    return pages
 
 
 def _normalize_xhigh_vlm_blocks(model_list: list[list[dict[str, Any]]]) -> None:

@@ -1,18 +1,21 @@
 # Copyright (c) Opendatalab. All rights reserved.
-"""小模型使用与客户端一起发布的内容清单。旧目录只读，新目录逐个文件原子发布。"""
+"""小模型使用与客户端一起发布的内容清单。下载并校验后逐个文件原子发布。"""
 
 from __future__ import annotations
 
+import hashlib
 import json
-import shutil
 from collections.abc import Sequence
 from functools import cache
 from pathlib import Path
 
-from ._mfr_templates import GraphTemplate, digest
-
 FileSpec = tuple[int, str]
-_PAIR = {"MFR/pp_formulanet_plus_m/encoder.onnx", "MFR/pp_formulanet_plus_m/decoder.onnx"}
+
+
+def digest(path: Path) -> str:
+    """分块计算文件摘要，避免将整份模型读入内存。"""
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 @cache
@@ -35,7 +38,7 @@ def requested_files(repo_name: str, paths: Sequence[str]) -> dict[str, FileSpec]
 
 
 def matches(path: Path, spec: FileSpec, *, verify_hash: bool = True) -> bool:
-    """已发布文件日常复用只检查类型和大小，迁移、下载及显式校验仍核对摘要。"""
+    """已发布文件日常复用只检查类型和大小，下载及显式校验仍核对摘要。"""
     return path.is_file() and path.stat().st_size == spec[0] and (not verify_hash or digest(path) == spec[1])
 
 
@@ -56,35 +59,15 @@ def publish(candidate: Path, target: Path) -> None:
     candidate.replace(target)
 
 
-def reuse_local(legacy: Path, root: Path, staging: Path, missing: dict[str, FileSpec]) -> list[str]:
-    """独立复制同内容文件，或从已知单图还原缺失的双图成员，返回仍需下载的路径。"""
-    checked: dict[Path, str] = {}
+def resume_staged(root: Path, staging: Path, missing: dict[str, FileSpec]) -> list[str]:
+    """只接管当前仓库中断下载后已通过校验的暂存文件，返回仍需下载的路径。"""
     pending = []
     for name, spec in missing.items():
-        source = legacy / name
         candidate = staging / name
         if not candidate.is_symlink() and matches(candidate, spec):
             publish(candidate, root / name)
             continue
         if candidate.is_symlink() or candidate.is_file():
             candidate.unlink()
-        if matches(source, spec):
-            candidate.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(source, candidate)
-            if not matches(candidate, spec):
-                raise ValueError(f"Model changed while copying: {source}")
-        elif name in _PAIR and source.parent.is_dir():
-            template = GraphTemplate.load(candidate.name)
-            source = source.with_name(template.source)
-            if source not in checked:
-                checked[source] = digest(source) if source.is_file() else ""
-            if checked[source] != template.source_sha or template.target_sha != spec[1]:
-                pending.append(name)
-                continue
-            candidate.parent.mkdir(parents=True, exist_ok=True)
-            template.write(source, candidate)
-        else:
-            pending.append(name)
-            continue
-        publish(candidate, root / name)
+        pending.append(name)
     return pending

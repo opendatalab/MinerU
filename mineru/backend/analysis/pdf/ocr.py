@@ -14,6 +14,7 @@ from tqdm import tqdm
 from ....model.ocr.geometry import merge_det_boxes, sorted_boxes, update_det_boxes
 from ....model.ocr.image import TEXT_REC_ROTATE_RATIO, mask_formula_regions_for_ocr_det, rgb_to_bgr
 from ....model.ocr.results import OcrConfidence, get_adjusted_mfdetrec_res, get_ocr_result_list
+from ....model.runtime.execution import basic_model_lock
 from ....types import RAW_CAPTION, RAW_FOOTNOTE, BlockType
 from .constants import (
     BATCH_RATIO,
@@ -191,12 +192,14 @@ def _ocr_det(
     if crops:
         batch_images = [crop.bgr_image for crop in crops]
         det_batch_size = min(len(batch_images), BATCH_RATIO * OCR_DET_BASE_BATCH_SIZE)
-        batch_results = local_model_context.ocr_model.text_detector.batch_predict(
-            batch_images,
-            det_batch_size,
-            tqdm_enable=True,
-            tqdm_desc="OCR-det",
-        )
+        # 正文和行内图片遮罩复核共用检测与识别模型，只在实际推理期间互斥。
+        with basic_model_lock("det"):
+            batch_results = local_model_context.ocr_model.text_detector.batch_predict(
+                batch_images,
+                det_batch_size,
+                tqdm_enable=True,
+                tqdm_desc="OCR-det",
+            )
 
         for crop, (dt_boxes, _) in zip(crops, batch_results):
             dt_boxes_final = _normalize_batch_ocr_det_boxes(dt_boxes, crop.adjusted_mfdetrec_res)
@@ -277,11 +280,13 @@ def _apply_ocr_rec_results(
     if not img_crop_list:
         return
 
-    ocr_result_list = local_model_context.ocr_model.ocr(
-        img_crop_list,
-        det=False,
-        tqdm_enable=True,
-    )[0]
+    with basic_model_lock("rec"):
+        ocr_result_list = local_model_context.ocr_model.ocr(
+            img_crop_list,
+            det=False,
+            tqdm_enable=True,
+            split_wide_batches=True,
+        )[0]
 
     if len(ocr_result_list) != len(need_ocr_list):
         raise ValueError(

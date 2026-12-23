@@ -1,8 +1,7 @@
-"""4.5 发行清单、旧目录复用和单图迁移的端到端约束。"""
+"""4.5 发行清单、独立下载和公式包升级的端到端约束。"""
 
 from __future__ import annotations
 
-import hashlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import Mock
@@ -10,7 +9,7 @@ from unittest.mock import Mock
 import pytest
 
 from mineru.model import _release, download, registry
-from mineru.model._mfr_templates import GraphTemplate
+from mineru.model.mfr import plus_m_lite
 from mineru.model.runtime import hybrid
 
 ONNX = registry.MINERU_4_MODELS_ONNX
@@ -21,65 +20,82 @@ TORCH = registry.MINERU_4_MODELS_TORCH
 def test_release_covers_exact_registry(repo: download.ModelRepo) -> None:
     """两个后端的发布清单不遗漏注册资源，也不附带客户端用不到的权重。"""
     assert _release.requested_files(repo.name, list(repo.paths.values())) == _release.manifest(repo.name)
-    assert repo.legacy_name not in registry.model_repo_names()
+    assert repo.has_release_manifest
     assert all(repo_id.endswith("/" + repo.name) for repo_id in repo.repos.values())
-    for stage in ("encoder", "decoder"):
-        name = f"{stage}.onnx"
-        fp32 = GraphTemplate.load(name)
-        fp16 = GraphTemplate.load(f"{stage}.fp16.onnx")
-        assert fp32.source == "PP-FormulaNet_plus-M.onnx"
-        assert fp32.target_sha == fp16.source_sha == _release.manifest(ONNX.name)[f"MFR/pp_formulanet_plus_m/{name}"][1]
-        assert not fp32.fp16 and fp16.fp16 and fp16.source == name
+    folder = repo.pp_formulanet_plus_m
+    assert folder.relative_path == "MFR/pp_formulanet_plus_m_lite"
+    specs = _release.requested_files(repo.name, [folder.relative_path])
+    checks = {Path(name).name: sha for name, (_, sha) in specs.items()}
+    if repo is ONNX:
+        assert checks.keys() == {"graphs.zip", "weights.data"}
+    else:
+        assert checks.keys() == {
+            "PP-FormulaNet_plus-M.safetensors",
+            "PP-FormulaNet_plus-M_inference.json",
+            "original_ids.npy",
+            plus_m_lite.DRAFT_FILE,
+        }
+        assert checks[plus_m_lite.DRAFT_FILE] == plus_m_lite._DRAFT_SHA
 
 
 @pytest.fixture
 def legacy_pair(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tiny_model_release: None) -> Path:
-    """以包含两个权重段的微型旧图驱动真实文件锁、跨目录迁移及摘要校验。"""
+    """在隔离的模型根目录中保留旧单图。"""
     monkeypatch.setattr(download.get_config().model, "base_dir", str(tmp_path))
     monkeypatch.setattr(download.get_config().model, "source", "local")
-    source = tmp_path / ONNX.legacy_name / "MFR/pp_formulanet_plus_m/PP-FormulaNet_plus-M.onnx"
+    source = tmp_path / "MinerU-4_models_onnx" / "MFR/pp_formulanet_plus_m/PP-FormulaNet_plus-M.onnx"
     source.parent.mkdir(parents=True)
     source.write_bytes(b"x-x")
-    source.with_name(ONNX.pp_formulanet_plus_m_config.local_path().name).write_bytes(b"x")
-    checksum = hashlib.sha256(b"x-x").hexdigest()
-
-    def template(name: str) -> GraphTemplate:
-        """两个模板复用同一份输入中的不同区间。"""
-        offset = {"encoder.onnx": 0, "decoder.onnx": 2}[name]
-        return GraphTemplate(source.name, checksum, hashlib.sha256(b"x").hexdigest(), False, [(0, offset, 1)], b"")
-
-    monkeypatch.setattr(GraphTemplate, "load", staticmethod(template))
     return source
 
 
-def test_legacy_formula_migrates_once_and_repairs_one_member(legacy_pair: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """只读检查不触发迁移，生产入口并发离线加载双图，损坏时只修复对应成员。"""
-    from mineru.model.mfr import pp_formulanet_plus_m_onnx as mfr
+@pytest.mark.parametrize("backend", ["onnx", pytest.param("torch", marks=pytest.mark.torch)])
+def test_r4_uses_one_directory_and_repairs_one_member(backend: str, legacy_pair: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """原子模型并发加载只下载一次，离线时准确报缺件，联网后只修复对应成员。"""
+    repo = registry.small_model_repo(backend)
+    folder = repo.pp_formulanet_plus_m
+    old = repo.local_dir() / "MFR/pp_formulanet_plus_m"
+    old.mkdir(parents=True)
+    for name in ("encoder.onnx", "decoder.onnx", "PP-FormulaNet_plus-M.pth"):
+        (old / name).write_bytes(b"x")
+    assert not download.model_path_exists(folder)
+    with pytest.raises(FileNotFoundError, match="pp_formulanet_plus_m_lite"):
+        folder.ensure(source="local")
+    assert not folder.local_path().exists()
+    requests = []
 
-    assert not download.verify_model_repo(ONNX).ready
-    assert not ONNX.local_dir().exists()
-    monkeypatch.setattr(download, "resolve_model_source", Mock(side_effect=AssertionError("unexpected network probe")))
-    constructor = Mock()
-    monkeypatch.setattr(mfr, "PPFormulaNetPlusMONNX", constructor)
-    encoder = ONNX.pp_formulanet_plus_m_encoder.local_path()
-    decoder = ONNX.pp_formulanet_plus_m_decoder.local_path()
-    config = ONNX.pp_formulanet_plus_m_config.local_path()
+    def fetch(source: str, model_repo: download.ModelRepo, patterns: list[str], *, local_dir: Path) -> dict[str, int]:
+        """仅写入本次目录请求包含的文件。"""
+        assert source == "huggingface" and model_repo is repo
+        requests.append(set(patterns))
+        for name in patterns:
+            target = local_dir / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(b"x")
+        return dict.fromkeys(patterns, 1)
+
+    loader = Mock()
+    monkeypatch.setattr(download, "_snapshot_download", fetch)
+    monkeypatch.setattr(download.get_config().model, "source", "huggingface")
+    monkeypatch.setattr(plus_m_lite, "load_plus_m_lite", loader)
     with ThreadPoolExecutor(max_workers=3) as pool:
         list(
             pool.map(
-                lambda _: hybrid._create_atom_model(hybrid.AtomicModelName.MFR, small_backend="onnx", device="cpu"), range(3)
+                lambda _: hybrid._create_atom_model(hybrid.AtomicModelName.MFR, small_backend=backend, device="cpu"), range(3)
             )
         )
-    assert constructor.call_count == 3
-    constructor.assert_called_with(model_path=str(encoder), decoder_path=str(decoder), config_path=str(config), device="cpu")
-    assert encoder.read_bytes() == decoder.read_bytes() == config.read_bytes() == b"x"
-    assert not config.samefile(legacy_pair.with_name(config.name))
-    unchanged = encoder.stat().st_mtime_ns
-    decoder.write_bytes(b"")
-    assert not download.model_path_exists(ONNX.pp_formulanet_plus_m_decoder)
-    ONNX.pp_formulanet_plus_m_decoder.ensure()
-    assert decoder.read_bytes() == b"x" and encoder.stat().st_mtime_ns == unchanged
-    assert legacy_pair.read_bytes() == b"x-x" and not (ONNX.local_dir().parent / ".derived").exists()
+    assert requests == [set(_release.requested_files(repo.name, [folder.relative_path]))]
+    assert loader.call_count == 3
+    loader.assert_called_with(folder.local_path(), backend, "cpu")
+    member = folder.path("weights.data" if backend == "onnx" else plus_m_lite.DRAFT_FILE)
+    member.local_path().unlink()
+    with pytest.raises(FileNotFoundError, match=member.relative_path):
+        folder.ensure(source="local")
+    folder.ensure()
+    assert len(requests) == 2 and requests[-1] == {member.relative_path}
+    assert member.local_path().read_bytes() == b"x"
+    assert legacy_pair.read_bytes() == b"x-x" and (old / "encoder.onnx").read_bytes() == b"x"
+    assert not (repo.local_dir().parent / ".derived").exists()
 
 
 def test_release_reuse_skips_hash_and_explicit_download_repairs(legacy_pair: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -93,7 +109,10 @@ def test_release_reuse_skips_hash_and_explicit_download_repairs(legacy_pair: Pat
         path = ONNX.local_dir() / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"x")
-    decoder = ONNX.pp_formulanet_plus_m_decoder
+    decoder = ONNX.pp_formulanet_plus_m.path("graphs.zip")
+    candidate = ONNX.local_dir().parent / ".downloads" / ONNX.local_name / decoder.relative_path
+    candidate.parent.mkdir(parents=True)
+    candidate.write_bytes(b"x")
     decoder.local_path().write_bytes(b"!")
     runner = CliRunner()
     monkeypatch.setattr(server, "model_repos_for_tier", Mock(return_value=[ONNX]))
@@ -113,50 +132,51 @@ def test_release_reuse_skips_hash_and_explicit_download_repairs(legacy_pair: Pat
 def test_unknown_monolith_only_fetches_missing_release_file(legacy_pair: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """拒绝按文件名猜测单图版本，且下载失败或摘要不符时不覆盖原文件。"""
     legacy_pair.write_bytes(b"y-y")
-    encoder = ONNX.pp_formulanet_plus_m_encoder
-    with pytest.raises(FileNotFoundError, match="encoder.onnx"):
-        encoder.ensure(source="local")
-    existing = encoder.local_path()
+    weights = ONNX.pp_formulanet_plus_m.path("weights.data")
+    with pytest.raises(FileNotFoundError, match="weights.data"):
+        weights.ensure(source="local")
+    existing = weights.local_path()
     existing.parent.mkdir(parents=True, exist_ok=True)
     existing.write_bytes(b"!")
     payload = b"?"
 
     def fetch(source: str, repo: download.ModelRepo, patterns: list[str], *, local_dir: Path) -> dict[str, int]:
         """模拟新仓库中单个文件的独立下载并保留校验前的磁盘状态。"""
-        assert source == "huggingface" and repo is ONNX and patterns == [encoder.relative_path]
+        assert source == "huggingface" and repo is ONNX and patterns == [weights.relative_path]
         assert existing.read_bytes() == b"!"
-        target = local_dir / encoder.relative_path
+        target = local_dir / weights.relative_path
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(payload)
-        return {encoder.relative_path: 1}
+        return {weights.relative_path: 1}
 
     monkeypatch.setattr(download, "_snapshot_download", fetch)
-    with pytest.raises(ValueError, match="encoder.onnx"):
-        download.download_model_files(ONNX, [encoder], source="huggingface")
+    with pytest.raises(ValueError, match="weights.data"):
+        download.download_model_files(ONNX, [weights], source="huggingface")
     assert existing.read_bytes() == b"!"
     payload = b"x"
-    download.download_model_files(ONNX, [encoder], source="huggingface")
-    assert encoder.ensure(source="local").read_bytes() == payload
+    download.download_model_files(ONNX, [weights], source="huggingface")
+    assert weights.ensure(source="local").read_bytes() == payload
     assert legacy_pair.read_bytes() == b"y-y"
 
 
 @pytest.mark.parametrize("repo", [ONNX, TORCH])
-def test_legacy_bundle_only_downloads_new_groups(
+def test_fresh_release_ignores_even_identical_legacy_files(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, legacy_pair: Path, repo: download.ModelRepo
 ) -> None:
-    """模拟 4.4.6 缓存，显式整仓下载只请求版面、表格检测和 LynxTSR。"""
+    """旧目录即使具备所有同名同摘要文件，离线也报缺失，首次联网按清单独立下载。"""
     files = _release.manifest(repo.name)
-    extra = [name for name in files if name.startswith(("Layout/", "Table/LynxTSR/")) or "_small_det_" in name]
+    legacy = tmp_path / repo.name.replace("4.5_", "4_")
     for name in files:
-        if name in extra or (repo is ONNX and name.startswith("MFR/")):
-            continue
-        path = tmp_path / repo.legacy_name / name
+        path = legacy / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"x")
+    with pytest.raises(FileNotFoundError, match="missing or invalid"):
+        repo.ensure(source="local")
+    assert not repo.local_dir().exists()
 
     def fetch(source: str, model_repo: download.ModelRepo, patterns: list[str], *, local_dir: Path) -> dict[str, int]:
         """校验实际请求集合并模拟 ModelScope 响应。"""
-        assert source == "modelscope" and model_repo is repo and sorted(patterns) == sorted(extra)
+        assert source == "modelscope" and model_repo is repo and sorted(patterns) == sorted(files)
         for name in patterns:
             path = local_dir / name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -193,8 +213,8 @@ def test_interrupted_download_reuses_only_checked_files(legacy_pair: Path, monke
     assert not ONNX.table_det.local_path().exists()
 
 
-def test_managed_server_migrates_before_reporting_missing_models(legacy_pair: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """托管服务的本地预检能迁移旧模型，且只报告迁移后仍然缺失的文件。"""
+def test_managed_server_preflight_ignores_legacy_models(legacy_pair: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """托管服务仅检查本版本文件，不在预检时下载或写入。"""
     from mineru.doclib import server
     from mineru.errors import InvalidRequestError
 
@@ -202,11 +222,13 @@ def test_managed_server_migrates_before_reporting_missing_models(legacy_pair: Pa
     monkeypatch.setattr(download, "resolve_model_source", Mock(side_effect=AssertionError("unexpected network probe")))
     with pytest.raises(InvalidRequestError) as error:
         server._ensure_managed_parse_server_models_ready("basic", "tier")
-    assert "encoder.onnx" not in str(error.value)
+    assert "weights.data" in str(error.value)
     assert ONNX.table_det.relative_path in str(error.value)
     for name in download.verify_model_repo(ONNX).missing_paths:
-        source = ONNX.local_dir().parent / ONNX.legacy_name / name
+        source = ONNX.local_dir().parent / "MinerU-4_models_onnx" / name
         source.parent.mkdir(parents=True, exist_ok=True)
         source.write_bytes(b"x")
-    server._ensure_managed_parse_server_models_ready("basic", "tier")
-    assert download.verify_model_repo(ONNX).ready
+    monkeypatch.setattr(download.ModelRepo, "ensure", Mock(side_effect=AssertionError("预检不应写入模型")))
+    with pytest.raises(InvalidRequestError, match="weights.data"):
+        server._ensure_managed_parse_server_models_ready("basic", "tier")
+    assert not ONNX.local_dir().exists()

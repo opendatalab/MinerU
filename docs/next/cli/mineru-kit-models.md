@@ -89,7 +89,7 @@ mineru-kit models download --tier <basic|standard> [flags]
 - `--source` 不支持 `local`
 - 如果当前配置为 `model.source: local`，显式 download 会临时按 `auto` 解析远端源，不改写配置
 - 下载目标位于 `model.base_dir` 下的独立仓库目录
-- 4.5 小模型先校验已有文件，再从同后端 4 代目录复制相同文件或从已知公式单图重建 FP32 双图，只联网补齐缺口。旧目录保持原样
+- 4.5 小模型独立下载，旧目录保持原样。再次执行时仅补齐当前仓库缺失或校验失败的文件
 - ModelScope 使用 `modelscope>=1.39.1`；先把默认分支解析为固定 commit，再按同一 commit 查询清单和下载，避免分支更新导致清单与文件版本不一致
 
 支持的 repo 名:
@@ -161,7 +161,7 @@ mineru-kit models verify --small-backend <auto|onnx|torch> --vlm-engine <auto|ll
 - 默认校验当前后端组合下的全部 repo
 - repo 位置参数与 `--tier` 互斥
 - `--tier` 只接受 `basic` 和 `standard`；按 `--tier` 校验时使用独立后端选项解析出的资源组合
-- 4.5 小模型按随包发布的清单检查大小和 SHA-256。校验失败后可执行 `models download` 修复。检查不包含本地派生缓存，也不会触发旧模型迁移
+- 4.5 小模型按随包发布的清单检查大小和 SHA-256。校验失败后可执行 `models download` 修复。检查不包含本地派生缓存
 
 VLM 仓库继续使用下载记录和完成标记。
 

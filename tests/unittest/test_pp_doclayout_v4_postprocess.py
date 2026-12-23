@@ -862,6 +862,36 @@ def test_near_duplicate_text_formula_pair_preserves_both_semantic_layers(
     assert len(_build_formula_inputs([result])[0]) == 1
 
 
+@pytest.mark.parametrize("formula_label", ["display_formula", "inline_formula"])
+@pytest.mark.parametrize("use_filter", [False, True])
+def test_identical_image_and_formula_keep_only_image(
+    processor: type[PPDocLayoutV4PostProcessor], formula_label: str, use_filter: bool
+) -> None:
+    """同框的高分公式不应挤掉图片，原图保留且不再进入公式识别。"""
+    bbox = (313, 774, 1324, 1297)
+    image = _layout_box("image", bbox, index=2, score=0.5843)
+    formula = _layout_box(formula_label, bbox, index=1, score=0.9017)
+    result = processor._apply_layout_post_process([formula, image], use_paddlex_filter_boxes=use_filter)
+    assert result == [dict(image, index=1)]
+    assert _build_formula_inputs([result]) == [[]]
+
+
+def test_keep_formula_without_an_isolated_identical_image() -> None:
+    """仅有公式、图内小公式、近似重合和其他块参与的同框都保留公式识别。"""
+    bbox = (0, 0, 100, 100)
+    image = _layout_box("image", bbox, index=1)
+    formula = _layout_box("display_formula", bbox, index=2)
+    for layout in (
+        [formula],
+        [image, dict(formula, bbox=[0, 0, 99, 100])],
+        [image, dict(formula, bbox=[20, 20, 60, 60])],
+        [image, formula, _layout_box("text", (80, 80, 120, 120), index=3)],
+        [image, formula, _layout_box("table", (80, 80, 120, 120), index=3)],
+    ):
+        result = PPDocLayoutV4PostProcessor._apply_layout_post_process(layout)
+        assert len(_build_formula_inputs([result])[0]) == 1
+
+
 def test_formula_number_is_not_suppressed_by_formula_or_text() -> None:
     """公式内部的编号不会被提前删除，脚注内编号也保留给后续编号识别和合并。"""
     formula = _layout_box("display_formula", (0, 100, 100, 140), index=1)

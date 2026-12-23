@@ -3,6 +3,7 @@
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import threading
 import numpy as np
 import pytest
 from PIL import Image
@@ -61,6 +62,7 @@ def test_only_mfr_fallback_trims_vlm_crop(monkeypatch: pytest.MonkeyPatch) -> No
     bbox = [4, 6, 32, 22]
     layout = [[{"label": "inline_formula", "bbox": bbox, "score": 0.95}]]
     model = object.__new__(PPFormulaNetPlusMONNX)
+    model._draft_lock = threading.Lock()
     infer = Mock(return_value=["r^2"])
     monkeypatch.setattr(model, "_infer_batch", infer)
     with Image.fromarray(page) as image:

@@ -399,7 +399,10 @@ def test_async_cancellation_releases_owned_window(monkeypatch: pytest.MonkeyPatc
         state = _state(page, cache)
         del owner
         monkeypatch.setattr(window, "_prepare_locked_window", lambda *_args, **_kwargs: state)
-        monkeypatch.setattr(window, "_inference_options", lambda *_args: {})
+        image = Image.new("RGB", (10, 10))
+        state.images_pil_list.append(image)
+        state.images_list.append({"img_pil": image, "scale": 1})
+        state.high_vlm_blocks.append([])
         monkeypatch.setattr(window, "get_document_render_session", lambda *_args: None)
         monkeypatch.setattr(window, "trim_process_heap", lambda: None)
 

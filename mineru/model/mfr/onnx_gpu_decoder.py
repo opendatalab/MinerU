@@ -1,5 +1,5 @@
 # Copyright (c) Opendatalab. All rights reserved.
-"""Plus-M 固定批宽的 FP16 单步推理，常驻 GPU 的缓存仅在本次解码的有效位置参与计算。"""
+"""Plus-M 固定批宽的 FP16 草稿验证，常驻 GPU 的缓存只在有效位置参与计算。"""
 
 from __future__ import annotations
 
@@ -10,22 +10,24 @@ from onnx import TensorProto as T, helper
 import onnxruntime as ort
 
 from ..runtime.onnx import DirectMLSession, WebGPUSession, create_ort_session
+from ..runtime.onnx_mfr import read_draft_graph
 from ..runtime.webgpu import WebGPUDevice
 from ..runtime.windows_gpu import GpuAdapter
+from .onnx_draft import LIMIT, commit_block
 
-__all__ = ["FP16Decoder"]
+__all__ = ["FP16BlockDecoder"]
 
 _BATCH = 8
-_LIMIT = 2560
 
 
-class FP16Decoder:
+class FP16BlockDecoder:
     """在同一适配器上复用 12 块自注意力缓存，按真实行数返回结果。"""
 
-    def __init__(self, path: Path, adapter: GpuAdapter | WebGPUDevice) -> None:
+    def __init__(self, path: Path, adapter: GpuAdapter | WebGPUDevice, *, spacing: np.ndarray) -> None:
         """沿用编码器选中的设备，避免多卡机器的缓存被分配到默认适配器。"""
         self.ep = "dml" if isinstance(adapter, GpuAdapter) else "webgpu"
-        self.session = create_ort_session(str(path), adapter=adapter, model_kind="mfr")
+        self._spacing = spacing
+        self.session = self._session(str(path), adapter)
         if not isinstance(self.session, (DirectMLSession, WebGPUSession)):
             raise RuntimeError("Expected a GPU session for FP16 decoding")
         self.buffers: dict[str, ort.OrtValue] = {}
@@ -34,8 +36,28 @@ class FP16Decoder:
         if isinstance(adapter, GpuAdapter) and adapter.index != 0:
             self.upload = {rank: self._create_upload_session(adapter, rank) for rank in (3, 4)}
 
+        with self.session.locked_session() as session:
+            self.width = session.get_inputs()[0].shape[1]
+            self.synchronized = session.get_inputs()[1].shape[0] == 1
+            self.head_output = session.get_outputs()[-1].name
+            if self.width not in (2, 3, 5) or session.get_outputs()[-1].shape != [8, self.width, self.width - 1]:
+                raise ValueError("Expected a Plus-M GPU draft graph")
+        self.last_calls = 0
+
     @staticmethod
-    def _create_upload_session(adapter: GpuAdapter, rank: int) -> DirectMLSession:
+    def _session(source: str | bytes, adapter: GpuAdapter | WebGPUDevice) -> DirectMLSession | WebGPUSession:
+        """GPU 草稿图和非默认卡的上传图仅保留一个 CPU 调用线程。"""
+        options = ort.SessionOptions()
+        return create_ort_session(
+            read_draft_graph(source, options),
+            adapter=adapter,
+            model_kind="mfr",
+            intra_op_num_threads=1,
+            inter_op_num_threads=1,
+            sess_options=options,
+        )
+
+    def _create_upload_session(self, adapter: GpuAdapter, rank: int) -> DirectMLSession:
         """非默认 DirectML 设备由绑定同一 DXGI 索引的 Identity 会话分配输出。"""
         x = helper.make_tensor_value_info("x", T.FLOAT16, [None] * rank)
         y = helper.make_tensor_value_info("y", T.FLOAT16, [None] * rank)
@@ -44,7 +66,7 @@ class FP16Decoder:
             opset_imports=[helper.make_opsetid("", 17)],
             ir_version=8,
         )
-        session = create_ort_session(model.SerializeToString(), adapter=adapter, model_kind="mfr")
+        session = self._session(model.SerializeToString(), adapter)
         if not isinstance(session, DirectMLSession):
             raise RuntimeError("Expected a DirectML upload session")
         return session
@@ -69,15 +91,9 @@ class FP16Decoder:
         with self.session.locked_session() as session:
             return self._generate(session, feeds)
 
-    def _generate(self, session: ort.InferenceSession, feeds: dict[str, np.ndarray]) -> np.ndarray:
-        """用每行有效长度隔离旧缓存。只上传一次交叉注意力输入，每步回读预测。"""
+    def _bind_cache(self, binding: ort.IOBinding, feeds: dict[str, np.ndarray], width: int) -> list[ort.OrtValue]:
+        """所有位置的写入共用同一层缓存，返回上传的输入以保持其在整个解码期有效。"""
         count = len(feeds["encoder/cross_0_0"])
-        if not 1 <= count <= _BATCH:
-            raise ValueError("Expected one to eight formulas")
-        binding = session.io_binding()
-        result = np.empty((_BATCH, 1), np.int64)
-        binding.bind_output("ids", "cpu", 0, np.int64, result.shape, result.ctypes.data)
-        # 在整个 I/O 绑定期间保持设备内存的引用。
         memory = []
         for suffix in self.names:
             name = "encoder/cross_" + suffix
@@ -88,34 +104,60 @@ class FP16Decoder:
             memory.append(self._device(a))
             binding.bind_ortvalue_input(name + "_mem", memory[-1])
             if suffix not in self.buffers:
-                self.buffers[suffix] = self._device(np.zeros((_BATCH, 16, _LIMIT, 32), np.float16))
+                self.buffers[suffix] = self._device(np.zeros((_BATCH, 16, LIMIT, 32), np.float16))
             binding.bind_ortvalue_input("past_" + suffix, self.buffers[suffix])
-            binding.bind_ortvalue_output("decoder/present_" + suffix, self.buffers[suffix])
-        active = np.ones(count, bool)
-        ids = np.ones((count, _LIMIT + 1), np.int64)
+            name = "decoder/present_" + suffix
+            for i in range(width - 1):
+                binding.bind_ortvalue_output(f"{name}.p{i}", self.buffers[suffix])
+            binding.bind_ortvalue_output(name, self.buffers[suffix])
+        return memory
+
+    def _generate(self, session: ort.InferenceSession, feeds: dict[str, np.ndarray]) -> np.ndarray:
+        """按位置把同层呈现缓存绑定在同一设备缓冲区，不回读 KV 或全词表 logits。"""
+        count = len(feeds["encoder/cross_0_0"])
+        if not 1 <= count <= 8:
+            raise ValueError(count)
+        w = self.width
+        binding = session.io_binding()
+        main = np.empty((8, w), np.int64)
+        proposals = np.empty((8, w, w - 1), np.int32)
+        for name, data in [("ids", main), (self.head_output, proposals)]:
+            binding.bind_output(name, "cpu", 0, data.dtype, data.shape, data.ctypes.data)
+        _memory = self._bind_cache(binding, feeds, w)
+        rows = np.arange(count)
+        tokens = np.ones((8, w), np.int64)
+        tokens[:count, 0] = 0
+        ids = np.ones((count, LIMIT + 1), np.int64)
         ids[:, 0] = 0
-        tok = np.ones((_BATCH, 1), np.int64)
-        pos = np.empty((1, 1), np.int64)
-        lens = np.empty(_BATCH, np.int32)
-        total = np.empty(1, np.int32)
-        for step in range(1, _LIMIT + 1):
-            tok[:count, 0] = ids[:, step - 1]
-            pos.fill(step + 1)
-            lens.fill(step - 1)
-            total.fill(step)
-            for key, data in (("token", tok), ("pos", pos), ("lens", lens), ("total", total)):
-                binding.bind_cpu_input(key, data)
+        active = np.ones(count, bool)
+        cursor = np.zeros(8, np.int32)
+        steps = np.arange(w, dtype=np.int32)[:, None]
+        for step in range(1, LIMIT + 1):
+            start = np.full_like(cursor, cursor.max()) if self.synchronized else cursor
+            lens = np.minimum(start + steps, LIMIT - 1)
+            total = lens.max(axis=1) + np.int32(1)
+            pos = np.ascontiguousarray(lens.T, dtype=np.int64) + 2
+            binding.bind_cpu_input("token", tokens)
+            binding.bind_cpu_input("pos", pos[:1] if self.synchronized else pos)
+            for i in range(w):
+                binding.bind_cpu_input(f"lens{i}", lens[i])
+                binding.bind_cpu_input(f"total{i}", total[i : i + 1])
             binding.synchronize_inputs()
             session.run_with_iobinding(binding)
             binding.synchronize_outputs()
-            ids[active, step] = result[:count, 0][active] if step < _LIMIT else 2
-            active &= ids[:, step] != 2
-            if step % 512 == 0:
-                for j in np.flatnonzero(active):
-                    seq = ids[j, step - 255 : step + 1]
-                    if any(np.array_equal(seq[p:], seq[:-p]) for p in range(1, 33)):
-                        ids[j, step] = 2
-                        active[j] = False
+            commit_block(
+                ids,
+                rows,
+                cursor,
+                active,
+                tokens[:, :1],
+                tokens[:, 1:],
+                main,
+                proposals,
+                self._spacing,
+                synchronized=self.synchronized,
+            )
             if not active.any():
-                return ids[:, : step + 1].copy()
-        raise RuntimeError("Decoder failed to stop")
+                self.last_calls = step
+                return ids[:, : int(cursor.max()) + 1].copy()
+        raise RuntimeError("Missing EOS")

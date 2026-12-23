@@ -31,6 +31,18 @@ def fake_rec_preparation(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Non
     monkeypatch.setattr(calibration, "prepare_rec_model", lambda path: CompactRecModel("compact.onnx", 4, "raw", "compact"))
 
 
+def test_dml_calibration_uses_windowsml_build_version(monkeypatch: pytest.MonkeyPatch) -> None:
+    """DML 的校准证据绑定 Windows ML 完整发行版，升级构建号后旧证据不再匹配。"""
+    from mineru.model.runtime import onnx_calibration_cache as cache
+
+    versions = {"onnxruntime-directml": "1.24.4", "onnxruntime-windowsml": "1.30.1.202610302006"}
+    monkeypatch.setattr(cache, "version", versions.__getitem__)
+    before = cache._fingerprint(gpu())
+    assert before["runtime"] == versions["onnxruntime-windowsml"]
+    versions["onnxruntime-windowsml"] = "1.30.1.202610302007"
+    assert before != cache._fingerprint(gpu())
+
+
 def test_installed_samples_are_fixed_and_complete() -> None:
     first, metadata = calibration.prepare_input()
     second, repeated = calibration.prepare_input()
