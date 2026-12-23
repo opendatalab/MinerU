@@ -56,7 +56,10 @@ def recover_cell_symbols(image: np.ndarray, cells: dict[int, SymbolCell], text_h
             if cell.text in replacements and cell.row in rows and cell.col in cols
         }
 
-    if not text_height or counts[""] + counts["一"] < 2:
+    # 已识别的 "-" 也须通过图像复核，才能为其他格的占位横线提供证据。
+    dash_candidates = ("", "一", "-", "–", "—")
+    candidate_count = sum(counts[text] for text in dash_candidates)
+    if not text_height or candidate_count < 2 or candidate_count == counts["-"]:
         return {}
     # 允许带单位的数值和括号负数，排除“项目1”这类仅在文字中夹有数字的标题。
     numbers = [cell for cell in cells.values() if cell.text.lstrip(" +-−(（")[:1].isdecimal()]
@@ -64,9 +67,11 @@ def recover_cell_symbols(image: np.ndarray, cells: dict[int, SymbolCell], text_h
         return {}
     rows = {cell.row for cell in numbers}
     cols = {cell.col for cell in numbers}
-    dashes = {
-        i: "—"
+    dashes = [
+        i
         for i, cell in cells.items()
-        if cell.text in ("", "一") and cell.row in rows and cell.col in cols and _has_dash(image, cell.bounds, text_height)
-    }
-    return dashes if len(dashes) >= 2 else {}
+        if cell.text in dash_candidates and cell.row in rows and cell.col in cols and _has_dash(image, cell.bounds, text_height)
+    ]
+    if len(dashes) < 2:
+        return {}
+    return {i: "-" for i in dashes if cells[i].text != "-"}
