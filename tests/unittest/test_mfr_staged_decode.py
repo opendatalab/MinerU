@@ -265,11 +265,18 @@ def test_staged_decode_catches_long_cycle_between_checkpoints() -> None:
     assert output[0, 1024] == 2
 
 
-def test_replayed_block_requires_no_new_phrases() -> None:
+@pytest.mark.parametrize(
+    "order",
+    [
+        [0, 1, 2, 0, 0, 1, 2, 1, 1, 1, 1, 1],
+        [0, 1, 2, 0, 1, 3, 2, 0, 0, 2, 3, 1, 2, 0, 1, 3],
+        [0, 1, 2, 0, 1, 3, 2, 0, 0, 2, 3, 1, 1, 1, 1, 1],
+    ],
+)
+def test_replayed_block_requires_no_new_phrases(order: list[int]) -> None:
     """轮换变量导致周期不固定；即使尾段完全相同，也要保护仍有新项的推导和矩阵。"""
     from mineru.model.mfr.utils import has_repeating_tail
 
-    order = [0, 1, 2, 0, 1, 3, 2, 0, 0, 2, 3, 1, 2, 0, 1, 3]
     row = [token for term in order for token in [*range(50, 113), 120 + term]]
     assert has_repeating_tail(row)
     changed = row.copy()
@@ -277,6 +284,41 @@ def test_replayed_block_requires_no_new_phrases() -> None:
     assert not has_repeating_tail(changed)
     assert not has_repeating_tail([28 if token == 64 else token for token in row])
     assert not has_repeating_tail(row[:-1])
+
+
+def test_repeated_environment_requires_unclosed_commands() -> None:
+    """大量环境开始标记未闭合才停止，保护配对环境、普通词元和仍在分列的矩阵。"""
+    from mineru.model.mfr.utils import has_repeating_tail
+
+    row = [t for i in range(24) for t in [82, 2601, 113, 2395, 115, 300 + i % 16, *range(130, 156)]]
+    assert has_repeating_tail(row)
+    assert not has_repeating_tail([83 if t == 82 else t for t in row])
+    assert not has_repeating_tail([28 if t == 130 else t for t in row])
+    row[1::64] = [492] * 12
+    assert not has_repeating_tail(row)
+
+
+def test_overlapping_period_at_checkpoint() -> None:
+    """长积分在检查点差两个词元才循环四次，已有整段可作证据，但出现新项时不能中断。"""
+    from mineru.model.mfr.utils import has_repeating_tail
+
+    period = list(range(100, 250))
+    row = period + list(range(500, 776)) + (period * 4)[:-2]
+    assert has_repeating_tail(row)
+    row[630] = row[22]
+    assert not has_repeating_tail(row)
+
+
+def test_matrix_loop_requires_repeated_equations() -> None:
+    """只识别带等号的整段环境复现，分列或裸控制词本身不能绕过矩阵保护。"""
+    from mineru.model.mfr.utils import has_repeating_tail
+
+    order = [0, 1, 2, 0, 1, 3, 2, 0, 0, 2, 3, 1, 1, 1, 1, 1]
+    block = [82, 2601, 113, 2395, 115, 28, 82, 492, 113, 2395, 115, 51, *range(300, 351)]
+    row = [token for term in order for token in [*block, 400 + term]]
+    assert has_repeating_tail(row)
+    assert not has_repeating_tail([52 if t == 51 else t for t in row])
+    assert not has_repeating_tail([80 if t == 82 else t for t in row])
 
 
 def test_dense_tail_preserves_sparse_matrix_and_new_terms() -> None:

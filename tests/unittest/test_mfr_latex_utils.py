@@ -40,7 +40,7 @@ def test_fix_mathring_font_arguments_repairs_multiple_occurrences() -> None:
     [
         (r"\left x \right y", r"\left x \right y"),
         (r"\Dot{x}+\Bar{y}", r"\dot{x}+\bar{y}"),
-        (r"{x", r"{x"),
+        (r"{x", r"{x}"),
         (r"\upalpha + \emph{x}", r"\alpha + {x}"),
         (r"\textcircled{c}  O _ { 1 } , \textcircled{c} O _ { 2 }", "⊙  O _ { 1 } , ⊙ O _ { 2 }"),
         (r"\textcircled{1} + \textcircled{c}", "① + ⊙"),
@@ -189,11 +189,18 @@ def test_stripped_null_delimiter_supplies_script_base(script: str) -> None:
     (r"\left\{ x \middle| x > 0", r"\{ x | x > 0"), (r"\left( x \middle| y \right)", r"\left( x \middle| y \right)"),
     (r"\\left(", r"\\left("), (r"\\\left(", r"\\("),
     ("x% stray \\right\n.5 + y", "x% stray \n.5 + y"),
-    (r"\verb.\middle.+\left(y", r"\verb.\middle.+(y"),
 ])
 def test_unbalanced_removal_preserves_visible_tokens(source: str, expected: str) -> None:
     """验证数量失衡时保留可见符号，并按反斜线奇偶保护控制词边界。"""
     assert mfr_utils.fix_pp_formulanet_latex(source) == expected
+
+
+def test_pp_preserves_verbatim_formulas_before_delimiter_cleanup() -> None:
+    """底层定界符清理不理解逐字内容，PP 对整式保留原文，避免改写字面命令。"""
+    source = r"\verb.\middle.+\left(y"
+    assert mfr_utils.fix_latex_left_right(source, fix_delimiter=False) == r"\verb.\middle.+(y"
+    assert mfr_utils.fix_pp_formulanet_latex(source) == source
+    assert mfr_utils.fix_pp_formulanet_latex(r"\verb|\left(x|") == r"\verb|\left(x|"
 
 
 @pytest.mark.parametrize(("source", "expected"), [
@@ -231,7 +238,7 @@ def test_pp_preserves_baseline_formulas(source: str) -> None:
             r"\begin{aligned}(a &= b) \\ \left[c\right]\end{aligned}",
         ),
         (r"\begin{array}{ll} x\right. & y \\ \left. z & w \end{array}", r"\begin{array}{ll} x & y \\  z & w \end{array}"),
-        (r"\begin{aligned}x &= y }\\ z &= {w\end{aligned}", r"\begin{aligned}x &= y }\\ z &= {w\end{aligned}"),
+        (r"\begin{aligned}x &= y }\\ z &= {w\end{aligned}", r"\begin{aligned}x &= y \\ z &= {w}\end{aligned}"),
         (r"\begin{aligned}x &= y }\\ z &= w\end{aligned}", r"\begin{aligned}x &= y \\ z &= w\end{aligned}"),
         (r"\begin{array}{rl}{x & \{y\}\\ {z} & w\end{array}", r"\begin{array}{rl}{x }& \{y\}\\ {z} & w\end{array}"),
         (r"\bigg \bigg ] + x _ _ {j} + y ^ ^ {2}", r"\bigg ] + x _ {j} + y ^ {2}"),
@@ -248,6 +255,9 @@ def test_pp_repairs_broken_alignment_and_duplicate_markers(source: str, expected
     [
         r"\left(\begin{matrix}a & b\\c & d\end{matrix}\right)",
         r"\begin{aligned}\left(x\&y\right)&=z\end{aligned}",
+        r"\begin{aligned}x&={a\\b}\end{aligned}",
+        r"\begin{aligned}x&=\text{a {b \\ c} \\ d}\end{aligned}",
+        r"\begin{array}{c}{a\\b}\end{array}",
         r"\begin{aligned}\sum_{\substack{i\\j}} &={x\end{aligned}",
         r"\begin{array}{c}\begin{array}{c}{x\end{array}\end{array}",
         r"\begin{aligned} x &= {{y \end{aligned}",
@@ -283,12 +293,13 @@ def test_pp_repairs_preview_markers(source: str, expected: str) -> None:
     "source",
     [
         r"a\\[3pt]b\\[-1.25em]c\\[0,5em]d\\[\jot]e\\[x,y]f",
-        r"x^{a}_{b} + x^{a_{b}}^{c} + x^2^3 + \_{x}_{j}",
+        r"x^{a}_{b} + x^{a_{b_{c}}}^{d} + x^2y^3 + \_{x}_{j}",
+        r"\verb|x^2^3| + \verb|N_P_t| + x_i^k",
+        r"\verb|\copyright|+\verb|\quadQ|",
         r"\textcircledX{10} + \\textcircled{n} + \\textcircled{2}",
         r"a\\[1,5pt] & b\\[x,y] & c\\[v]d",
         r"\dagger + \ddagger + \Tildex + \hdotsfor{3} + \poundsign + \textscript{p}",
         r"\\dag + \\ddag + \\textsc{A} + \\pounds",
-        r"\left[ a { b \right.",
         r"\left[ a_{i} \right.",
     ],
 )
@@ -314,12 +325,45 @@ def test_pp_preserves_spacing_and_ambiguous_arguments(source: str) -> None:
         (r"x\kern - \nulldelimiterspace y+\hspace* \text{A}", r"x  y+ \text{A}"),
         (r"\big \wedge A + x^{\页}", r"\bigwedge A + x^{页}"),
         (r"x_{i}^{j}_{k}+y^{k}_{i}^{2}", r"x_{i}^{j}{}_{k}+y^{k}_{i}{}^{2}"),
+        (r"\int_{0}^{t_{1}}^{R}+y_{i_{k}}^{j}_{l}", r"\int_{0}^{t_{1}}{}^{R}+y_{i_{k}}^{j}{}_{l}"),
+        (r"u_|_{\Omega}+N_P_t+x^2^3", r"u_|{}_{\Omega}+N_P{}_t+x^2{}^3"),
+        (r"\relax_{x}\quadQ\inSBV\toIJ+\supP+\partialB", r"{}_{x}\quad Q\in SBV\to IJ+\sup P+\partial B"),
+        (r"\up0+\up p+\upmu", r" 0+  p+\mu"),
+        (r"\Breve{\mathbf{u}}+\textup{\textoneoldstyle}+\copyright", r"\breve{\mathbf{u}}+\textup{1}+©"),
+        (r"\frac { a = \frac{b}{2} }", r"{ a = \frac{b}{2} }"),
+        (r"\sqrt{\frac{5+\sqrt{5}}}", r"\sqrt{{5+\sqrt{5}}}"),
+        (r"\begin{array}{r}\sqrt{\frac{x}}\end{array}", r"\begin{array}{r}\sqrt{{x}}\end{array}"),
+        (r"x+\stackrel{\alpha}", r"x+{\alpha}"),
+        (r"r^2_\epsilon^{2/3}", r"r^2_\epsilon{}^{2/3}"),
+        (r"\mathbb{N}_\nu_\kappa", r"\mathbb{N}_\nu{}_\kappa"),
+        (r"\boldsymbol{\B}_{23}+\w(x)", r"\boldsymbol{B}_{23}+w(x)"),
+        (r"a\sp{x}\sb{y}+z\^{j}_{k}", r"a^{x}_{y}+z^{j}_{k}"),
+        (r"\boldsymbol{\upk}+\upy", r"\boldsymbol{\mathrm{k}}+\mathrm{y}"),
+        (r"x\precneq y\succneq z", "x⪱ y⪲ z"),
+        (r"\textrm{\tiny \cdot}", r"\mathrm{\tiny \cdot}"),
+        (r"J^{1}\sf ^{0}\sf ^{1}", r"J^{1}\sf {}^{0}\sf {}^{1}"),
+        (r"\langle 2\pijl,x\rangledt", r"\langle 2\pi jl,x\rangle dt"),
+        (r"\quadee_{1}+\otimesee_{2}+\l\Rightarrowsm'", r"\quad ee_{1}+\otimes ee_{2}+ł\Rightarrow sm'"),
+        (r"\textrm { A l f v \acute { e } n }", r"\textrm { A l f v \'{e} n }"),
+        (r"\texttt{C a t_{(\infty,n)}}", r"\mathtt{C a t_{(\infty,n)}}"),
+        (r"\textit { l } - \textit { \xi }_{l}", r"\textit { l } - \mathit { \xi }_{l}"),
+        (r"\textbf{\cdot}\textbf{\textit{v}}", r"\mathbf{\cdot}\textbf{\textit{v}}"),
+        (r"x^{\left\langle a} y^{b\right\rangle}", r"x^{\langle a} y^{b\rangle}"),
+        (r"\left\llangle x\right\rrangle", r"\left\langle\!\langle x\right\rangle\!\rangle"),
+        (r"h\quad &\phi(x)", r"h\quad \phi(x)"),
+        (r"F\right\leftarrows G+\left\rightarrows", r"F\rightleftarrows G+\leftrightarrows"),
+        (r"\mathclose\bgroup\left(A\aftergroup\egroup\right)", r" \left(A \right)"),
+        (r"X\mathclose\bgroup-Y\aftergroup+Z", r"X -Y +Z"),
+        (r"\bigl[0\atop 1\bigr]+\bigl(1\atop 0\bigr)", r"\bigl[{0\atop 1}\bigr]+\bigl({1\atop 0}\bigr)"),
+        (r"a\\[-1,0]\alpha", r"a\\{}[-1,0]\alpha"),
         (r"u\\[a]_l + v\\[b]^2", r"u\\{}[a]_l + v\\{}[b]^2"),
         (
             r"\begin{aligned}x&=\begin{cases}a\\b\end{cases}\end{cases}.",
             r"\begin{aligned}x&=\begin{cases}a\\b\end{cases}\end{aligned}.",
         ),
         (r"\Lambda:=\{x\}}", r"\Lambda:=\{x\}"),
+        (r"\left[ a { b \right.", r"[ a { b }"),
+        (r"\sqrt{\varphi_t\{x\}", r"\sqrt{\varphi_t\{x\}}"),
     ],
 )
 def test_mfr_repairs_exported_formula_commands(source: str, expected: str) -> None:
@@ -340,7 +384,22 @@ def test_mfr_repairs_exported_formula_commands(source: str, expected: str) -> No
         r"\left(\verb|\begin{a}|\right)",
         r"\kern-3pt + \hspace*{1em} + \text{score 1.0} + \text{gain $x=3$}",
         r"\xleftrightarrow[below]{above}+\left[\begin{matrix}a&b\end{matrix}\right]",
-        r"x_{i}^{j} + y_{i_{k}}^{j}_{l} + a\\[2pt]_k + b\\[x,y]c",
+        r"x_{i}^{j} + y_{i_{k}}^{j} + a\\[2pt]_k + b\\[x,y]c",
+        r"\infty+\supseteq+\infinitesimal+\toAbc+\\quadQ+\rightleftarrows",
+        r"\pitchfork+\pi+\rangle+\begin{aligned}a\quad &b\end{aligned}",
+        r"\matrix{a\quad & b}+\text{A \& B}",
+        r"\cases{x\quad & y}",
+        r"\frac{\{x\}}{y}+\frac{x} y+\dfrac{2}\beta+\\frac{z}",
+        r"\stackrel{\alpha}{=}+\stackrel{n}=+r_\epsilon^2",
+        r"\def\ratio{\frac{x}}\ratio{y}",
+        r"\newcommand{\ratio}[1]{\frac{#1}}\ratio{x}{y}",
+        r"\boldsymbol{\S}+\bar{x}+\widehat{w}+\sphericalangle+\text{\^{a}}",
+        r"\newcommand{\B}{B}+\verb|\w(x)|",
+        r"\texttt{a\_b}+\textrm{size $x_{k}$}+\textrm{A B}+\texttt{Seg}^{n}+\acute{e}",
+        r"\verb|{a\quad &|+\{x\}+\% + y % {",
+        r"x^{\left\langle a {b}\right\rangle} + {\left(x\verb|} {|\right)}",
+        r"\begin{array}{c}\frac{x}}}{y}\end{array}",
+        r"\bigl[{0\atop 1}\bigr]+\bigl({1\atop 0}\bigr)+\bgroup x\egroup",
         r"x}} + {y",
     ],
 )
