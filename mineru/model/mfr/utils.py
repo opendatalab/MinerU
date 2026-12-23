@@ -336,6 +336,7 @@ def _apply_shared_latex_repairs(s: str, *, fix_delimiter: bool) -> str:
 
 def fix_pp_formulanet_latex(s: str) -> str:
     """执行 PP-FormulaNet 专用 LaTeX 后处理，不补写 left/right 分隔符。"""
+    s = s.replace(r"\textcircled{c}", "⊙")
     return _apply_shared_latex_repairs(s, fix_delimiter=False)
 
 
