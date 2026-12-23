@@ -43,7 +43,7 @@ def test_fix_mathring_font_arguments_repairs_multiple_occurrences() -> None:
         (r"{x", r"{x"),
         (r"\upalpha + \emph{x}", r"\alpha + {x}"),
         (r"\textcircled{c}  O _ { 1 } , \textcircled{c} O _ { 2 }", "⊙  O _ { 1 } , ⊙ O _ { 2 }"),
-        (r"\textcircled{1} + \textcircled{c}", r"\textcircled{1} + ⊙"),
+        (r"\textcircled{1} + \textcircled{c}", "① + ⊙"),
         (r"\mathrm { ^ { \mathrm { { \textell } } } N F }", r"\mathrm { ^ { \mathrm { { \ell } } } N F }"),
         (r"{ \theequation \mathit { 1 , 5 2 } }\tag{16}", r"{ {} \mathit { 1 , 5 2 } }\tag{16}"),
         (r"\textellipsis + \theequationX", r"\textellipsis + \theequationX"),
@@ -251,4 +251,35 @@ def test_pp_repairs_broken_alignment_and_duplicate_markers(source: str, expected
 )
 def test_pp_preserves_escaped_markers_and_ambiguous_groups(source: str) -> None:
     """保护嵌套环境、转义符号和无法通过单个括号修复的分组。"""
+    assert mfr_utils.fix_pp_formulanet_latex(source) == source
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (r"\begin{cases}[1;1]\\[1;0]\\[0;1]\end{cases}", r"\begin{cases}[1;1]\\{}[1;0]\\{}[0;1]\end{cases}"),
+        (r"a\\[q^{m-1}]b\\[t(1-t)]c", r"a\\{}[q^{m-1}]b\\{}[t(1-t)]c"),
+        (r"S ^ { - 1 } ^ { \dagger }", r"S ^ { - 1 } {}^ { \dagger }"),
+        (r"x_{i}_{j}+y^{n}^{2}", r"x_{i}{}_{j}+y^{n}{}^{2}"),
+        (r"\textcircled { 0 } \textcircled{9} \textcircled { > }", "⓪ ⑨ ⧁"),
+        (r"\textcircled{<}\textcircled{=}\textcircled{+}\textcircled{-}", "⧀⊜⊕⊖"),
+    ],
+)
+def test_pp_repairs_preview_markers(source: str, expected: str) -> None:
+    """验证换行方括号、连续脚标和圈号修复，重复执行时保持结果不变。"""
+    assert mfr_utils.fix_pp_formulanet_latex(source) == expected
+    assert mfr_utils.fix_pp_formulanet_latex(expected) == expected
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        r"a\\[3pt]b\\[-1.25em]c\\[0,5em]d\\[\jot]e\\[x,y]f",
+        r"x^{a}_{b} + x^{a_{b}}^{c} + x^2^3 + \_{x}_{j}",
+        r"\textcircled{10} + \textcircled{n} + \textcircled{\alpha} + \\textcircled{2}",
+        r"\textbf{\textsc{test}} + \textsc{p}_{i}",
+    ],
+)
+def test_pp_preserves_spacing_and_ambiguous_arguments(source: str) -> None:
+    """保留行距、嵌套参数、转义和仅由预览处理的命令。"""
     assert mfr_utils.fix_pp_formulanet_latex(source) == source

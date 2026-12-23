@@ -241,6 +241,8 @@ def test_epub_preview_anchors_stay_in_srcdoc_without_changing_download(tmp_path:
     assert preview.body == download.body
     assert preview.find("script", id="MathJax-script")["src"] == f"{public_base}/_mineru/render/mathjax/startup.js"
     assert "mathjax-newcm" in str(preview.head)
+    assert 'textsc: ["{#1}", 1]' in str(preview.head)
+    assert "textsc:" not in str(download.head)
     assert "jsdelivr.net" not in str(preview.head)
     assert download.find("script", id="MathJax-script")["src"].endswith("/tex-chtml.js")
     assert preview.find_all("img")

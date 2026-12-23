@@ -17,6 +17,7 @@ _CONTROL_WORD_DELIMITERS = frozenset({
 _DELIMITERS = _SINGLE_CHAR_DELIMITERS | _CONTROL_SYMBOL_DELIMITERS | _CONTROL_WORD_DELIMITERS
 _DELIMITER_TOKEN = re.compile(r"\\[A-Za-z]+|\\.|.", re.DOTALL)
 _DELIMITER_COMMAND = re.compile(r"\\(?:left|right|middle)(?![A-Za-z])")
+_CIRCLED_SYMBOLS = str.maketrans("0123456789<>=+-", "⓪①②③④⑤⑥⑦⑧⑨⧀⧁⊜⊕⊖")
 
 
 def _is_latex_letter(char: str) -> bool:
@@ -382,11 +383,17 @@ def _repair_alignment_braces(s: str) -> str:
 def fix_pp_formulanet_latex(s: str) -> str:
     """执行 PP-FormulaNet 专用 LaTeX 后处理，不补写 left/right 分隔符。"""
     s = s.replace(r"\textcircled{c}", "⊙")
+    # 只转换有对应圈号的单字符，保留多字符和宏参数。
+    s = re.sub(r"(?<!\\)\\textcircled\s*\{\s*([0-9<>=+-])\s*\}", lambda m: m[1].translate(_CIRCLED_SYMBOLS), s)
     # 仅替换完整命令。独立公式没有文档计数器，用空组占位，保留模型输出的显式编号。
     s = re.sub(r"(?<!\\)\\textell(?![A-Za-z])", r"\\ell", s)
     s = re.sub(r"(?<!\\)\\theequation(?![A-Za-z])", "{}", s)
     # 只合并被空白隔开的相同上下标标记或定界符尺寸命令。
     s = re.sub(r"(?<!\\)([_^]|\\[bB]igg?)\s+\1(?![A-Za-z])", r"\1", s)
+    # 连续同类脚标用空底符分开，不猜测两组脚标的数学关系。
+    s = re.sub(r"(?<!\\)([_^])(\s*\{[^{}]*\}\s*)(?=\1\s*\{)", r"\1\2{}", s)
+    # 换行后仅隔开带明显数学结构的方括号，保留 [3pt] 等可选行距。
+    s = re.sub(r"(?<!\\)\\\\(?=\[[^\[\]\n()_^=;]*[()_^=;][^\[\]\n]*\])", r"\\\\{}", s)
     return _apply_shared_latex_repairs(_repair_alignment_braces(s), fix_delimiter=False)
 
 
