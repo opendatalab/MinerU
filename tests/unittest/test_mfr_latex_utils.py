@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from string import ascii_letters
 from types import SimpleNamespace
 
 import numpy as np
@@ -329,6 +330,12 @@ def test_pp_preserves_spacing_and_ambiguous_arguments(source: str) -> None:
         (r"u_|_{\Omega}+N_P_t+x^2^3", r"u_|{}_{\Omega}+N_P{}_t+x^2{}^3"),
         (r"\relax_{x}\quadQ\inSBV\toIJ+\supP+\partialB", r"{}_{x}\quad Q\in SBV\to IJ+\sup P+\partial B"),
         (r"\up0+\up p+\upmu", r" 0+  p+\mu"),
+        (r"\upupsilon+\upvarphi+\upvarkappa", r"\upsilon+\varphi+\varkappa"),
+        (r"\Updelta+\upDelta+\Upupsilon+\upOmega", r"\Delta+\Delta+\Upsilon+\Omega"),
+        (r"\uppartial\upmathfrak{u}+\upint_0^1 f(x)\,dx", r"\partial\mathfrak{u}+⨛_0^1 f(x)\,dx"),
+        (r"X \upmodels Y", "X ⫫ Y"),
+        (r"\textrm{\upk}", r"\mathrm{\mathrm{k}}"),
+        (r"a\\\upalpha\\\upk\\\Updelta", r"a\\\alpha\\\mathrm{k}\\\Delta"),
         (r"\Breve{\mathbf{u}}+\textup{\textoneoldstyle}+\copyright", r"\breve{\mathbf{u}}+\textup{1}+©"),
         (r"\frac { a = \frac{b}{2} }", r"{ a = \frac{b}{2} }"),
         (r"\sqrt{\frac{5+\sqrt{5}}}", r"\sqrt{{5+\sqrt{5}}}"),
@@ -374,10 +381,20 @@ def test_mfr_repairs_exported_formula_commands(source: str, expected: str) -> No
     assert post_process_formula(expected) == expected
 
 
+def test_mfr_preserves_upright_latin_letters() -> None:
+    """所有单个正体拉丁字母均使用数学正体，避免生成未定义命令。"""
+    for letter in ascii_letters:
+        assert mfr_utils.fix_pp_formulanet_latex(rf"\up{letter}") == rf"\mathrm{{{letter}}}"
+
+
 @pytest.mark.parametrize(
     "source",
     [
-        r"\upharpoonleft+\upharpoonright+\uparrow+\upsilon+\sideset{}{'}\sum",
+        r"\upharpoonleft+\upharpoonright+\upuparrows+\uparrow+\upsilon+\sideset{}{'}\sum",
+        r"\updownarrow+\uplus+\Uparrow+\Updownarrow+\Upsilon",
+        r"\upshape+\upalphafoo+\upintlimits+\UpdeltaX+\upCustom",
+        r"a\\upper\\update\\upalpha\\upk\\Updelta\\\\upmodels",
+        r"\verb|\upalpha+\upmodels|",
         r"\\P+\Phi+\BarX+\emphasis+\eqnote+\textcircledX{y}",
         r"\begin{array}{c}\hline x & \multicolumn{2}{p{3em}}{x}\end{array}",
         r"\begin{array}{ccc}\multicolumn{2}{c}{x}&y\\a&b&c\end{array}",

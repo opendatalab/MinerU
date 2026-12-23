@@ -3,6 +3,7 @@ import re
 from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass
+from string import ascii_letters
 
 # 长周期检测最多需要四次拷贝和一个检查间隔，Torch 与 ONNX 共用回看长度。
 REPEAT_HISTORY = 1024
@@ -67,6 +68,25 @@ _PP_COMMAND_REPLACEMENTS = {
     r"\displaylimits": "",
     r"\textsc": "",  # 省略小型大写样式，保留原有参数分组。
     r"\theequation": "{}",  # 独立公式没有文档计数器，保留模型输出的显式编号。
+}
+
+# 先消耗成对的换行符，只转换完整的已知控制词，避免误改 \upuparrows 等符号。
+_UP_WORD = re.compile(r"\\\\|\\[uU]p[A-Za-z]+")
+_LOWER_GREEK = (
+    "alpha beta gamma delta epsilon varepsilon zeta eta theta vartheta iota kappa varkappa lambda mu nu "
+    "xi omicron pi varpi rho varrho sigma varsigma tau upsilon phi varphi chi psi omega"
+).split()
+_UPPER_GREEK = "Gamma Delta Theta Lambda Xi Pi Sigma Upsilon Phi Psi Omega".split()
+_UP_COMMAND_REPLACEMENTS = {
+    # 模型输出的 \upDelta 和 upgreek 的 \Updelta 都表示大写字母。
+    **{rf"\up{name}": rf"\{name}" for name in _LOWER_GREEK + _UPPER_GREEK},
+    **{rf"\Up{name.lower()}": rf"\{name}" for name in _UPPER_GREEK},
+    **{rf"\up{letter}": rf"\mathrm{{{letter}}}" for letter in ascii_letters},
+    r"\uppartial": r"\partial",
+    r"\upmathfrak": r"\mathfrak",
+    # 保留积分号的上横线和双竖线的方向，直接去掉 up 会改变符号含义。
+    r"\upint": "⨛",
+    r"\upmodels": "⫫",
 }
 
 
@@ -397,11 +417,10 @@ def fix_mathring_font_arguments(s: str) -> str:
 
 
 def remove_up_commands(s: str) -> str:
-    """去掉希腊字母的正体前缀，保留箭头、鱼叉等完整控制词。"""
-    keep = {"arrow", "downarrow", "uparrows", "lus", "silon", "harpoonleft", "harpoonright"}
-    # 正体拉丁字母使用数学字体，直接去掉 up 会把 k、y 等变成未定义命令。
-    s = re.sub(r"(?<!\\)\\up([a-zA-Z])(?![a-zA-Z])", r"\\mathrm{\1}", s)
-    return re.sub(r"\\up([a-zA-Z]+)", lambda m: m[0] if m[1] in keep else f"\\{m[1]}", s)
+    """在文本字体修复后转换已知正体字母和符号，保留其他命令与换行。"""
+    if r"\up" not in s and r"\Up" not in s:
+        return s
+    return _UP_WORD.sub(lambda m: _UP_COMMAND_REPLACEMENTS.get(m[0], m[0]), s)
 
 
 def remove_unsupported_commands(s: str) -> str:
