@@ -383,9 +383,8 @@ MinerU 默认只在注册插件时过滤这两个库的 `MATStreamingSessionDele
 注册期间进程内的其他标准错误输出会延迟到注册结束后写回。若宿主在此期间启动继承标准错误的子进程，
 子进程后续的日志可能无法显示。可在启动宿主前设置 `OBJC_DEBUG_DUPLICATE_CLASSES=YES` 停用过滤并查看原始输出。
 
-Windows x64 升级建议使用新虚拟环境。原地升级时，先移除旧环境中的 `onnxruntime-directml` 或
-`onnxruntime`，再一起安装 MinerU 4.5 和 DocVortex 0.9。若曾混装，请在卸载冲突包后重新安装
-`onnxruntime-windowsml`，恢复共享的 `onnxruntime` 模块文件。保留独立的 `onnxruntime-ep-webgpu` 插件。
+在 Windows x64 上，若清理旧版 ONNX Runtime 后缺少 `onnxruntime` 模块文件，可强制重装
+`onnxruntime-windowsml` 恢复。保留独立的 `onnxruntime-ep-webgpu` 插件。
 安装后用 `import onnxruntime; print(onnxruntime.__version__, onnxruntime.get_available_providers())` 检查实际能力。
 
 Windows x64 的 `onnxruntime-windowsml==1.30.1.202610302006` 在导入时可能输出
@@ -395,6 +394,6 @@ Windows x64 的 `onnxruntime-windowsml==1.30.1.202610302006` 在导入时可能�
 
 文件识别使用 `mineru-magika>=1.0.3,<1.1.0`，Python 导入名仍为 `magika`，由 DocVortex 声明依赖。
 迁移已有环境时须先卸载旧 `magika`，再安装新发行包，避免两个包覆盖同一模块。
+不能把两个 Magika 发行包同时存在视为有效安装。
 
-不能把两个 ORT 发行包或两个 Magika 发行包同时存在视为有效安装。
 旧版 DirectML 发行包的历史实测结果见 [依赖验收报告](https://github.com/opendatalab/MinerU/blob/master/docs/archive/performance/onnx-dependency-validation.md)。
