@@ -48,6 +48,9 @@ def test_fix_mathring_font_arguments_repairs_multiple_occurrences() -> None:
         (r"{ \theequation \mathit { 1 , 5 2 } }\tag{16}", r"{ {} \mathit { 1 , 5 2 } }\tag{16}"),
         (r"\textellipsis + \theequationX", r"\textellipsis + \theequationX"),
         (r"\\textell + \\theequation", r"\\textell + \\theequation"),
+        (r"\dag + \ddag + \Tilde{p} + \hdots + \pounds", r"\dagger + \ddagger + \tilde{p} + \cdots + £"),
+        (r"\textbf{\textsc{test}} + \textsc{p}_{i}", r"\textbf{{test}} + {p}_{i}"),
+        (r"\\\textsc { \tiny { F C } } \dag", r"\\ { \tiny { F C } } \dagger"),
     ],
 )
 def test_pp_formulanet_latex_repairs_preserve_current_output(source: str, expected: str) -> None:
@@ -259,6 +262,9 @@ def test_pp_preserves_escaped_markers_and_ambiguous_groups(source: str) -> None:
     [
         (r"\begin{cases}[1;1]\\[1;0]\\[0;1]\end{cases}", r"\begin{cases}[1;1]\\{}[1;0]\\{}[0;1]\end{cases}"),
         (r"a\\[q^{m-1}]b\\[t(1-t)]c", r"a\\{}[q^{m-1}]b\\{}[t(1-t)]c"),
+        (r"\begin{cases}x & a\\[-1,+1] & b\\[v], & c\end{cases}", r"\begin{cases}x & a\\{}[-1,+1] & b\\{}[v], & c\end{cases}"),
+        (r"\left[ a \middle| b_{i\right.}", r"[ a | b_{i}"),
+        (r"\left( x { \left| y \right) \right. }", r"( x { \left| y \right)  }"),
         (r"S ^ { - 1 } ^ { \dagger }", r"S ^ { - 1 } {}^ { \dagger }"),
         (r"x_{i}_{j}+y^{n}^{2}", r"x_{i}{}_{j}+y^{n}{}^{2}"),
         (r"\textcircled { 0 } \textcircled{9} \textcircled { > }", "⓪ ⑨ ⧁"),
@@ -277,9 +283,13 @@ def test_pp_repairs_preview_markers(source: str, expected: str) -> None:
         r"a\\[3pt]b\\[-1.25em]c\\[0,5em]d\\[\jot]e\\[x,y]f",
         r"x^{a}_{b} + x^{a_{b}}^{c} + x^2^3 + \_{x}_{j}",
         r"\textcircled{10} + \textcircled{n} + \textcircled{\alpha} + \\textcircled{2}",
-        r"\textbf{\textsc{test}} + \textsc{p}_{i}",
+        r"a\\[1,5pt] & b\\[x,y] & c\\[v]d",
+        r"\dagger + \ddagger + \Tildex + \hdotsfor{3} + \poundsign + \textscript{p}",
+        r"\\dag + \\ddag + \\textsc{A} + \\pounds",
+        r"\left[ a { b \right.",
+        r"\left[ a_{i} \right.",
     ],
 )
 def test_pp_preserves_spacing_and_ambiguous_arguments(source: str) -> None:
-    """保留行距、嵌套参数、转义和仅由预览处理的命令。"""
+    """保留行距、嵌套参数、转义、同前缀命令和歧义配对。"""
     assert mfr_utils.fix_pp_formulanet_latex(source) == source

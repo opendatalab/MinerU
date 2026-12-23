@@ -4,6 +4,9 @@ from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass
 
+# 长周期检测最多需要四次拷贝和一个检查间隔，Torch 与 ONNX 共用回看长度。
+REPEAT_HISTORY = 1024
+
 _SINGLE_CHAR_DELIMITERS = frozenset("()[]|/.<>⌊⌋⌈⌉⟨⟩⟮⟯⎰⎱")
 _CONTROL_SYMBOL_DELIMITERS = frozenset({r"\{", r"\}", r"\|"})
 _CONTROL_WORD_DELIMITERS = frozenset({
@@ -18,6 +21,16 @@ _DELIMITERS = _SINGLE_CHAR_DELIMITERS | _CONTROL_SYMBOL_DELIMITERS | _CONTROL_WO
 _DELIMITER_TOKEN = re.compile(r"\\[A-Za-z]+|\\.|.", re.DOTALL)
 _DELIMITER_COMMAND = re.compile(r"\\(?:left|right|middle)(?![A-Za-z])")
 _CIRCLED_SYMBOLS = str.maketrans("0123456789<>=+-", "⓪①②③④⑤⑥⑦⑧⑨⧀⧁⊜⊕⊖")
+_PP_COMMAND_REPLACEMENTS = {
+    r"\textell": r"\ell",
+    r"\dag": r"\dagger",
+    r"\ddag": r"\ddagger",
+    r"\Tilde": r"\tilde",
+    r"\hdots": r"\cdots",
+    r"\pounds": "£",
+    r"\textsc": "",  # 省略小型大写样式，保留原有参数分组。
+    r"\theequation": "{}",  # 独立公式没有文档计数器，保留模型输出的显式编号。
+}
 
 
 def _is_latex_letter(char: str) -> bool:
@@ -190,10 +203,13 @@ def fix_left_right_pairs(latex_formula: str) -> str:
             close_positions[idx] = right_pos
             continue
         target = find_group_end(latex_formula, pair.left_pos, pair.left_depth)
-        if target == -1 and not pair.crosses_alignment:
+        # 顶层左命令没有可迁移到的组尾。仅在空右定界符落入内层、分组已闭合时原地降级。
+        null_right = right_has_delim and latex_formula[right_end - 1] == "."
+        nested_null = pair.left_depth == 0 and right_depth > 0 and null_right and not brace_stack
+        if target == -1 and not pair.crosses_alignment and not nested_null:
             continue
         has_script = _has_following_script(latex_formula, right_end)
-        if pair.crosses_alignment or (has_script and right_has_delim and latex_formula[right_end - 1] != "."):
+        if nested_null or pair.crosses_alignment or (has_script and right_has_delim and not null_right):
             strip_command(pair.left_pos, r"\left", pair.left_end, pair.left_has_delim)
             strip_command(right_pos, r"\right", right_end, right_has_delim)
             for pos, end, has_delim in middle_spans.get(idx, ()):
@@ -385,25 +401,26 @@ def fix_pp_formulanet_latex(s: str) -> str:
     s = s.replace(r"\textcircled{c}", "⊙")
     # 只转换有对应圈号的单字符，保留多字符和宏参数。
     s = re.sub(r"(?<!\\)\\textcircled\s*\{\s*([0-9<>=+-])\s*\}", lambda m: m[1].translate(_CIRCLED_SYMBOLS), s)
-    # 仅替换完整命令。独立公式没有文档计数器，用空组占位，保留模型输出的显式编号。
-    s = re.sub(r"(?<!\\)\\textell(?![A-Za-z])", r"\\ell", s)
-    s = re.sub(r"(?<!\\)\\theequation(?![A-Za-z])", "{}", s)
+    # 先跳过成对的换行反斜线，再按完整控制词转换，预览和导出共用同一份 LaTeX。
+    s = re.sub(r"\\\\|\\[A-Za-z]+", lambda m: _PP_COMMAND_REPLACEMENTS.get(m[0], m[0]), s)
     # 只合并被空白隔开的相同上下标标记或定界符尺寸命令。
     s = re.sub(r"(?<!\\)([_^]|\\[bB]igg?)\s+\1(?![A-Za-z])", r"\1", s)
     # 连续同类脚标用空底符分开，不猜测两组脚标的数学关系。
     s = re.sub(r"(?<!\\)([_^])(\s*\{[^{}]*\}\s*)(?=\1\s*\{)", r"\1\2{}", s)
     # 换行后仅隔开带明显数学结构的方括号，保留 [3pt] 等可选行距。
     s = re.sub(r"(?<!\\)\\\\(?=\[[^\[\]\n()_^=;]*[()_^=;][^\[\]\n]*\])", r"\\\\{}", s)
+    # 分段函数首列只有 [v] 或 [-1,+1] 时，用后续分列符确认它是公式内容。
+    s = re.sub(r"(?<!\\)\\\\(?=\[\s*(?:[a-zA-Z]|[+-]?\d+\s*,\s*[+-]?\d+)\s*\]\s*,?\s*&)", r"\\\\{}", s)
     return _apply_shared_latex_repairs(_repair_alignment_braces(s), fix_delimiter=False)
 
 
 def has_repeating_tail(row: list[int]) -> bool:
-    """检查 Plus-M 最近三段已确认的词元，识别中途出现的长周期和夹杂少量变化的密集复读。"""
+    """检查 Plus-M 已确认的词元，识别中途出现的长周期和夹杂少量变化的密集复读。"""
     # 紧凑词表中 28 是 &。稀疏矩阵会连续输出相同的零元素，仍在分列时保留原有判断。
     if len(row) < 768 or 28 in row[-128:]:
         return False
     tail = row[-256:]
-    previous, current = set(row[:-256]), set(tail)
+    previous, current = set(row[-768:-256]), set(tail)
     if not current <= previous:
         return False
     # 词元种类至少减半，且同一段 8 个词元在尾窗中出现至少 16 次。
@@ -412,9 +429,18 @@ def has_repeating_tail(row: list[int]) -> bool:
         # 单个模板高频出现时，下标仍可能逐项递增，要求整个尾窗的片段也足够集中。
         if len(counts) <= 128 and max(counts.values()) >= 16:
             return True
-    # 短周期已有专门保护。较长周期须连续覆盖 512 步，且更早一段并非同样的周期。
-    recent = row[-512:]
-    return any(recent[p:] == recent[:-p] and row[p:] != row[:-p] for p in range(33, 129))
+    # 连续重复至少 512 步且覆盖四个完整周期。再回看一个检查间隔，避免刚错过检查点就丢失前缀。
+    for period in range(33, 192):
+        if row[-1] != row[-1 - period]:
+            continue
+        span = max(512, 4 * period)
+        recent = row[-span:]
+        if recent[period:] != recent[:-period]:
+            continue
+        history = row[-(span + 256) :]
+        if history[period:] != history[:-period]:
+            return True
+    return False
 
 
 def largest_power_of_two_leq(value: int) -> int:

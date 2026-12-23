@@ -224,7 +224,7 @@ def test_repeated_matrix_cells_keep_advancing() -> None:
                     value = i + j if varied and min(i, j) >= n // 2 else int(i == j)
                     ids.extend(38 + int(digit) for digit in str(value))
             for end in range(512, len(ids), 256):
-                history = torch.tensor([ids[max(0, end - 768) : end]])
+                history = torch.tensor([ids[max(0, end - 1024) : end]])
                 assert _repeating_rows(history, 2, 1) == []
 
 
@@ -238,6 +238,31 @@ def test_long_cycle_requires_a_sustained_change_after_the_prefix() -> None:
     eos = row.clone()
     eos[-1] = 2
     assert _repeating_rows(torch.stack([row, progressing, eos]), 2, 1) == [0]
+
+
+@pytest.mark.parametrize("period", [129, 143, 155, 191])
+def test_longer_cycle_requires_four_copies_and_a_distinct_prefix(period: int) -> None:
+    """长分式需完整复写四次，保护少一个词、整窗同周期和仍在分列的公式。"""
+    from mineru.model._internal.pytorchocr.modeling.heads.rec_ppformulanet_head import _repeating_rows
+
+    repeated = (torch.arange(768) % period) + 50
+    row = repeated.clone()
+    row[: -4 * period] = 300
+    shorter = row.clone()
+    shorter[-4 * period] = 300
+    matrix = row.clone()
+    matrix[matrix == row[-1]] = 28
+    assert _repeating_rows(torch.stack([row, shorter, repeated, matrix]), 2, 1) == [0]
+
+
+def test_staged_decode_catches_long_cycle_between_checkpoints() -> None:
+    """第 769 步才凑满四次，下一检查点仍能看见复读开始前的内容。"""
+    plan = _plan(1)
+    cycle = torch.randint(3, 28, (155,), generator=torch.Generator().manual_seed(7))
+    plan[0, 149:] = cycle.repeat(16)[: 2560 - 149]
+    output, _, _ = _decode(plan)
+    assert torch.equal(output[0, 1:1024], plan[0, :1023])
+    assert output[0, 1024] == 2
 
 
 def test_dense_tail_preserves_sparse_matrix_and_new_terms() -> None:

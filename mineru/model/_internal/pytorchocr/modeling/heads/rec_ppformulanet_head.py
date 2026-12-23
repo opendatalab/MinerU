@@ -24,7 +24,7 @@ from typing import Optional, Tuple, Union, List, Dict, Any
 from dataclasses import dataclass, fields, is_dataclass
 
 from sympy import totient
-from .....mfr.utils import has_repeating_tail
+from .....mfr.utils import REPEAT_HISTORY, has_repeating_tail
 from .generation_cache import GrowingLayerCache
 
 from .rec_unimernet_head import (
@@ -53,7 +53,7 @@ def _repeating_phrases(row: list[int]) -> bool:
         """保留 token 边界，按不同起点统计重叠的连续片段。"""
         return set(zip(*(part[i:] for i in range(width))))
 
-    previous = row[:-_REPEAT_WINDOW]
+    previous = row[-3 * _REPEAT_WINDOW : -_REPEAT_WINDOW]
     prior = previous[-_REPEAT_WINDOW:]
     first = phrases(prior)
     second = phrases(row[-_REPEAT_WINDOW:])
@@ -1227,7 +1227,7 @@ class PPFormulaNet_Head(UniMERNetHead):
                 tokens[:, n].masked_fill_(segment.finished[:, 0] > n, self.eos_token_id)
                 segment.finished.clamp_max_(n)
             elif n >= _TAIL_INTERVAL and n % _REPEAT_WINDOW == 0:
-                history = tokens[:, max(1, n + 1 - 3 * _REPEAT_WINDOW) : n + 1]
+                history = tokens[:, max(1, n + 1 - REPEAT_HISTORY) : n + 1]
                 repeated = _repeating_rows(history, self.eos_token_id, self.pad_token_id)
                 if repeated:
                     tokens[repeated, n] = self.eos_token_id
@@ -1293,8 +1293,8 @@ class PPFormulaNet_Head(UniMERNetHead):
             written += step
             completed_rounds = index + 1
             if staged and completed_rounds >= _TAIL_INTERVAL and completed_rounds % _REPEAT_WINDOW == 0:
-                # 跳过起始符，最多回看两段历史。沿用原有同步点和 EOS 缩批逻辑。
-                history = tokens[:, max(1, written - 3 * _REPEAT_WINDOW) : written]
+                # 跳过起始符，沿用原有同步点和 EOS 缩批逻辑。
+                history = tokens[:, max(1, written - REPEAT_HISTORY) : written]
                 repeated = _repeating_rows(history, self.eos_token_id, self.pad_token_id)
                 if repeated:
                     next_ids[repeated, 0] = self.eos_token_id
