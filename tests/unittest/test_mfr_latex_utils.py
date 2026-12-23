@@ -112,6 +112,23 @@ def test_cross_group_relocation(source: str, expected: str) -> None:
     assert mfr_utils.fix_left_right_pairs(source) == expected
 
 
+def test_pp_degrades_only_delimiters_split_across_alignment_cells() -> None:
+    """验证跨列的伸缩括号原地降级，保留第二行同一列内的合法配对。"""
+    first = r"{ h \left( | a _ { n } \rangle } & { { } \Big | | s _ { N } \rangle \right) \leq }"
+    fixed = r"{ h ( | a _ { n } \rangle } & { { } \Big | | s _ { N } \rangle ) \leq }"
+    rest = r" \\ { h } & { { } \left( x \right) . } \\ \end{aligned}"
+    expected = r"\begin{aligned} " + fixed + rest
+
+    assert mfr_utils.fix_pp_formulanet_latex(r"\begin{aligned} " + first + rest) == expected
+    assert mfr_utils.fix_pp_formulanet_latex(expected) == expected
+
+
+def test_pp_preserves_delimiters_around_matrix() -> None:
+    """验证矩阵内部的列分隔符不影响包裹整个矩阵的伸缩括号。"""
+    source = r"\frac{\left(\begin{matrix}{a} & {b}\end{matrix}\right)}{2}"
+    assert mfr_utils.fix_pp_formulanet_latex(source) == source
+
+
 @pytest.mark.parametrize(("opening", "closing"), [
     (r"\{", r"\}"), (r"\langle", r"\rangle"), ("(", " )"), (".", " ."),
     ("⌊", "⌋"), ("⟮", "⟯"), ("⎰", "⎱"), (r"\uarr", r"\darr"),

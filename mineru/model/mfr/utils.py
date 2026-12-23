@@ -123,6 +123,7 @@ class _DelimiterPair:
     left_depth: int
     parent_idx: int | None
     right: tuple[int, int, int, bool] | None = None
+    crosses_alignment: bool = False
 
 
 def fix_left_right_pairs(latex_formula: str) -> str:
@@ -150,6 +151,11 @@ def fix_left_right_pairs(latex_formula: str) -> str:
             brace_stack.append(i)
         elif char == "}" and brace_stack and not is_escaped(latex_formula, i):
             brace_stack.pop()
+        elif char == "&" and left_stack and not is_escaped(latex_formula, i):
+            # 列分隔处左定界符所在组已闭合，即使下一列深度相同也不能配对。
+            for idx in left_stack:
+                if pairs[idx].left_depth > len(brace_stack):
+                    pairs[idx].crosses_alignment = True
         i += 1
 
     close_positions: list[int | None] = [None] * len(pairs)
@@ -169,12 +175,22 @@ def fix_left_right_pairs(latex_formula: str) -> str:
         if pair.right is None:
             continue
         right_pos, right_end, right_depth, right_has_delim = pair.right
-        if pair.left_depth == right_depth:
+        if pair.left_depth == right_depth and not pair.crosses_alignment:
             close_positions[idx] = right_pos
             continue
         target = find_group_end(latex_formula, pair.left_pos, pair.left_depth)
         if target == -1:
             continue
+        has_script = _has_following_script(latex_formula, right_end)
+        if pair.crosses_alignment or (has_script and right_has_delim and latex_formula[right_end - 1] != "."):
+            strip_command(pair.left_pos, r"\left", pair.left_end, pair.left_has_delim)
+            strip_command(right_pos, r"\right", right_end, right_has_delim)
+            for pos, end, has_delim in middle_spans.get(idx, ()):
+                strip_command(pos, r"\middle", end, has_delim)
+            continue
+        if has_script:
+            empty_base_positions.add(right_pos)
+
         ancestor = pair.parent_idx
         while ancestor is not None:
             anc_close = close_positions[ancestor]
@@ -191,15 +207,6 @@ def fix_left_right_pairs(latex_formula: str) -> str:
                 if later.left_pos > right_pos and later.left_depth == pair.left_depth:
                     target = later.left_pos
                     break
-
-        if _has_following_script(latex_formula, right_end):
-            if right_has_delim and latex_formula[right_end - 1] != ".":
-                strip_command(pair.left_pos, r"\left", pair.left_end, pair.left_has_delim)
-                strip_command(right_pos, r"\right", right_end, right_has_delim)
-                for pos, end, has_delim in middle_spans.get(idx, ()):
-                    strip_command(pos, r"\middle", end, has_delim)
-                continue
-            empty_base_positions.add(right_pos)
 
         adjustments.append((right_pos, right_end, target))
         close_positions[idx] = target
