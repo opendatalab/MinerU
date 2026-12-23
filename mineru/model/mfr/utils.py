@@ -23,7 +23,18 @@ _DELIMITER_TOKEN = re.compile(r"\\[A-Za-z]+|\\.|.", re.DOTALL)
 _DELIMITER_COMMAND = re.compile(r"\\(?:left|right|middle)(?![A-Za-z])")
 # 遇到逐字文本、注释或宏定义时，源码中的花括号不一定对应最终的分组边界。
 _TEX_GROUP_EXCEPTIONS = (r"\verb", "%", "def", "command")
-_CIRCLED_SYMBOLS = str.maketrans("0123456789<>=+-", "⓪①②③④⑤⑥⑦⑧⑨⧀⧁⊜⊕⊖")
+_CIRCLED_SYMBOLS: dict[str, str] = {
+    "0": "⓪",
+    **{str(i + 1): chr(ord("①") + i) for i in range(20)},
+    **{chr(ord("A") + i): chr(ord("Ⓐ") + i) for i in range(26)},
+    **{chr(ord("a") + i): chr(ord("ⓐ") + i) for i in range(26)},
+    "c": "⊙",  # 保留 PP-FormulaNet 对圆心符号的既有映射。
+    "<": "⧀",
+    ">": "⧁",
+    "=": "⊜",
+    "+": "⊕",
+    "-": "⊖",
+}
 _PP_COMMAND_REPLACEMENTS = {
     r"\textell": r"\ell",
     r"\dag": r"\dagger",
@@ -31,6 +42,7 @@ _PP_COMMAND_REPLACEMENTS = {
     r"\Tilde": r"\tilde",
     r"\hdots": r"\cdots",
     r"\pounds": "£",
+    r"\textcent": "¢",
     r"\copyright": "©",
     # 离线 MathJax 不提供的符号与重音命令，优先保留原符号。
     r"\P": "¶",
@@ -53,8 +65,8 @@ _PP_COMMAND_REPLACEMENTS = {
     r"\llangle": r"\langle\!\langle",
     r"\rrangle": r"\rangle\!\rangle",
     r"\textellipsis": "…",
-    r"\textquotedblleft": r"\unicode{x201C}",
-    r"\textquotedblright": r"\unicode{x201D}",
+    r"\textquotedblleft": "“",
+    r"\textquotedblright": "”",
     r"\slash": "/",
     # 公式编号保留原文，纯排版修饰可退化为空白或默认样式。
     r"\eqno": r"\quad",
@@ -426,7 +438,7 @@ def remove_up_commands(s: str) -> str:
 def remove_unsupported_commands(s: str) -> str:
     """只清理完整命令，避免截断 sideset 等合法命令。"""
     return re.sub(
-        r"\\(?:lefteqn|boldmath|ensuremath|centering|textsubscript|sides|textsl|textcent|emph|protect|null)(?![a-zA-Z])",
+        r"\\(?:lefteqn|boldmath|ensuremath|centering|textsubscript|sides|textsl|emph|protect|null)(?![a-zA-Z])",
         "",
         s,
     )
@@ -499,10 +511,13 @@ def fix_pp_formulanet_latex(s: str) -> str:
     # 逐字内容中的反斜线和括号都是原文，整式保留以免改写字面命令。
     if r"\verb" in s:
         return s
-    s = s.replace(r"\textcircled{c}", "⊙")
-    # 优先使用有对应圈号的单字符，其他带圈参数交给 MathJax 的 enclose。
-    s = re.sub(r"(?<!\\)\\textcircled\s*\{\s*([0-9<>=+-])\s*\}", lambda m: m[1].translate(_CIRCLED_SYMBOLS), s)
-    s = re.sub(r"(?<!\\)\\(?:text)?circled(?=\s*\{)", r"\\enclose{circle}", s)
+    # 先跳过成对换行反斜线，优先转带圈 Unicode；其余移除宏名保留分组，避免 MathJax 报错或引入 \enclose。
+    s = re.sub(
+        r"\\\\|\\(?:text)?circled\s*\{\s*([0-9]{1,2}|[A-Za-z<>=+-])\s*\}",
+        lambda m: m[0] if m[0] == r"\\" else _CIRCLED_SYMBOLS.get(m[1], m[0]),
+        s,
+    )
+    s = re.sub(r"\\\\|\\(?:text)?circled(?=\s*\{)", lambda m: m[0] if m[0] == r"\\" else "", s)
     # 先跳过成对的换行反斜线，再按完整控制词转换，预览和导出共用同一份 LaTeX。
     s = re.sub(r"\\\\|\\[A-Za-z]+|\\/", lambda m: _PP_COMMAND_REPLACEMENTS.get(m[0], m[0]), s)
     # 拆开粘连的大写变量、双字母乘积或微分，保留 infty、supset 等完整命令。

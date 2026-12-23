@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from string import ascii_letters
 from types import SimpleNamespace
 
@@ -312,10 +313,40 @@ def test_pp_preserves_spacing_and_ambiguous_arguments(source: str) -> None:
 @pytest.mark.parametrize(
     ("source", "expected"),
     [
+        (r"\textcircled{20}", "⑳"),
+        (r"\textcircled{A}", "Ⓐ"),
+        (r"\circled{Z}+\circled{a}+\circled{z}", "Ⓩ+ⓐ+ⓩ"),
+        (r"\textcircled{c}+\circled{c}", "⊙+⊙"),
+        (r"\begin{aligned}x&=1\\\textcircled{c}y&=2\end{aligned}", r"\begin{aligned}x&=1\\⊙y&=2\end{aligned}"),
+        (r"\circled{\Delta}", r"{\Delta}"),
+        (r"\circled{21}", r"{21}"),
+        (r"\\textcircled{c}", r"\\textcircled{c}"),
+        (r"\textquotedblleft x\textquotedblright", "“ x”"),
+        (r"\text{\textquotedblleft yes\textquotedblright}", r"\text{“ yes”}"),
+        (r"\textcent", "¢"),
+        (r"\text{H\textsubscript{2}O}", r"\text{H{2}O}"),
+        (r"x\textsubscript{a_{i}}", r"x{a_{i}}"),
+        (r"x\textsubscript 2", "x 2"),
+    ],
+)
+def test_mfr_portable_text_commands(source: str, expected: str) -> None:
+    """验证文本命令不引入 MathJax 专用宏，且经过完整后处理后保持幂等。"""
+    from mineru.model.mfr.post_process import post_process_formula
+
+    fixed = mfr_utils.fix_pp_formulanet_latex(source)
+    assert fixed == expected
+    assert not re.search(r"(?<!\\)\\(?:enclose|unicode|textcircled)\b", fixed)
+    assert post_process_formula(source) == expected
+    assert post_process_formula(expected) == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
         (r"\P \slash \textmu \textlangle x \textrangle \textless \textbar", "¶ / µ ⟨ x ⟩ < |"),
         (
             r"\textcircled{10}+\circled{n}+\textcircled{\Delta}",
-            r"\enclose{circle}{10}+\enclose{circle}{n}+\enclose{circle}{\Delta}",
+            r"⑩+ⓝ+{\Delta}",
         ),
         (r"\int\displaylimits_0^1 x\eqno (1)", r"\int_0^1 x\quad (1)"),
         (r"\textbf{\em I} + \normalfont x", r"\textbf{ I} +  x"),
