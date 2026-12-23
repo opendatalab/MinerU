@@ -1,5 +1,6 @@
 """覆盖 Basic 在不同类型表格上的实际调用预算和新版双跑复核。"""
 
+from itertools import pairwise
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -47,6 +48,42 @@ def test_line_gate_uses_grid_and_rejects_an_empty_background() -> None:
     page[::60] = 0
     page[:, ::60] = 0
     assert first_choice(LineMap.prepare(page, np.empty((0, 4, 2))), 18)[0] == "UNet"
+
+
+def test_padded_frame_does_not_veto_lynx_grid() -> None:
+    """复现 demo2 第四页，首行从裁图顶部开始，外框两行像素恰好落在内缩区。"""
+    rgb = np.full((247, 608, 3), 255, np.uint8)
+    rgb[[8, 9, 34, 35, 39, 40, 243, 244], 7:606] = 0
+    rgb[8:245, [7, 111, 517, 605]] = 0
+    ocr = np.array([[[17, 6], [99, 6], [99, 33], [17, 33]]])
+    rows = [0, 36, 64, 88, 116, 143, 166, 191, 216, 247]
+    cols = [0, 111, 517, 608]
+    grid = np.array([[[x, y], [r, y], [r, b], [x, b]] for y, b in pairwise(rows) for x, r in pairwise(cols)])
+    lines = LineMap.prepare(rgb).with_ocr(ocr)
+    assert first_choice(lines, 25)[0] == "UNet"
+    assert lines.margin == 8
+    through = lines.conflict(grid)
+    assert through < 0.15
+    assert choose("UNet", Evidence(19, 0.08, 0.118, 2 / 19), Evidence(27, 0, 0.071, 2 / 27, through), 25) == "LynxTSR"
+
+
+@pytest.mark.parametrize("axis", [0, 1])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_conflict_preserves_inner_rule_near_edge(axis: int, reverse: bool) -> None:
+    """四边留白后的外框不算穿线，但同一边缘区域内的第二条线及文字后的首条线都要计入。"""
+    rgb = np.full((400, 400, 3), 255, np.uint8)
+    side = np.swapaxes(rgb, 0, axis)
+    if reverse:
+        side = side[::-1]
+    grid = np.array([[[0, 0], [400, 0], [400, 400], [0, 400]]])
+    ocr = np.array([[[40, 40], [80, 40], [80, 60], [40, 60]]])
+    side[6:8] = 0
+    assert LineMap.prepare(rgb, ocr).conflict(grid) == 0
+    side[13] = 0
+    assert LineMap.prepare(rgb, ocr).conflict(grid) > 0.9
+    side[6:8] = 255
+    side[2:9, 40:48] = 0
+    assert LineMap.prepare(rgb, ocr).conflict(grid) > 0.9
 
 
 @pytest.mark.parametrize(("count", "expected"), [(12, "UNet"), (13, "LynxTSR")])
