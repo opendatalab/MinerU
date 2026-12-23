@@ -15,6 +15,7 @@
 | 配置、设备与模型 | [配置](config.md)、[档位](tiers.md)、[ONNX 设备](onnx-device.md)、[模型资产](model-assets.md)、[硬件报告](cli/mineru-kit-hardware.md) |
 | 页码与元数据 | [页范围](page-ranges.md)、[命名](page-naming.md)、[元数据](metadata.md) |
 | 运行时与观测 | [原生异步运行时](../native-async-analysis.md)、[错误边界](errors.md)、[Telemetry](telemetry-minimum.md) |
+| 需求评审与验收 | [需求、设计与修复审阅指南](review-guide.md) |
 | 决策与后续工作 | [ADR](decisions/README.md)、[当前待办](backlog.md) |
 
 ## 文档状态
