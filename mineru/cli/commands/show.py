@@ -107,7 +107,7 @@ def _render_file_info(data: FileInfoResponse) -> Table | str:
 
     table = Table(title=t("File Info: {name}", name=data.file.filename or "?"))
     table.add_column(t("Field"), style="cyan")
-    table.add_column(t("Value"), style="green")
+    table.add_column(t("Value"), style="green", overflow="fold")
     table.add_row(t("Path"), data.file.path or "?")
     table.add_row(t("Type"), data.file.ext or "?")
     table.add_row(t("Size"), _format_info_bytes(data.file.size_bytes))
@@ -136,7 +136,7 @@ def _format_info_bytes(n: int | None) -> str:
 def _render_doc_info(data: DocInfo) -> Table:
     table = Table(title=t("Doc {short_id}", short_id=data.short_id))
     table.add_column(t("Field"), style="cyan")
-    table.add_column(t("Value"), style="green")
+    table.add_column(t("Value"), style="green", overflow="fold")
     table.add_row(t("SHA-256"), data.sha256)
     table.add_row(t("Type"), data.file_type or "-")
     table.add_row(t("Title"), data.title or "-")

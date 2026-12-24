@@ -179,7 +179,7 @@ def _render_exclude_rules(data: ExcludeRuleListResponse) -> Table | str:
         return t("No exclude rules configured.")
     table = Table(title=t("Exclude Rules"))
     table.add_column(t("ID"), justify="right")
-    table.add_column(t("Pattern"), style="cyan")
+    table.add_column(t("Pattern"), style="cyan", overflow="fold")
     table.add_column(t("Priority"), justify="right")
     for rule in data.rules:
         table.add_row(str(rule.id), rule.pattern, str(rule.priority))
@@ -201,7 +201,7 @@ def _render_parsing_rules(data: ParsingRuleListResponse) -> Table | str:
         return t("No parsing rules configured.")
     table = Table(title=t("Parsing Rules"))
     table.add_column(t("ID"), justify="right")
-    table.add_column(t("Pattern"), style="cyan")
+    table.add_column(t("Pattern"), style="cyan", overflow="fold")
     table.add_column(t("Tier"))
     table.add_column(t("Pages"))
     table.add_column(t("Remote"))

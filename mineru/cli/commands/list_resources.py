@@ -114,7 +114,7 @@ def _render_list_scans(data: ScanListResponse) -> Table | str:
     table.add_column(t("ID"), justify="right")
     table.add_column(t("Status"), style="green")
     table.add_column(t("Kind"), style="cyan")
-    table.add_column(t("Path"))
+    table.add_column(t("Path"), overflow="fold")
     table.add_column(t("Seen"), justify="right")
     table.add_column(t("Refreshed"), justify="right")
     table.add_column(t("Errors"), justify="right")
@@ -136,7 +136,7 @@ def _render_list_files(data: ListFilesResponse) -> Table | str:
         return t("No files found.")
     table = Table(title=t("Files ({total} total)", total=data.total))
     table.add_column(t("Status"), style="green")
-    table.add_column(t("Path"))
+    table.add_column(t("Path"), overflow="fold")
     table.add_column(t("Ext"), style="cyan")
     table.add_column(t("Doc ID"))
     for item in data.files:

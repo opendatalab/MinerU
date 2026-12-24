@@ -90,7 +90,7 @@ def _render_watch_list(data: WatchListResponse) -> Table | str:
         return t("No watches configured.")
     table = Table(title=t("Watches"))
     table.add_column(t("ID"), justify="right")
-    table.add_column(t("Path"), style="cyan")
+    table.add_column(t("Path"), style="cyan", overflow="fold")
     table.add_column(t("Status"), style="green")
     table.add_column(t("Removable"))
     table.add_column(t("Label"))
