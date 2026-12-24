@@ -2,6 +2,16 @@
 
 This document records the release history of MinerU, including major capability changes, compatibility updates, and notable fixes.
 
+## 4.5.1
+
+Improved PDF layout recognition in the Advanced tier.
+
+- **Headings.** When parsing the PDF text layer, MinerU checks the visible text and position of each page header fragment before merging fragments that form a heading.
+- **Footnotes.** In both text-layer and OCR modes, MinerU can identify footnotes misclassified as body text in the lower half of a page, including continuation lines in the same column. The reading order stays intact.
+- **Tables.** OCR mode preserves the table structure recognized by the vision-language model, so tables such as name lists and two-column glossaries retain their rows and columns.
+
+[Full changes](https://github.com/opendatalab/MinerU/compare/mineru-4.5.0-released...mineru-4.5.1-released)
+
 ## 4.5.0
 
 ### Scans, photos, and wide foldouts
