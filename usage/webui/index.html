@@ -1618,8 +1618,9 @@
 
 
 <div><h1 id="parse-and-review-documents-in-the-webui">Parse and review documents in the WebUI<a class="headerlink" href="#parse-and-review-documents-in-the-webui" title="Permanent link">¶</a></h1>
-<p>Open the <a href="../../demo/">Live Demo</a> (ModelScope or Hugging Face), or install MinerU and start the local interface from a terminal.</p>
-<div class="highlight"><pre><span></span><code>mineru-kit<span class="w"> </span>webui
+<p>Open the <a href="../../demo/">Live Demo</a> (ModelScope or Hugging Face), or install the WebUI extra and start the local interface from a terminal.</p>
+<div class="highlight"><pre><span></span><code>uv<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>-U<span class="w"> </span><span class="s2">"mineru[webui]&gt;=4.0,&lt;5"</span>
+mineru-kit<span class="w"> </span>webui
 </code></pre></div>
 <p>Open the address printed in the terminal.</p>
 <details class="note">
@@ -1644,6 +1645,7 @@ the web UI and its Gradio API together. The CLI option takes precedence.
 <figcaption>Pages 3–4 of this six-page PDF are selected for conversion. The preview is showing page 4.</figcaption>
 </figure>
 <h2 id="source-tracing">Compare results with the source<a class="headerlink" href="#source-tracing" title="Permanent link">¶</a></h2>
+<p>Preview DOC/DOCX, PPT/PPTX, XLS/XLSX, ODT, ODS, ODP and RTF files, and switch sheets in workbooks. The WebUI includes the Office reader and the assets for Markdown equations, code highlighting and flowcharts. These previews work without a CDN. Complex layouts and symbols in legacy Office files may differ from the original.</p>
 <p>Open the <strong>Markdown</strong> tab to review the formatted result. Use <strong>Contents</strong> to jump to a heading. For PDFs and images, click a region in the source to highlight its parsed content. Click a paragraph, heading, formula, or figure with a source location to return to that region. For a paragraph or table merged across pages, use <strong>Source page</strong> to switch between its source pages.</p>
 <p>Region boxes are drawn over the source preview. Even after parsing a selection, you can still browse the full PDF using its original page numbers.</p>
 <figure class="mineru-figure">
@@ -1817,7 +1819,7 @@ the web UI and its Gradio API together. The CLI option takes precedence.
       
     
   
-  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85172, "forks": 7010, "version": "mineru-4.4.6-released", "updated_at": "2026-12-14T05:07:44Z"}</script>
+  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85652, "forks": 7036, "version": "mineru-4.4.6-released", "updated_at": "2026-12-24T09:19:55Z"}</script>
   <script src="../../javascripts/repo-stats.js" defer></script>
 
   </body>

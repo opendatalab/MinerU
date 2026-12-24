@@ -1541,8 +1541,13 @@
 </code></pre></div>
 <h2 id="_2">路由与执行<a class="headerlink" href="#_2" title="Permanent link">¶</a></h2>
 <p>本地路径读取后按文件类型进入 <code>doc_analyze()</code> / <code>aio_doc_analyze()</code>。
-图片先转为 PDF；PDF 支持 <a href="../../page-ranges/">页范围</a>，非 PDF 输入的非空页范围报错。
-原生 Office、HTML/MHTML、CSV/TSV、EPUB、OFD 由 DocVortex 解析并记录实际 Flash/txt 元数据。
+图片先转为 PDF。PDF 支持 <a href="../../page-ranges/">页范围</a>，非 PDF 输入的非空页范围报错。
+启用自动分页时，支持横向分页的 DocVortex 会检查宽幅图片中的重复竖线、虚线和分色边界。
+识别出至少三个独立折面后，按画面从左到右生成页面。仅有栏间留白或一条中缝时保持整页。
+折页计划采用 <code>axis="x"</code>，切点对应转正后的图片横坐标。设置 <code>MINERU_LONG_PAGE_PAGINATION=off</code> 可关闭自动分页。</p>
+<p>Standard OCR 对明显缩小的宽幅单图，优先从验证过的整页图像中裁取小正文框，保留版面和页码。
+已经纠偏、无法确认原图坐标或超过像素预算时，继续使用页面渲染图。</p>
+<p>原生 Office、HTML/MHTML、CSV/TSV、EPUB、OFD 由 DocVortex 解析并记录实际 Flash/txt 元数据。
 直接 Python parser 的有效 tier 参数不改变这些原生路径；CLI 单文件对显式质量档位另有校验，见 <a href="../tiers-errors/">档位边界</a>。</p>
 <p>Flash PDF 的 <code>auto</code> 会分类，<code>txt</code> 直接走原生解析，<code>ocr</code> 走 Flash OCR；不会在显式 txt 后追加 OCR 回退。
 Basic/Standard/Advanced 的 effort 分别为 medium/high/xhigh。</p>
@@ -1669,7 +1674,7 @@ Basic/Standard/Advanced 的 effort 分别为 medium/high/xhigh。</p>
       
     
   
-  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85172, "forks": 7010, "version": "mineru-4.4.6-released", "updated_at": "2026-12-14T05:07:44Z"}</script>
+  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85652, "forks": 7036, "version": "mineru-4.4.6-released", "updated_at": "2026-12-24T09:19:55Z"}</script>
   <script src="../../../../javascripts/repo-stats.js" defer></script>
 
   </body>

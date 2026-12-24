@@ -1505,6 +1505,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#pdf" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        PDF 段内小图的页内引用
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -1726,6 +1737,15 @@ Span；形成递归容器后，其 <code>content</code> 改为子 block 列表�
 </ul>
 <p><code>&amp;</code>、<code>&lt;</code>、<code>&gt;</code>、实体外观、Unicode 与完整 <code>&lt;eq&gt;</code>/<code>&lt;script&gt;</code> 字面量在
 TextSpan 中保持原文。renderer 在目标格式边界执行转义，不反向解析这些字符串。</p>
+<h3 id="pdf">PDF 段内小图的页内引用<a class="headerlink" href="#pdf" title="Permanent link">¶</a></h3>
+<p>当 MinerU 能从文字片段的位置确认段内小图的插入点时，可复制的正文中会出现
+<code>[IMG-1]</code> 这样的 HyperlinkSpan。小图仍是独立的 <code>image</code> 块，编号放在
+<code>image_body</code> 前的 <code>image_caption</code> 中。已有图注或无法可靠定位时保留原结构。</p>
+<p>每个输出页从 <code>[IMG-1]</code> 开始，同页内按阅读顺序连续编号。链接与图注通过
+<code>url</code> 和 <code>anchor</code> 对应，不能仅凭显示编号跨页匹配。例如 <code>page_idx=4</code> 的首图使用
+<code>#mineru-inline-p5-img-1</code> 链接到同页的 <code>mineru-inline-p5-img-1</code>。
+对同一 PDF 使用 <code>page_range</code> 分批解析时保留映射后的页号。Doclib 将批内页号
+映射回源文档时同步更新引用。自行切成独立文件且未提供原页映射的输入各自编号。</p>
 <h2 id="inlinespan-block">使用 InlineSpan 的 block<a class="headerlink" href="#inlinespan-block" title="Permanent link">¶</a></h2>
 <p>以下叶子 block 的 <code>content</code> 为 <code>list[InlineSpan]</code>：</p>
 <ul>
@@ -1945,7 +1965,7 @@ IndexBlock</code>。</p>
       
     
   
-  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85172, "forks": 7010, "version": "mineru-4.4.6-released", "updated_at": "2026-12-14T05:07:44Z"}</script>
+  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85652, "forks": 7036, "version": "mineru-4.4.6-released", "updated_at": "2026-12-24T09:19:55Z"}</script>
   <script src="../../../../javascripts/repo-stats.js" defer></script>
 
   </body>

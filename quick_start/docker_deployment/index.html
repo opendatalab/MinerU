@@ -1657,10 +1657,11 @@
 <p>Run from a repository root containing the 4.x Dockerfile:</p>
 <div class="highlight"><pre><span></span><code>docker<span class="w"> </span>build<span class="w"> </span>-t<span class="w"> </span>mineru:4<span class="w"> </span>-f<span class="w"> </span>docker/global/Dockerfile<span class="w"> </span>.
 </code></pre></div>
-<p>The Dockerfile installs <code>mineru[torch]&gt;=4.0,&lt;5</code> and reuses the vLLM bundled with the base image. The default image uses vLLM 0.30.0 with CUDA 13.0. For CUDA 12.9, comment out the default <code>FROM</code> line and uncomment the <code>v0.29.0-cu129</code> line. Ensure the host driver supports the selected runtime.</p>
+<p>Both Dockerfiles use the vLLM 0.35.0 base image with Python 3.14 and CUDA 13.2.1. Check that the host NVIDIA driver supports this runtime. The build installs <code>mineru[torch,webui]&gt;=4.0,&lt;5</code> to include the WebUI and reuses the bundled vLLM.</p>
+<p>For legacy deployments that still require CUDA 12.9, use the <a href="https://github.com/opendatalab/MinerU/blob/mineru-4.4.6-released/docker/global/Dockerfile">MinerU 4.4.6 Dockerfile</a>, select <code>v0.29.0-cu129</code>, and pin the package to <code>mineru[torch]==4.4.6</code>.</p>
 <p>Build-time downloads explicitly select Torch small models and original vLLM weights. Runtime selection is also fixed with <code>MINERU_MODEL_SMALL_BACKEND=torch</code> and <code>MINERU_MODEL_VLM_ENGINE=vllm</code>. A build machine without a GPU can therefore prepare the correct weights, while inference still requires matching GPU hardware. The China Dockerfile uses ModelScope; the global version uses Hugging Face.</p>
 <h3 id="image-provenance-and-version-checks">Image provenance and version checks<a class="headerlink" href="#image-provenance-and-version-checks" title="Permanent link">¶</a></h3>
-<p>The image installs the package-index range <code>mineru[torch]&gt;=4.0,&lt;5</code>; it does <strong>not</strong> install the repository checkout used as the build context, and a version-range install is not locked by the image tag. Building from a development branch or patched checkout still produces a package-index image, and rebuilding the same tag later may install a different 4.x. Two paths cover the different needs:</p>
+<p>The image installs the package-index range <code>mineru[torch,webui]&gt;=4.0,&lt;5</code>; it does <strong>not</strong> install the repository checkout used as the build context, and a version-range install is not locked by the image tag. Building from a development branch or patched checkout still produces a package-index image, and rebuilding the same tag later may install a different 4.x. Two paths cover the different needs:</p>
 <table>
 <thead>
 <tr>
@@ -1672,7 +1673,7 @@
 <tbody>
 <tr>
 <td>Release image (<code>docker/global/Dockerfile</code>, <code>docker/china/Dockerfile</code>)</td>
-<td>Package-index range <code>mineru[torch]&gt;=4.0,&lt;5</code></td>
+<td>Package-index range <code>mineru[torch,webui]&gt;=4.0,&lt;5</code></td>
 <td>Production deployments</td>
 </tr>
 <tr>
@@ -1687,16 +1688,16 @@
 <span class="nv">MINERU_IMAGE_VERSION</span><span class="o">=</span><span class="k">$(</span>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>mineru:4<span class="w"> </span>python3<span class="w"> </span>-c<span class="w"> </span><span class="s1">'from mineru.version import __version__; print(__version__)'</span><span class="k">)</span>
 docker<span class="w"> </span>tag<span class="w"> </span>mineru:4<span class="w"> </span><span class="s2">"mineru:</span><span class="si">${</span><span class="nv">MINERU_IMAGE_VERSION</span><span class="si">}</span><span class="s2">"</span>
 </code></pre></div>
-<p>To pin MinerU, change <code>mineru[torch]&gt;=4.0,&lt;5</code> in the selected Dockerfile to an exact validated version, such as <code>mineru[torch]==4.1.2</code>, then rebuild and verify the installed version. Fully reproducible builds also require a pinned base-image digest and dependency resolution.</p>
+<p>To pin MinerU, change <code>mineru[torch,webui]&gt;=4.0,&lt;5</code> in the selected Dockerfile to an exact validated version, then rebuild and verify the installed version. Fully reproducible builds also require a pinned base-image digest and dependency resolution.</p>
 <p>To test a specific source revision, build the release image once, then install your checkout inside a <strong>source-debug container</strong>. It depends on the host mount and is not distributable:</p>
 <div class="highlight"><pre><span></span><code>docker<span class="w"> </span>run<span class="w"> </span>--gpus<span class="w"> </span>all<span class="w"> </span>--shm-size<span class="w"> </span>32g<span class="w"> </span>--ipc<span class="o">=</span>host<span class="w"> </span>-it<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-v<span class="w"> </span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">"</span>:/src<span class="w"> </span>mineru:4<span class="w"> </span>/bin/bash<span class="w"> </span>-c<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span><span class="s2">"python3 -m pip install -e '/src[torch]' &amp;&amp; mineru-kit parse /src/document.pdf -o /src/document.md"</span>
+<span class="w">  </span><span class="s2">"python3 -m pip install -e '/src[torch,webui]' -e /src/webui &amp;&amp; mineru-kit parse /src/document.pdf -o /src/document.md"</span>
 </code></pre></div>
 <p>A distributable source image instead copies the source at build time; keep the commit SHA in the tag:</p>
 <div class="highlight"><pre><span></span><code><span class="k">FROM</span><span class="w"> </span><span class="s">mineru:4</span>
 <span class="k">COPY</span><span class="w"> </span>.<span class="w"> </span>/src
-<span class="k">RUN</span><span class="w"> </span>python3<span class="w"> </span>-m<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span><span class="s2">"/src[torch]"</span>
+<span class="k">RUN</span><span class="w"> </span>python3<span class="w"> </span>-m<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span><span class="s2">"/src[torch,webui]"</span><span class="w"> </span>/src/webui
 </code></pre></div>
 <p>After replacing the installed package with a different source revision, re-check that the image's pre-downloaded models still satisfy it: <code>mineru-kit models verify --tier standard --small-backend torch --vlm-engine vllm</code> exits non-zero when model files are incomplete. <code>verify</code> is a file check, not an inference acceptance test.</p>
 <h2 id="interactive-container">Interactive container<a class="headerlink" href="#interactive-container" title="Permanent link">¶</a></h2>
@@ -1906,7 +1907,7 @@ docker<span class="w"> </span>compose<span class="w"> </span>-f<span class="w"> 
       
     
   
-  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85172, "forks": 7010, "version": "mineru-4.4.6-released", "updated_at": "2026-12-14T05:07:44Z"}</script>
+  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85652, "forks": 7036, "version": "mineru-4.4.6-released", "updated_at": "2026-12-24T09:19:55Z"}</script>
   <script src="../../javascripts/repo-stats.js" defer></script>
 
   </body>

@@ -1930,7 +1930,8 @@ mineru-kit<span class="w"> </span>hardware<span class="w"> </span>info<span clas
 </code></pre></div>
 <p>包装服务默认端口为 8003，接收 multipart 并通过 Tasks 调用上游；详见 <a href="../file_parse/">file-parse 接口</a>。</p>
 <h3 id="gradio-webui">Gradio WebUI<a class="headerlink" href="#gradio-webui" title="Permanent link">¶</a></h3>
-<div class="highlight"><pre><span></span><code>mineru-kit<span class="w"> </span>webui<span class="w"> </span>--server-name<span class="w"> </span><span class="m">127</span>.0.0.1<span class="w"> </span>--server-port<span class="w"> </span><span class="m">7860</span>
+<div class="highlight"><pre><span></span><code>uv<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>-U<span class="w"> </span><span class="s2">"mineru[webui]&gt;=4.0,&lt;5"</span>
+mineru-kit<span class="w"> </span>webui<span class="w"> </span>--server-name<span class="w"> </span><span class="m">127</span>.0.0.1<span class="w"> </span>--server-port<span class="w"> </span><span class="m">7860</span>
 </code></pre></div>
 <p>未传 <code>--api-url</code> 时，Gradio 会托管 loopback Router，由 Router 管理唯一的 API worker；传入后只连接指定的 V1 服务。<code>mineru-webui</code> 接受相同参数。上传、原文定位和下载步骤见 <a href="../webui/">WebUI 操作指南</a>。</p>
 <p><code>--task-timeout</code> 设置托管 worker 的单文件执行期限，默认 <code>3600</code> 秒；例如 <code>mineru-webui --max-pages 20 --preload-models --task-timeout 600</code>。上传、排队和模型启动不计入。超时后旧请求明确失败，Router 重建 worker 后继续处理后续请求，不自动重跑问题文件。<code>MINERU_LOCAL_API_STARTUP_TIMEOUT_SECONDS</code> 单独控制启动等待。</p>
@@ -1951,9 +1952,10 @@ mineru-kit<span class="w"> </span>vlm-server<span class="w"> </span>--engine<spa
 <li><code>MINERU_API_ENABLE_FASTAPI_DOCS</code>：是否为 V1 API Server 启用 <code>/docs</code>、<code>/openapi.json</code> 和 <code>/redoc</code>，默认 <code>true</code>。</li>
 <li><code>MINERU_PDF_RENDER_TIMEOUT</code> / <code>MINERU_PDF_RENDER_THREADS</code>：PDF 渲染超时和 worker 数量。</li>
 <li><code>MINERU_PROCESSING_WINDOW_SIZE</code>：大文档处理窗口大小。Flash 原生文本路径仅渲染有视觉块的页面，仍遵守该窗口边界、渲染超时和 worker 配置，并按 32 MiB 像素预算进一步分批。OCR 和其他档位保持整窗口渲染。</li>
+<li><code>MINERU_MAX_CONCURRENT_WINDOWS</code> 控制 Basic PDF OCR 的并发窗口数。默认 <code>auto</code> 在 Windows 和 Linux 选中 NVIDIA 或 AMD GPU、macOS 选中 Torch MPS 时允许同时处理两窗。<code>1</code> 关闭双窗口，<code>2</code> 允许支持的 GPU 尝试双窗口。MPS 双窗口需要至少 16 GiB 统一内存。可用内存不足时逐窗处理，CPU 始终沿用原调度。单份长文档和多个任务共用同一进程内的设备名额。</li>
 <li><code>MINERU_MALLOC_TRIM</code>：默认关闭；仅 <code>1/true/yes/on</code> 启用，忽略大小写和首尾空白。Linux 上可用时，在推理窗口及 PDF 文档清理后尝试归还当前进程的 glibc 空闲堆页；Flash 原生路径仅在文档结束时尝试。其他平台或缺少符号时为空操作，不释放存活对象、GPU 显存或渲染子进程内存。参见<a href="../pdf_memory/">内存压测方法</a>。</li>
 <li><code>MINERU_MODEL_ONNX_DEVICE</code>：4.1 ONNX 设备选择 <code>auto/cpu/gpu</code>，覆盖文件配置；Torch 与 VLM 独立配置。</li>
-<li><code>MINERU_INTRA_OP_NUM_THREADS</code> / <code>MINERU_INTER_OP_NUM_THREADS</code>：每个 ONNX 会话的算子内 / 算子间线程数，默认分别为 <code>4</code> / <code>1</code>，包括 GPU 会话中的 CPU 算子。显式正数参数或会话线程配置优先于环境变量；环境变量缺失、非整数或非正数时使用默认值。这不是整个进程的线程总数上限，也不会自动检测容器 CPU 配额。</li>
+<li><code>MINERU_INTRA_OP_NUM_THREADS</code> 和 <code>MINERU_INTER_OP_NUM_THREADS</code> 分别设置每个 ONNX 会话的算子内和算子间线程数，包括 GPU 会话中的 CPU 算子。通常默认为 <code>4</code> 和 <code>1</code>。在至少有 12 个可用 CPU 核心的 Apple Silicon Mac 上，若表内 OCR 使用 Torch MPS，UNet 和 LynxTSR 切分模型默认使用 <code>8</code> 个算子内线程并关闭线程空转，合并头仍为 <code>4</code>。显式指定算子内线程数可跳过这项自动优化。显式正数参数或会话线程配置优先于环境变量。环境变量缺失、非整数或非正数时使用默认值。这些设置不限制进程总线程数，也不会自动检测容器 CPU 配额。</li>
 </ul>
 <p>当前默认值以各命令的 <code>--help</code> 和<a href="../model_source/">模型源说明</a>为准。</p>
 <h2 id="pdf">PDF 页码选择<a class="headerlink" href="#pdf" title="Permanent link">¶</a></h2>
@@ -2119,7 +2121,7 @@ mineru-kit<span class="w"> </span>vlm-server<span class="w"> </span>--engine<spa
       
     
   
-  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85172, "forks": 7010, "version": "mineru-4.4.6-released", "updated_at": "2026-12-14T05:07:44Z"}</script>
+  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85652, "forks": 7036, "version": "mineru-4.4.6-released", "updated_at": "2026-12-24T09:19:55Z"}</script>
   <script src="../../../javascripts/repo-stats.js" defer></script>
 
   </body>

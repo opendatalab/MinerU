@@ -947,6 +947,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Download, verify, and run offline">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#upgrading-from-4-to-45" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Upgrading from 4 to 4.5
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -1569,6 +1586,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Download, verify, and run offline">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#upgrading-from-4-to-45" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Upgrading from 4 to 4.5
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -1684,7 +1718,7 @@
 
 
 <div><h1 id="model-downloads-and-configuration">Model Downloads and Configuration<a class="headerlink" href="#model-downloads-and-configuration" title="Permanent link">¶</a></h1>
-<p>MinerU 4.0 configures small-model backends independently from VLM engines. Configuration defaults to <code>$MINERU_HOME/config.yaml</code> (<code>MINERU_HOME</code> defaults to <code>~/.mineru</code>); <code>MINERU_CONFIG</code> selects another file.</p>
+<p>MinerU 4.5 configures small-model backends independently from VLM engines. Configuration defaults to <code>$MINERU_HOME/config.yaml</code> (<code>MINERU_HOME</code> defaults to <code>~/.mineru</code>); <code>MINERU_CONFIG</code> selects another file.</p>
 <div class="highlight"><pre><span></span><code><span class="nt">model</span><span class="p">:</span>
 <span class="w">  </span><span class="nt">source</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">auto</span>
 <span class="w">  </span><span class="nt">base_dir</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">~/.mineru/models</span>
@@ -1700,7 +1734,7 @@ mineru-kit<span class="w"> </span>parse<span class="w"> </span>document.pdf<span
 <p>Windows PowerShell:</p>
 <div class="highlight"><pre><span></span><code><span class="nv">$env:MINERU_MODEL_SOURCE</span> <span class="p">=</span> <span class="s2">"modelscope"</span>
 </code></pre></div>
-<p>The small-model bundles <code>MinerU-4_models_torch</code> and <code>MinerU-4_models_onnx</code> are registered for both Hugging Face and ModelScope. Original VLM weights and llama.cpp GGUF/mmproj use different repositories selected by the engine. Basic needs the selected small-model bundle; Standard also needs VLM models and serves Advanced requests.</p>
+<p>The small-model bundles <code>MinerU-4.5_models_torch</code> and <code>MinerU-4.5_models_onnx</code> are registered for both Hugging Face and ModelScope. Original VLM weights and llama.cpp GGUF/mmproj use different repositories selected by the engine. Basic needs the selected small-model bundle; Standard also needs VLM models and serves Advanced requests.</p>
 <h2 id="offline-models">Download, verify, and run offline<a class="headerlink" href="#offline-models" title="Permanent link">¶</a></h2>
 <p><span id="download-verify-and-run-offline"></span></p>
 <p>Download and verify a Standard deployment using the current configuration:</p>
@@ -1722,7 +1756,11 @@ mineru-kit<span class="w"> </span>models<span class="w"> </span>verify<span clas
 <span class="nb">export</span><span class="w"> </span><span class="nv">MINERU_MODEL_SOURCE</span><span class="o">=</span><span class="nb">local</span>
 mineru-kit<span class="w"> </span>parse<span class="w"> </span>document.pdf<span class="w"> </span>-o<span class="w"> </span>document.md<span class="w"> </span>--tier<span class="w"> </span>standard
 </code></pre></div>
-<p>Use <code>basic</code> as the download tier when no VLM is needed. Advanced has no separate deployment download tier. Set <code>model.base_dir</code> before downloading to change the model root. Completion markers and required files determine readiness. Repeated downloads reuse provider caches; do not create completion markers manually.</p>
+<p>Use <code>basic</code> as the download tier when no VLM is needed. Advanced has no separate deployment download tier. Set <code>model.base_dir</code> before downloading to change the model root.</p>
+<h3 id="upgrading-from-4-to-45">Upgrading from 4 to 4.5<a class="headerlink" href="#upgrading-from-4-to-45" title="Permanent link">¶</a></h3>
+<p>Keep the same model root and run the download command above. MinerU 4.5 downloads a fresh small-model bundle for your selected backend (about 433 MB for ONNX or 412 MB for Torch). Earlier directories stay intact. Subsequent downloads fetch only missing or damaged files in the 4.5 bundle.</p>
+<p>Startup and <code>models show</code> check file types and sizes for installed 4.5 small models. If you suspect corruption, run <code>models verify</code> to check SHA-256 hashes, then <code>models download</code> to repair the affected files.</p>
+<p>If you already have an earlier 4.5 formula model, download <code>MFR/pp_formulanet_plus_m_lite/</code> for your chosen backend. For ONNX, keep <code>graphs.zip</code> and <code>weights.data</code> together (about 202 MB). The archive includes the FP16 graphs for GPU inference and loads without extraction. For Torch, copy the entire directory (about 170 MB) for offline use. MinerU no longer reads or creates the old <code>.derived/mfr/</code> cache.</p>
 <p><code>local</code> uses ready local models and fails on missing assets without downloading. An explicit <code>models download</code> is a download operation: even with <code>local</code> configured, it temporarily resolves a remote source automatically.</p>
 <p>Explicit <code>mlx</code> is also supported for local VLM inference. It is never selected by auto mode and is not a MinerU extra. See <a href="../../quick_start/extension_modules/">extension modules</a> for its separate installation.</p>
 <h2 id="remote-vlm-service">Remote VLM service<a class="headerlink" href="#remote-vlm-service" title="Permanent link">¶</a></h2>
@@ -1977,7 +2015,7 @@ mineru-kit<span class="w"> </span>parse<span class="w"> </span>document.pdf<span
       
     
   
-  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85172, "forks": 7010, "version": "mineru-4.4.6-released", "updated_at": "2026-12-14T05:07:44Z"}</script>
+  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85652, "forks": 7036, "version": "mineru-4.4.6-released", "updated_at": "2026-12-24T09:19:55Z"}</script>
   <script src="../../javascripts/repo-stats.js" defer></script>
 
   </body>

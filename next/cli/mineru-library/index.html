@@ -1637,7 +1637,9 @@ mineru<span class="w"> </span>search<span class="w"> </span><span class="s2">"ke
 </code></pre></div>
 <p>行为：</p>
 <ul>
-<li>查询 <code>fts_contents</code>，未建立内容索引的文件不会命中正文检索。</li>
+<li>正文检索同时覆盖标题和作者，三个字段均支持中文分词和多语种检索。未建立内容索引的文件不会命中。</li>
+<li>英语、德语、法语、越南语、俄语、希腊语、阿拉伯语等按整词匹配。拉丁字母可忽略附加符号，例如 <code>cafe</code> 可命中 <code>café</code>，<code>Nguyen</code> 可命中 <code>Nguyễn</code>。查找具有相同前缀的不同词形时可在词尾加 <code>*</code>，<code>find</code> 默认对最后一个词做前缀匹配。</li>
+<li>韩文、日文假名、泰文等按相连的字或音节匹配。例如 <code>계약</code> 可命中 <code>계약서</code>，<code>データベース</code> 可命中 <code>データベース設計書</code>，仅分散出现这些字的文档不会命中。与其他文字连写的平假名不要求相连。</li>
 <li>查询按普通检索词处理，<code>AND</code>、<code>OR</code>、<code>NOT</code>、<code>NEAR</code> 也作为检索词参与匹配。</li>
 <li>含标点的查询可以正常检索；标点通常不参与词项匹配。例如 <code>C++ guide</code> 也可能命中 <code>C guide</code> 或 <code>C# guide</code>。</li>
 <li>按文档 SHA256 去重。</li>
@@ -2106,7 +2108,7 @@ mineru<span class="w"> </span>config<span class="w"> </span>parsing-rules<span c
       
     
   
-  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85172, "forks": 7010, "version": "mineru-4.4.6-released", "updated_at": "2026-12-14T05:07:44Z"}</script>
+  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85652, "forks": 7036, "version": "mineru-4.4.6-released", "updated_at": "2026-12-24T09:19:55Z"}</script>
   <script src="../../../javascripts/repo-stats.js" defer></script>
 
   </body>

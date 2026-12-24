@@ -1714,7 +1714,7 @@
 </div>
 </div>
 </div>
-<p><strong>For most setups, the default installation is all you need</strong>—the base package already bundles the WebUI, ONNX small-model runtime, and llama.cpp VLM (with Torch automatically included on Apple Silicon):</p>
+<p>The base package includes ONNX Runtime and llama.cpp. Apple Silicon also gets Torch automatically. Add the <a href="../usage/webui/">WebUI</a> for browser access.</p>
 <ul>
 <li><strong>Cross-platform support</strong>: Works on <strong>Windows, Linux, and macOS</strong>.</li>
 <li><strong>Broad GPU acceleration with CPU fallback</strong>: Accelerates inference on mainstream <strong>discrete and integrated GPUs</strong> from <strong>NVIDIA, AMD, and Intel</strong> (as well as Apple Silicon). When no compatible GPU is available, MinerU runs directly on <strong>CPU</strong>.</li>
@@ -1749,7 +1749,8 @@ mineru-kit<span class="w"> </span>parse<span class="w"> </span>./documents<span 
 <p>Doclib includes usage and diagnostic telemetry, initially enabled. Inspect it with <code>mineru telemetry status</code> or <code>preview</code>, and use <code>mineru telemetry disable</code> to stop collection and sending. Set <code>MINERU_TELEMETRY_DISABLED=1</code> before server startup when needed. Document contents, file names, and paths are excluded; see <a href="../next/telemetry-minimum/">telemetry details</a> for scope and controls.</p>
 </details>
 <h2 id="webui-and-api">WebUI and API<a class="headerlink" href="#webui-and-api" title="Permanent link">¶</a></h2>
-<div class="highlight"><pre><span></span><code>mineru-kit<span class="w"> </span>webui<span class="w"> </span>--server-name<span class="w"> </span><span class="m">127</span>.0.0.1<span class="w"> </span>--server-port<span class="w"> </span><span class="m">7860</span>
+<div class="highlight"><pre><span></span><code>uv<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>-U<span class="w"> </span><span class="s2">"mineru[webui]&gt;=4.0,&lt;5"</span>
+mineru-kit<span class="w"> </span>webui<span class="w"> </span>--server-name<span class="w"> </span><span class="m">127</span>.0.0.1<span class="w"> </span>--server-port<span class="w"> </span><span class="m">7860</span>
 </code></pre></div>
 <p>Open the <a href="http://127.0.0.1:7860">local WebUI</a> and follow the <a href="../usage/webui/">WebUI guide</a> to upload a file, check its source, and download results. To call a parsing service from an application, start the API separately.</p>
 <div class="highlight"><pre><span></span><code>mineru-kit<span class="w"> </span>api-server<span class="w"> </span>--host<span class="w"> </span><span class="m">127</span>.0.0.1<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span><span class="w"> </span>--tier<span class="w"> </span>standard
@@ -1760,6 +1761,7 @@ mineru-kit<span class="w"> </span>parse<span class="w"> </span>./documents<span 
 <div class="highlight"><pre><span></span><code>uv<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>-e<span class="w"> </span>.
 mineru<span class="w"> </span>version<span class="w"> </span>--json
 </code></pre></div>
+<p>To run the WebUI from source, install both packages from the same checkout with <code>uv pip install -e ".[webui]" -e ./webui</code>.</p>
 <p>Confirm a 4.x version; a development checkout may report a prerelease. For NVIDIA containers, see <a href="docker_deployment/">Docker deployment</a>.</p>
 <h2 id="next-steps">Next steps<a class="headerlink" href="#next-steps" title="Permanent link">¶</a></h2>
 <div class="grid cards mineru-pairs">
@@ -1945,7 +1947,7 @@ mineru<span class="w"> </span>version<span class="w"> </span>--json
       
     
   
-  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85172, "forks": 7010, "version": "mineru-4.4.6-released", "updated_at": "2026-12-14T05:07:44Z"}</script>
+  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85652, "forks": 7036, "version": "mineru-4.4.6-released", "updated_at": "2026-12-24T09:19:55Z"}</script>
   <script src="../javascripts/repo-stats.js" defer></script>
 
   </body>

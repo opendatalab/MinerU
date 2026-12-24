@@ -1769,7 +1769,7 @@ token 以 <code>SecretStr</code> 保存，repr/JSON 完全脱敏；不得放入�
 <div class="highlight"><pre><span></span><code><span class="nt">flash</span><span class="p">:</span>
 <span class="w">  </span><span class="nt">layout_confidence_threshold</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">0.90</span>
 </code></pre></div>
-<p>环境变量 <code>MINERU_FLASH_LAYOUT_CONFIDENCE_THRESHOLD</code> 优先于 YAML，取值为 0 到 1。DocVortex 按页提供版面伪置信度，MinerU 在分数小于 1 且严格小于阈值时运行 PP-DocLayoutV2。调高阈值会纳入更多有结构冲突的页；满分 1 始终保留原生版面。</p>
+<p>环境变量 <code>MINERU_FLASH_LAYOUT_CONFIDENCE_THRESHOLD</code> 优先于 YAML，取值为 0 到 1。DocVortex 按页提供版面伪置信度，MinerU 在分数小于 1 且严格小于阈值时运行 PP-DocLayoutV4。调高阈值会纳入更多有结构冲突的页；满分 1 始终保留原生版面。</p>
 <h3 id="remote-vlm">远程 VLM<a class="headerlink" href="#remote-vlm" title="Permanent link">¶</a></h3>
 <p><code>model.vlm</code> 是所有本地解析入口的 VLM 默认配置，适用于 API server、Python
 <code>parse()</code> / <code>parse_async()</code> 和 <code>mineru-kit parse</code>。Standard/Advanced 将 VLM 推理交给
@@ -2699,7 +2699,7 @@ api_url 未传时依次读取 <code>MINERU_API_URL</code> 和内置默认地址�
       
     
   
-  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85172, "forks": 7010, "version": "mineru-4.4.6-released", "updated_at": "2026-12-14T05:07:44Z"}</script>
+  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85652, "forks": 7036, "version": "mineru-4.4.6-released", "updated_at": "2026-12-24T09:19:55Z"}</script>
   <script src="../../../javascripts/repo-stats.js" defer></script>
 
   </body>

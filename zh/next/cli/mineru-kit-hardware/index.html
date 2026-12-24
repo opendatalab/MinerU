@@ -1537,7 +1537,7 @@ mineru-kit<span class="w"> </span>hardware<span class="w"> </span>info<span clas
 </table>
 <p>CPU 计数沿用进程亲和性和 Linux cgroup 配额限制。读取失败回退为 1 核并记录警告，不影响已确认的 GPU 结果。CPU 核数再多也不自动开放 Advanced。</p>
 <p>Torch（包括 <code>small_backend=auto</code> 最终选择 Torch）使用经过可用性验证的加速设备结论，包括 CUDA/ROCm、MPS、XPU 等。显式 CPU、设备不可用或探测失败时按 CPU 规则推荐，并保留原因与警告。该分支不调用 ONNX 选型、不下载 OCR 校准权重，也不修改 ONNX 配置或校准记录。</p>
-<p>统一 <code>resolve_runtime_device()</code> 在 ONNX 分支的所有 CPU 核数下完成选型，复用进程快照、兼容策略、显式配置和校准。Windows 确认的独显，以及 Linux 通过兼容检查、由 Vulkan 确认并限制到相同型号的独显，在 auto 下总显存四舍五入后至少 6 GB 才保留免 OCR 校准路径；不足或未知直接 CPU，不下载校准模型、不尝试集显或校准，且不写回配置。同型号多张独显采用最小总容量，GB 按 <code>1024**3</code> 字节换算。显式或已保存的 <code>gpu</code> 不增加容量检查。<code>onnx_device=auto</code> 下需要测速的候选沿用 0.8 阈值；首次可能准备或下载 OCR rec 模型。下载和派生图准备不计入 15 秒校准 worker 超时。校准失败、超时或不稳定时使用本次 CPU 结果推荐。</p>
+<p>统一 <code>resolve_runtime_device()</code> 在 ONNX 分支的所有 CPU 核数下完成选型，复用进程快照、兼容策略、显式配置和校准。Windows 确认的独显，以及 Linux 通过兼容检查、由 Vulkan 确认并限制到相同型号的独显，在 auto 下总显存四舍五入后至少 6 GB 才保留免 OCR 校准路径；不足或未知直接 CPU，不下载校准模型、不尝试集显或校准，且不写回配置。同型号多张独显采用最小总容量，GB 按 <code>1024**3</code> 字节换算。显式或已保存的 <code>gpu</code> 不增加容量检查。<code>onnx_device=auto</code> 下需要测速的候选沿用 0.8 阈值；首次可能准备或下载 OCR rec 模型。校准子进程的总时限为 15 秒，含 <a href="../../onnx-device/#intel-dml-recovery">Intel DirectML 慢启动恢复</a>，不含模型下载和准备时间。校准失败、超时或不稳定时使用本次 CPU 结果推荐。</p>
 <p><code>onnx_device=gpu</code> 无论来自用户配置还是先前自动选型，都不强制测速。实际选中 GPU 就开放全部四档；校准记录缺失、损坏、过期或记录 GPU 较慢均不额外阻止开放。此时推荐原因是 <code>configured_gpu</code>，校准状态为 <code>status=skipped, reason=configured_gpu</code>。记录摘要仅供诊断，读取失败附带警告，不改变设备和档位结论。<code>onnx_device=cpu</code> 及不受支持平台的 ONNX CPU 回退均遵循 CPU 规则；ONNX 分支不额外探测 Apple Metal。</p>
 <p>推荐与 llama.cpp 自动模式复用相同的小模型设备选择入口，不读取 llama 专用参数，也不额外探测 ggml 库存或匹配显卡身份。VLM 使用其他引擎或远程服务不会自动扩大推荐上限。</p>
 <p>JSON 报告保持 <code>schema_version=1</code>，包含 <code>ceiling</code>、<code>pdf_image_tiers</code>、<code>default_request_tier</code>、<code>reason</code>、<code>cpu_count</code>、<code>small_backend</code>、<code>vlm_engine</code>、<code>device</code>、<code>calibration</code> 和 <code>warnings</code>。兼容保留 <code>gpu_memory</code> 字段，固定为 <code>null</code>；文本不再展示内存门槛。Torch 校准状态为 <code>status=skipped, reason=torch_backend</code>，不将可用性标成性能实测通过。</p>
@@ -1682,7 +1682,7 @@ mineru-kit<span class="w"> </span>hardware<span class="w"> </span>info<span clas
       
     
   
-  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85172, "forks": 7010, "version": "mineru-4.4.6-released", "updated_at": "2026-12-14T05:07:44Z"}</script>
+  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85652, "forks": 7036, "version": "mineru-4.4.6-released", "updated_at": "2026-12-24T09:19:55Z"}</script>
   <script src="../../../../javascripts/repo-stats.js" defer></script>
 
   </body>

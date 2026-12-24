@@ -1630,7 +1630,7 @@
 <tbody>
 <tr>
 <td><code>mineru&gt;=4.0,&lt;5</code></td>
-<td>ONNX, llama.cpp, WebUI, SDK/API; Torch is automatic on Apple Silicon</td>
+<td>ONNX, llama.cpp, SDK/API. Torch is automatic on Apple Silicon</td>
 <td>Native documents, ONNX small models (automatic GPU/CPU selection in 4.1), llama.cpp, or an existing service</td>
 </tr>
 <tr>
@@ -1643,6 +1643,16 @@
 <td>Torch extra + vLLM on Linux / LMDeploy on Windows</td>
 <td>Higher-throughput serving on supported devices</td>
 </tr>
+<tr>
+<td><code>mineru[webui]&gt;=4.0,&lt;5</code></td>
+<td>Base package + matching <code>mineru-webui</code>, Gradio and local preview assets</td>
+<td>Review documents and results in a browser</td>
+</tr>
+<tr>
+<td><code>mineru[all]&gt;=4.0,&lt;5</code></td>
+<td><code>full</code> + <code>webui</code></td>
+<td>All supported inference engines and the WebUI in one environment</td>
+</tr>
 </tbody>
 </table>
 <div class="highlight"><pre><span></span><code>uv<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>-U<span class="w"> </span><span class="s2">"mineru[torch]&gt;=4.0,&lt;5"</span>
@@ -1654,12 +1664,14 @@
 <p class="admonition-title">Windows notes</p>
 <p>The base package already supports GPU acceleration on mainstream NVIDIA, AMD, and Intel GPUs on Windows. If you install <code>mineru[torch]</code> or <code>mineru[full]</code> for <strong>NVIDIA CUDA acceleration or high-throughput serving on Windows</strong>, you must also install <strong>CUDA</strong> and a <strong>CUDA-enabled PyTorch build</strong>—see <a href="../../faq/#windows-cuda-acceleration">Windows CUDA acceleration</a>. If you plan to deploy vLLM via WSL2 for peak throughput, read <a href="../../faq/#windows-wsl2">Deploying with WSL2 on Windows</a> first (<code>full</code> is required in WSL2).</p>
 </div>
-<p><code>all</code> composes <code>full</code>. <code>core</code>, <code>pipeline</code>, <code>vlm</code>, <code>vllm</code>, <code>lmdeploy</code>, and <code>gradio</code> are no longer MinerU 4.0 extras. Tier names are not extras either.</p>
+<p>The <code>full</code> extra adds inference engines only. Keep <code>[webui]</code> or <code>[all]</code> in your install and upgrade commands to keep <code>mineru</code> and <code>mineru-webui</code> at the same version.</p>
+<p><code>core</code>, <code>pipeline</code>, <code>vlm</code>, <code>vllm</code>, <code>lmdeploy</code>, and <code>gradio</code> are no longer MinerU 4.0 extras. Tier names are not extras either.</p>
 <h2 id="optional-engine-constraints">Optional engine constraints<a class="headerlink" href="#optional-engine-constraints" title="Permanent link">¶</a></h2>
 <p>Apple Silicon (macOS arm64) requires <code>torch&gt;=2.14.0,&lt;3</code> to enable the MPS optimizations for PP-OCRv6 text detection. On other platforms, the Torch extra still requires <code>torch&gt;=2.7.0,&lt;3</code>.</p>
-<p>The Torch extra also requires <code>transformers&gt;=5.10.1,&lt;6</code>. The <code>full</code> extra requires <code>vllm&gt;=0.29.0,&lt;0.31.0</code> on Linux and <code>lmdeploy&gt;=0.17.0,&lt;0.19</code> on Windows. Intersect the package's Python range with the wheels actually available for these dependencies. Check the <a href="../../usage/compatibility/">legacy platform policy</a> before upgrading a vendor environment.</p>
+<p>The Torch extra also requires <code>transformers&gt;=5.25.1,&lt;6</code>. The <code>full</code> and <code>all</code> extras require <code>vllm&gt;=0.35.0,&lt;0.36.0</code> on Linux and <code>lmdeploy&gt;=0.17.0,&lt;0.19</code> on Windows.</p>
+<p>On Linux and WSL2, the official vLLM 0.35.0 NVIDIA binaries require a driver that supports CUDA 13. When installed together, MinerU and vLLM 0.35.0 require <code>transformers&gt;=5.25.1,&lt;5.26.0</code>. Choose a Python version with wheels for these dependencies. Check the <a href="../../usage/compatibility/">legacy platform policy</a> before upgrading a vendor environment.</p>
 <p>Apple Silicon defaults to llama.cpp for the VLM.</p>
-<p>The WebUI uses Gradio 6 and bundled PDF.js preview assets; it does not require <code>gradio-pdf</code>. A separate UI environment can use the base package and connect with <code>mineru-kit webui --api-url http://127.0.0.1:8000</code>.</p>
+<p>The WebUI uses Gradio 6 and bundled PDF.js preview assets; it does not require <code>gradio-pdf</code>. A separate UI environment can install <code>mineru[webui]</code> and connect with <code>mineru-kit webui --api-url http://127.0.0.1:8000</code>.</p>
 <h2 id="upgrade-an-existing-environment">Upgrade an existing environment<a class="headerlink" href="#upgrade-an-existing-environment" title="Permanent link">¶</a></h2>
 <p>Stop that environment's MinerU services before upgrading with the original installer. Preserve the required extras, then check the version, dependencies, and model configuration. Downloads and inference must use the same <code>model.small_backend</code> and <code>model.vlm.engine</code>; see <a href="../../usage/model_source/">Model Source</a>.</p>
 <h2 id="explicit-mlx-on-apple-silicon">Explicit MLX on Apple Silicon<a class="headerlink" href="#explicit-mlx-on-apple-silicon" title="Permanent link">¶</a></h2>
@@ -1824,7 +1836,7 @@ mineru-kit<span class="w"> </span>vlm-server<span class="w"> </span>--engine<spa
       
     
   
-  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85172, "forks": 7010, "version": "mineru-4.4.6-released", "updated_at": "2026-12-14T05:07:44Z"}</script>
+  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85652, "forks": 7036, "version": "mineru-4.4.6-released", "updated_at": "2026-12-24T09:19:55Z"}</script>
   <script src="../../javascripts/repo-stats.js" defer></script>
 
   </body>

@@ -1714,7 +1714,7 @@
 </div>
 </div>
 </div>
-<p><strong>绝大多数场景直接默认安装即可</strong>——基础包已内置 WebUI、ONNX 小模型运行时与 llama.cpp VLM（Apple Silicon 自动附带 Torch），开箱即用：</p>
+<p>基础包包含 ONNX 小模型运行时与 llama.cpp VLM，Apple Silicon 自动安装 Torch。需要浏览器界面时可选装 <a href="../usage/webui/">WebUI</a>。</p>
 <ul>
 <li><strong>全平台覆盖</strong>：支持 <strong>Windows、Linux、macOS</strong> 三大主流操作系统。</li>
 <li><strong>主流显卡开箱加速</strong>：支持 <strong>NVIDIA、AMD、Intel</strong> 三家主流显卡厂商的<strong>独立显卡与集成显卡</strong>（及 Apple Silicon）推理加速；没有可用显卡时，也可直接使用 <strong>CPU</strong> 完成推理。</li>
@@ -1749,7 +1749,8 @@ mineru-kit<span class="w"> </span>parse<span class="w"> </span>./documents<span 
 <p>Doclib 提供使用与诊断遥测，初始设置为启用。可通过 <code>mineru telemetry status</code>、<code>preview</code> 查看，使用 <code>mineru telemetry disable</code> 停止采集和发送；也可在服务启动前设置 <code>MINERU_TELEMETRY_DISABLED=1</code>。遥测不包含文档内容、文件名和路径，范围与设置见<a href="../next/telemetry-minimum/">遥测说明</a>。</p>
 </details>
 <h2 id="webui-api">WebUI 与 API<a class="headerlink" href="#webui-api" title="Permanent link">¶</a></h2>
-<div class="highlight"><pre><span></span><code>mineru-kit<span class="w"> </span>webui<span class="w"> </span>--server-name<span class="w"> </span><span class="m">127</span>.0.0.1<span class="w"> </span>--server-port<span class="w"> </span><span class="m">7860</span>
+<div class="highlight"><pre><span></span><code>uv<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>-U<span class="w"> </span><span class="s2">"mineru[webui]&gt;=4.0,&lt;5"</span>
+mineru-kit<span class="w"> </span>webui<span class="w"> </span>--server-name<span class="w"> </span><span class="m">127</span>.0.0.1<span class="w"> </span>--server-port<span class="w"> </span><span class="m">7860</span>
 </code></pre></div>
 <p>打开<a href="http://127.0.0.1:7860">本地 WebUI</a>，按 <a href="../usage/webui/">WebUI 操作指南</a>上传文件、对照原文和下载结果。若要在应用中调用解析服务，可单独启动 API。</p>
 <div class="highlight"><pre><span></span><code>mineru-kit<span class="w"> </span>api-server<span class="w"> </span>--host<span class="w"> </span><span class="m">127</span>.0.0.1<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span><span class="w"> </span>--tier<span class="w"> </span>standard
@@ -1760,6 +1761,7 @@ mineru-kit<span class="w"> </span>parse<span class="w"> </span>./documents<span 
 <div class="highlight"><pre><span></span><code>uv<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>-e<span class="w"> </span>.
 mineru<span class="w"> </span>version<span class="w"> </span>--json
 </code></pre></div>
+<p>如需从源码运行 WebUI，在仓库根目录执行 <code>uv pip install -e ".[webui]" -e ./webui</code>，同时安装同一提交的两个包。</p>
 <p>确认输出版本为 4.x；源码开发环境可显示预发布版本。NVIDIA 容器部署见<a href="docker_deployment/">Docker 部署</a>。</p>
 <h2 id="_5">继续阅读<a class="headerlink" href="#_5" title="Permanent link">¶</a></h2>
 <div class="grid cards mineru-pairs">
@@ -1945,7 +1947,7 @@ mineru<span class="w"> </span>version<span class="w"> </span>--json
       
     
   
-  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85172, "forks": 7010, "version": "mineru-4.4.6-released", "updated_at": "2026-12-14T05:07:44Z"}</script>
+  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85652, "forks": 7036, "version": "mineru-4.4.6-released", "updated_at": "2026-12-24T09:19:55Z"}</script>
   <script src="../../javascripts/repo-stats.js" defer></script>
 
   </body>

@@ -1618,8 +1618,9 @@
 
 
 <div><h1 id="webui">在 WebUI 中解析和核对文档<a class="headerlink" href="#webui" title="Permanent link">¶</a></h1>
-<p>使用<a href="../../demo/">在线演示</a>（支持 ModelScope 与 Hugging Face），或安装 MinerU 后在终端启动本地界面。</p>
-<div class="highlight"><pre><span></span><code>mineru-kit<span class="w"> </span>webui
+<p>使用<a href="../../demo/">在线演示</a>（支持 ModelScope 与 Hugging Face），或安装 WebUI 扩展后在终端启动本地界面。</p>
+<div class="highlight"><pre><span></span><code>uv<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>-U<span class="w"> </span><span class="s2">"mineru[webui]&gt;=4.0,&lt;5"</span>
+mineru-kit<span class="w"> </span>webui
 </code></pre></div>
 <p>在浏览器打开终端打印的地址。</p>
 <details class="note">
@@ -1641,6 +1642,7 @@
 <figcaption>这份 PDF 共 6 页，选区为第 3–4 页，右侧正在预览第 4 页。</figcaption>
 </figure>
 <h2 id="source-tracing">对照原文检查结果<a class="headerlink" href="#source-tracing" title="Permanent link">¶</a></h2>
+<p>可直接预览 DOC/DOCX、PPT/PPTX、XLS/XLSX、ODT、ODS、ODP 和 RTF 原文。预览表格时可切换工作表。Office 阅读器、Markdown 公式、代码高亮和流程图资源随 WebUI 安装，无需访问外部 CDN。复杂排版和旧版 Office 符号可能与原文有差异。</p>
 <p>在 <strong>Markdown</strong> 标签中查看排版结果，用<strong>目录</strong>跳到对应标题。对于 PDF 或图片，点击左侧原文区域会高亮右侧结果；点击右侧有来源位置的段落、标题、公式或图表，会定位到左侧原文。跨页合并的段落或表格可以通过<strong>来源页</strong>切换关联页面。</p>
 <p>标框叠加在原文预览上。只解析部分页面时，预览仍使用原始页码，可继续翻阅整份 PDF。</p>
 <figure class="mineru-figure">
@@ -1814,7 +1816,7 @@
       
     
   
-  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85172, "forks": 7010, "version": "mineru-4.4.6-released", "updated_at": "2026-12-14T05:07:44Z"}</script>
+  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85652, "forks": 7036, "version": "mineru-4.4.6-released", "updated_at": "2026-12-24T09:19:55Z"}</script>
   <script src="../../../javascripts/repo-stats.js" defer></script>
 
   </body>

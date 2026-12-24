@@ -1569,20 +1569,21 @@
 <p>上传、选页、双向定位和下载见 <a href="https://opendatalab.github.io/MinerU/zh/usage/webui/">WebUI 操作指南</a>。接口的页码语法与历史结果兼容见 <a href="../../page-ranges/">PDF 页码范围规范</a>。</p>
 <p>状态: Implemented</p>
 <h2 id="pdf">PDF 预览与版本要求<a class="headerlink" href="#pdf" title="Permanent link">¶</a></h2>
-<p>Gradio 界面要求 <code>gradio&gt;=6.21,&lt;7</code>，使用 6.21 修复后的纯前端事件链式触发，不再需要安装 <code>gradio-pdf</code>。
-PDF 预览使用独立 iframe 和随 MinerU 分发的 PDF.js 6.3.289，支持连续阅读、翻页、页码跳转、缩放和适应宽度。
+<p>WebUI 要求 <code>gradio&gt;=6.32,&lt;7</code>，以兼容 MinerU 和 DocVortex 要求的 <code>pillow&gt;=13.0.0</code>。PDF 预览无需安装 <code>gradio-pdf</code>。
+PDF 预览使用独立 iframe 和随 <code>mineru-webui</code> 分发的 PDF.js 6.3.289，支持连续阅读、翻页、页码跳转、缩放和适应宽度。
 核心模块、worker、CMap、标准字体及解码资源均从当前 Gradio 站点加载，预览无需外部 CDN 或 npm。</p>
 <p>本地 PDF 选择后使用浏览器文件立即预览完整文档，与上传并行，不从服务端回下载 PDF。
 图片上传完成后，服务端立即生成供预览和解析共用的 PDF。普通图片生成单页 PDF，长图触发拆页时生成多页 PDF。
 两类输入在解析完成后都保留原有查看器，只更新布局区域并跳到本次解析范围的第一页，保留缩放。
 每次切换文档回到第一页并适应宽度；浏览页码不改变解析页范围，翻页和缩放不调用 Python 解析接口。
 需要密码或损坏的 PDF 会显示预览错误。文字搜索、编辑、打印和缩略图不在当前预览功能范围内。
-静态资源和文件沿用 Gradio 的认证与文件路由，支持反向代理子路径；自定义挂载仍需传入自己的结果目录 <code>allowed_paths</code>。</p>
-<p>Gradio 6.21 要求 <code>starlette&gt;=1.0.1,&lt;2</code> 和 <code>huggingface-hub&gt;=1.16,&lt;2</code>，与当前 MinerU 的 Transformers 5 依赖范围兼容。
+原文阅读器与上传文件沿用 Gradio 的认证与文件路由，支持反向代理子路径；自定义挂载仍需传入自己的结果目录 <code>allowed_paths</code>。</p>
+<p>Gradio 6.32.0 要求 <code>starlette&gt;=1.0.1,&lt;2</code> 和 <code>huggingface-hub&gt;=1.16,&lt;3</code>，与当前 MinerU 的 Transformers 5 依赖范围兼容。
 安装时让依赖解析器同时处理 MinerU 和推理后端，无需为 WebUI 单独提高 Transformers、vLLM 或 LMDeploy 的下限。
 UI 也可安装在独立环境，通过 <code>--api-url</code> 连接推理服务。</p>
 <p>维护预览资源时执行 <code>python scripts/vendor_pdfjs.py</code>，脚本会校验固定上游压缩包并生成逐文件 SHA-256 清单。
-构建后使用 <code>python scripts/verify_pdfjs_distribution.py dist/*.whl dist/*.tar.gz</code> 检查资源和许可证是否完整。
+构建后使用 <code>python scripts/verify_pdfjs_distribution.py dist/mineru_webui-*.whl</code> 检查 WebUI 包内的资源和许可证。
+如果也构建了 WebUI 源码包，可在命令末尾追加 <code>dist/mineru_webui-*.tar.gz</code>。
 浏览器样本可用 <code>python tests/browser/gradio_pdf_fixtures.py output/playwright/pdfjs-fixtures</code> 生成。</p>
 <p><code>mineru-kit webui</code> 提供一个基于 MinerU V1 API 的文档解析界面。它不直接调用旧 <code>/file_parse</code> 或 <code>/tasks</code> 接口，也不使用 <code>doclib</code> 缓存。</p>
 <h2 id="_1">双向溯源<a class="headerlink" href="#_1" title="Permanent link">¶</a></h2>
@@ -1592,8 +1593,8 @@ UI 也可安装在独立环境，通过 <code>--api-url</code> 连接推理服�
 来源页和左侧查看器的页码输入均使用原文页号，部分页解析不改变完整预览 PDF 的页序。键盘 Tab、Enter 和空格可用于激活区域。</p>
 <p>溯源映射由 DocVortex HTML renderer 提供，WebUI 通过浏览器消息完成定位。文件切换、清除及重新转换会重置来源与选中状态。</p>
 <h2 id="_2">启动<a class="headerlink" href="#_2" title="Permanent link">¶</a></h2>
-<p>安装 Gradio 基础依赖：</p>
-<div class="highlight"><pre><span></span><code>pip<span class="w"> </span>install<span class="w"> </span>mineru
+<p>基础包保留两个命令入口。启动界面需要安装与核心包版本一致的 <code>mineru-webui</code>。<code>full</code> 仅扩展推理能力，<code>all</code> 同时包含 <code>full</code> 和 <code>webui</code>。</p>
+<div class="highlight"><pre><span></span><code>uv<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>-U<span class="w"> </span><span class="s2">"mineru[webui]&gt;=4.0,&lt;5"</span>
 </code></pre></div>
 <p>自动启动本地 Router 和唯一的 V1 API worker：</p>
 <div class="highlight"><pre><span></span><code>mineru-kit<span class="w"> </span>webui
@@ -1706,21 +1707,23 @@ mineru-kit<span class="w"> </span>webui<span class="w"> </span>--tier<span class
 </ul>
 <p>Gradio 转换事件在原有输出末尾追加 Structured Content JSON 文本，既有输出的位置保持不变。</p>
 <p>下载按钮位于右侧结果栏的标签行最右端，图标右侧按界面语言显示“下载”或“Download”，鼠标悬停或键盘聚焦即可展开菜单。菜单包含 Markdown、JSON、HTML、DOCX、LaTeX、EPUB 和 PDF。下载文件由 Gradio 从本次保存的结果按需生成，不新增 API job 输出格式。Markdown 和 JSON 分别下载独立 ZIP，根目录放置同名 <code>.md</code> 或 <code>.json</code>，图片放在 <code>images/</code>，正文及 JSON 图片字段使用相对路径。JSON 内容使用 Structured Content，不包含 Middle JSON。LaTeX 下载包包含 <code>.tex</code> 与 <code>images/</code>，可交给 XeLaTeX 使用；Gradio 不自动执行 TeX 编译。预览和下载的单个 HTML 均使用当前 Gradio 服务的图片 HTTP 链接，不嵌入 base64；链接可用性取决于当前服务和任务文件。</p>
-<p>图片名称使用原始零基页索引和所属父块的 <code>type/index</code>，例如 <code>images/page_1_image_3.jpg</code> 表示原第 2 页、索引为 3 的图片块。整表截图使用 <code>page_1_table_3.jpg</code>，表内图片按出现顺序使用 <code>page_1_table_image_3_1.png</code>、<code>page_1_table_image_3_2.png</code>。裁页不会重新编号，下载打包保持相同图片名称；代码和算法不生成截图。历史任务不迁移，重新转换后使用该命名。</p>
+<p>图片名称使用从 0 开始的原始页索引和所属父块的 <code>type/index</code>，选取部分页面不会重新编号。PDF 解析生成的截图和表内裁图默认使用无损 WebP。例如，<code>images/page_1_image_3.webp</code> 表示原第 2 页、索引为 3 的图片块。整表截图的文件名形如 <code>page_1_table_3.webp</code>，表内图片按出现顺序命名为 <code>page_1_table_image_3_1.webp</code>、<code>page_1_table_image_3_2.webp</code>。代码和算法不生成截图。</p>
+<p>Markdown 和 JSON 下载包保留图片原格式，已有的 JPG、PNG 等素材也可保留原扩展名。LaTeX 下载包会将 WebP 转成 PNG 并同步更新 <code>.tex</code> 中的引用。历史任务不迁移，重新转换后使用上述命名。</p>
 <p>每次选择格式后，按钮会显示“准备中”，文件就绪后自动开始下载，无需再次点击。再次下载时，HTML 根据当前访问地址重新生成，其他格式复用已有文件；生成失败时显示错误并允许重试。清除、更换文件或重新解析会使旧下载请求失效。</p>
 <p>每次上传的稳定输入保存在 <code>output-dir/gradio/sources/&lt;source-id&gt;/</code>，图片只在此转换一次 PDF。每次解析的 Middle JSON、基础文本产物和图片资源保存在独立的 <code>output-dir/gradio/&lt;run-id&gt;/</code>。PDF 输入不生成 <code>origin.pdf</code>，结果持久化也不重新生成预览文件。清除或关闭会话会释放无使用者且无成功结果引用的准备文件；成功结果引用的输入沿用输出目录的保留周期。所有路径都限定在各自的源目录或结果目录中。</p>
 <h2 id="_7">界面语言<a class="headerlink" href="#_7" title="Permanent link">¶</a></h2>
 <p>MinerU 自定义文案跟随浏览器首选语言：中文（包括 <code>zh-CN</code>、<code>zh-TW</code> 等）统一显示简体中文，其他语言或无法识别时显示英文。Header、控件说明、页码提示、任务状态及下载提示使用同一规则；文件名、文档正文和服务端原始错误详情保持原文。Gradio 原生控件保留框架自带的国际化能力，上传提示、复制工具栏、页脚等可以按浏览器语言显示日语、法语等其他受支持语言。</p>
 <p>强制 OCR 的说明为“忽略 PDF 文本层并进行 OCR”；英文为“Ignore the PDF text layer and perform OCR”。</p>
 <h2 id="_8">预览与兼容边界<a class="headerlink" href="#_8" title="Permanent link">¶</a></h2>
-<p>Office 类文件（DOC/DOCX、PPT/PPTX、XLS/XLSX、RTF、ODT/ODS/ODP）上传后立即显示“Office 在线预览”提示卡和在线预览框。提示文案和布局沿用 3.4.5，文件链接以站点加文件名尾部的短地址显示；实际预览使用完整文件 URL。该文件需要能被 Microsoft 在线预览服务访问，解析不依赖在线预览是否成功。</p>
-<p>Office 转换开始、失败及成功后都保留已挂载的源预览。“忽略”仅隐藏当前提示卡，“不再提示”保存浏览器偏好；转换完成不会重新加载预览框或恢复已忽略的提示。更换文件更新源预览，清除恢复空预览。</p>
+<p>Office 类文件（DOC/DOCX、PPT/PPTX、XLS/XLSX、RTF、ODT/ODS/ODP）上传后，浏览器从当前 WebUI 读取原文件，使用随包分发的 exav 只读预览，无需将文件链接提供给第三方服务。预览与解析互相独立。Office 原文预览和 Markdown 结果预览均使用 MathJax，以 NewCM 字体将公式渲染为 SVG。特殊符号、图表和嵌入图片可能与原文有差异。</p>
+<p>公式引擎、字体、Prism 和 Mermaid 由站点下的 <code>/_mineru/render/</code> 路由提供。只有随包分发的公开静态资源允许跨域读取，结果页保留独立沙箱。下载 HTML 保留 DocVortex 的原有外链，上传 HTML/MHTML 的原文也可能引用外部资源。</p>
 <p>转换开始、排队、解析和整理输出期间保留当前预览及浏览位置。PDF 和图片成功生成结果后添加溯源浮层，并定位到解析结果的第一页。转换失败也保留当前预览；点击清除会恢复空预览，更换文件会显示新文件的源预览或对应格式提示。</p>
 <p>PDF.js 默认沿用上传阶段准备的 PDF。若 V1 服务端对整本或选区重新分页，转换完成后会切换到服务端实际解析的 PDF，标框、标签和双向溯源使用该结果的页索引。WebUI 不因 bbox 重新打开 PDF 补裁素材；解析端负责生成所需图片，打包和恢复边界检查引用完整性。合法的无截图块不要求补图。结果导出只使用已保存语义树与素材，不依赖源文件。</p>
 <p><code>mineru-webui</code> 提供为 <code>mineru-kit webui</code> 的独立命令名，参数与行为完全相同；旧 HTTP 协议和旧 Gradio 专属参数不再提供。</p>
 <p>Gradio 使用 Tasks 能力发现和逐文件 <code>upload</code> 描述，固定使用 PUT 上传；仅保存 Middle JSON 和素材，下载菜单从保存的 Middle JSON 按需导出。</p>
 <h2 id="_9">嵌入宿主的文档操作<a class="headerlink" href="#_9" title="Permanent link">¶</a></h2>
-<p><code>mineru.kit.gradio</code> 公开导出 <code>GradioDocumentIO</code> 协议。调用 <code>build_gradio_app()</code> 时可通过关键字参数
+<p>自定义应用从 <code>mineru_webui</code> 导入 <code>build_gradio_app</code> 和 <code>preview_assets_route</code>。通过 <code>gr.mount_gradio_app</code> 挂载时传入 <code>app_kwargs={"routes": [preview_assets_route()]}</code>，将渲染资源挂在相同的子路径下。</p>
+<p><code>mineru_webui</code> 公开导出 <code>GradioDocumentIO</code> 协议。调用 <code>build_gradio_app()</code> 时可通过关键字参数
 <code>document_io</code> 注入宿主实现，统一接管 <code>prepare_source()</code>、<code>pdf_page_metadata()</code>、<code>effective_page_range()</code> 和
 <code>persist_parse_result()</code>。<code>prepare_source(path, *, source_id, output_root)</code> 返回公开的 <code>PreparedSource</code> 路径记录，图片转换和 PDFium 生命周期由此边界隔离。默认实现使用进程内工作线程；上传准备独立于模型解析槽，同一选择的并发准备会合并。</p>
 <p>界面页数回调与转换服务共享同一实例，各应用之间互不影响。选页与持久化仍在工作线程中执行，
@@ -1845,7 +1848,7 @@ HF 适配代码要求支持此协议与 <code>document_io</code> 参数的 Miner
       
     
   
-  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85172, "forks": 7010, "version": "mineru-4.4.6-released", "updated_at": "2026-12-14T05:07:44Z"}</script>
+  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85652, "forks": 7036, "version": "mineru-4.4.6-released", "updated_at": "2026-12-24T09:19:55Z"}</script>
   <script src="../../../../javascripts/repo-stats.js" defer></script>
 
   </body>

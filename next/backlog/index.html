@@ -1450,7 +1450,57 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#basic-window-scheduling" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        4.5 迭代计划 · Basic PDF 双窗口调度
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="4.5 迭代计划 · Basic PDF 双窗口调度">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
   <a href="#_4" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        排期依据
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#_5" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        实施顺序
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#_6" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        验收与回退
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#_7" class="md-nav__link">
     <span class="md-ellipsis">
       
         证据与历史背景
@@ -1489,7 +1539,7 @@
 
 
 <div><h1 id="_1">当前待办与待决问题<a class="headerlink" href="#_1" title="Permanent link">¶</a></h1>
-<p>本页是后续工作的唯一索引，不授权自动执行历史计划。整理基于 4.1.2；标为“待复核”的项目来自旧评审，
+<p>本页是后续工作的唯一索引，不授权自动执行历史计划。D-01 至 D-12 基于 4.1.2 整理。标为“待复核”的项目来自旧评审，
 领取前必须用当前调用链和回归验证仍然存在，不把旧报告的“未处理”直接当作当前缺陷。</p>
 <h2 id="_2">已收敛，不再重复排期<a class="headerlink" href="#_2" title="Permanent link">¶</a></h2>
 <ul>
@@ -1569,9 +1619,108 @@
 <td>第三方插件的本地 4.1 Tasks 集成验收及可导入工作流</td>
 <td>待上游兼容证据；分别记录插件版本、云／本地模式和真实调用结果，不从旧截图推断兼容</td>
 </tr>
+<tr>
+<td>D-13</td>
+<td><a href="#basic-window-scheduling">4.5 迭代计划 · Basic PDF 双窗口调度</a></td>
+<td>已按所选设备自动开启。待补原生 Linux、低内存和真实长文档验证</td>
+</tr>
+<tr>
+<td>D-14</td>
+<td>Windows 与 Linux 的 ONNX 推理路径统一</td>
+<td>4.5 在 Windows x64 迁移到 <a href="../onnx-device/#installation">Windows ML + WebGPU</a>，各厂商保留混合路径。后续固定运行时、权重和公式输入，优先解决 Intel 公式耗时和比较符误识别，复测 AMD 双窗口吞吐后再评估统一使用 WebGPU</td>
+</tr>
 </tbody>
 </table>
-<h2 id="_4">证据与历史背景<a class="headerlink" href="#_4" title="Permanent link">¶</a></h2>
+<h2 id="basic-window-scheduling">4.5 迭代计划 · Basic PDF 双窗口调度<a class="headerlink" href="#basic-window-scheduling" title="Permanent link">¶</a></h2>
+<p><strong>本轮目标是缩短 Basic 长 PDF 和批量 OCR 的处理时间。</strong> Torch MPS 与 CUDA 同批开发，ONNX GPU 复用调度逻辑。
+Windows 和 Linux 选中 NVIDIA 或 AMD GPU、macOS 选中 Torch MPS 时默认允许双窗口。保留现有后端选型、ORT 版本约束和默认 64 页分窗。
+首轮覆盖 Basic PDF 强制 OCR 及自动分类后走 OCR 的路径。保留同步批量的文件顺序和现有 API 语义。</p>
+<h3 id="_4">排期依据<a class="headerlink" href="#_4" title="Permanent link">¶</a></h3>
+<p>以下为 dev <code>5ecbcb97d</code> 隔离原型的强制 OCR 热跑。三份原件共 29 页，重复拼接成 128 页后按 64 + 64 处理。
+单文档对比包含窗口调度、PDF 句柄和缓存回收变化。结果只用于安排开发优先级。</p>
+<table>
+<thead>
+<tr>
+<th>128 页单文档</th>
+<th style="text-align: right;">原调度 → 双窗口</th>
+<th style="text-align: right;">耗时降幅</th>
+<th>资源与验证边界</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Apple M6 24 GiB · Torch MPS</td>
+<td style="text-align: right;">85.10 → 71.96 秒</td>
+<td style="text-align: right;">15.43%</td>
+<td>两轮，MPS 驱动分配峰值平均增加 1.02 GiB。首轮系统发生换出，反序复测无新增换出</td>
+</tr>
+<tr>
+<td>RTX 3060 Ti · Torch CUDA</td>
+<td style="text-align: right;">143.36 → 115.01 秒</td>
+<td style="text-align: right;">19.78%</td>
+<td>两轮，进程工作集峰值平均增加 1.96 GiB，Torch 分配峰值增加 290 MiB</td>
+</tr>
+<tr>
+<td>AMD 8060S · ONNX DML + WebGPU</td>
+<td style="text-align: right;">215.42 → 167.70 秒</td>
+<td style="text-align: right;">22.16%</td>
+<td>单轮，保留跨后端执行互斥，进程工作集峰值由 5,938 增至 6,668 MiB</td>
+</tr>
+</tbody>
+</table>
+<p>Mac 三文档保持两路输入，整批从 21.24 秒降到 18.65 秒，减少 12.19%。与逐份串行相比，整批耗时减少 15.71%，
+首份完成时间从 8.34 秒延长到 12.54 秒。含预热的 39 份输出逐一与各自基准比较，Markdown 和完整 Middle JSON 均一致。
+仍需验证低内存机型、真实长文档和长短任务混跑。</p>
+<h3 id="_5">实施顺序<a class="headerlink" href="#_5" title="Permanent link">¶</a></h3>
+<ol>
+<li><strong>管理共享资源和内存。</strong> 在 <code>mineru/model/runtime/execution.py</code> 按进程内的实际运行设备管理窗口名额。
+   复用<a href="../decisions/0036-process-runtime-device/">运行时设备选择</a>，避免把 ONNX GPU 的本地 <code>cpu</code> 标记当作纯 CPU。
+   分配页图前申请名额，取消或失败后停止派发，等在途工作和资源清理结束再归还。保留 PDFium 共享锁和文档租约。
+   设备仍有窗口工作时避免清缓存，所有者退出后核验回收。派发第二窗前检查页图预估、可用内存和加速器余量。
+   MPS 还要检查系统内存压力，避免重复累加共享内存指标。预算不足时保持原分窗和后端，等待当前窗结束。</li>
+<li><strong>先让两份 Basic 文档交错执行。</strong> 在 <code>mineru/backend/analysis/pdf/window.py</code> 的模型调用处保护共享实例，分开版面、公式、
+   表格、检测、识别和印章。跨档位或跨阶段复用同一实例时共用保护，特别核对正文、表格和公式编号的 OCR。
+   CUDA 按模型互斥。MPS 跨窗口共享推理锁，避免 Metal 命令编码冲突。WebGPU 保留进程级执行锁。Windows 混合路径须让 DML 与 WebGPU 共用可重入执行锁，
+   覆盖普通推理和公式解码的 I/O 绑定、上传与读回。三台 Windows 直接去掉外层锁均发生过原生崩溃，禁止以此方式启用。</li>
+<li><strong>再支持一份长 PDF 滚动并发。</strong> 在 <code>mineru/backend/analysis/pdf/window.py</code> 沿用既有窗口边界。每窗独立管理 PDF 句柄、
+   页图和几何回填，按原页序归并并只做一次文档后处理。限制在途窗口及等待归并的结果，避免慢窗导致后续页图堆积。
+   短文档不为并发改小分窗。第二个任务排队后，下一空闲名额优先给它，避免长文档持续占用两窗。</li>
+<li><strong>按设备自动调度。</strong> <code>MINERU_MAX_CONCURRENT_WINDOWS</code> 默认为 <code>auto</code>，跨文档和单文档使用同一设备策略。
+   Intel、未知设备和 CPU 默认沿用原调度。<code>1</code> 恢复原调度，<code>2</code> 允许支持的 GPU 尝试双窗口，仍受资源和安全条件限制。</li>
+</ol>
+<p>API 的 <code>--concurrency</code> 仍限制任务数，默认 1。一个长任务可使用两窗，多个 Basic 任务共用同一设备的两个名额。
+VLM 请求并发额度独立，详见<a href="../../native-async-analysis/">现有异步运行时</a>。</p>
+<h3 id="_6">验收与回退<a class="headerlink" href="#_6" title="Permanent link">¶</a></h3>
+<table>
+<thead>
+<tr>
+<th>验收项</th>
+<th>覆盖与放行条件</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>正确性</td>
+<td>同版本、同权重、同后端、同分窗比较原调度与候选。覆盖强制和自动 OCR、1／64／65／128／129 页边界、至少 256 页的真实长 PDF，以及旋转页、公式、跨页表格和指定页范围。核对 Markdown、完整 Middle JSON、素材、页序和几何，未解释的差异阻止该路径自动启用</td>
+</tr>
+<tr>
+<td>性能与内存</td>
+<td>分别测单文档、两路文档、长短混跑。冷启动单列，热跑正反序重复，记录整批、首份、排队、各阶段、峰值和批末内存。验证低内存 Mac 与 CUDA 显存不足时只派一窗。收益无法复现或持续换出时保留原调度</td>
+</tr>
+<tr>
+<td>稳定性</td>
+<td>覆盖 CLI、SDK、API、WebUI，测试任务并发 1、2、4，混合档位、乱序完成、排队与执行中取消、异常、模型卸载和连续运行。检查实际在途数、无资源泄漏、无死锁、无静默 CPU 回退，失败或取消后不发布残缺结果</td>
+</tr>
+<tr>
+<td>平台</td>
+<td>三台 Windows 分别核对实际执行后端。Intel 单独定位 DML 与 llama.cpp Vulkan 交错时的设备丢失，验证跨引擎隔离和故障传播。Windows 模拟 Linux 未覆盖原生驱动，需补原生 Linux WebGPU 实测。各后端独立回退</td>
+</tr>
+</tbody>
+</table>
+<p><strong>后续迭代。</strong> Standard 暂保留本地阶段锁，仅评估等待 VLM 时提前准备下一窗。AMD 和 RTX 的 Standard、Advanced
+三文档全文对照中，VLM 调用覆盖整批用时的 93.7%–97.0%，缩小本地锁均未提速。Advanced、Flash、纯 CPU 维持现状。
+独立 Session 并发不纳入双窗口调度。Windows 运行时迁移和纯 WebGPU 评估单独跟踪，见 D-14。</p>
+<h2 id="_7">证据与历史背景<a class="headerlink" href="#_7" title="Permanent link">¶</a></h2>
 <ul>
 <li><a href="https://github.com/opendatalab/MinerU/blob/master/docs/archive/reviews/architecture-optimization-status.md">结构优化验收</a></li>
 <li><a href="https://github.com/opendatalab/MinerU/blob/master/docs/archive/design/doclib-error-handling-gap-review.md">Doclib 错误评审</a></li>
@@ -1699,7 +1848,7 @@
       
     
   
-  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85172, "forks": 7010, "version": "mineru-4.4.6-released", "updated_at": "2026-12-14T05:07:44Z"}</script>
+  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85652, "forks": 7036, "version": "mineru-4.4.6-released", "updated_at": "2026-12-24T09:19:55Z"}</script>
   <script src="../../javascripts/repo-stats.js" defer></script>
 
   </body>

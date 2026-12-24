@@ -1447,6 +1447,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="并发与取消">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#basic-pdf-ocr" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Basic PDF OCR 双窗口调度
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -1539,7 +1556,7 @@
 <li>API 的 <code>--concurrency</code> 控制同时运行的 job 数，默认仍为 1。同一个 job 内的文件顺序执行。</li>
 <li><code>model.vlm.max_concurrency</code> 控制同一有效配置运行时内的 VLM 在途请求总数，默认 100；
   多份文档共享该额度，不各自获得 100 个名额。</li>
-<li>单文档按既有窗口顺序执行。准备与回填阶段在线程中运行，本地共享模型阶段按设备串行保护；
+<li>high/xhigh 单文档按既有窗口顺序执行。准备与回填阶段在线程中运行，本地共享模型阶段按设备串行保护；
   等待 VLM 时释放保护，允许其他文档推进。PDFium 继续使用 DocVortex 的共享锁。</li>
 <li>取消会传播到实际任务，但只有底层请求及同步阶段清理完成后，才关闭图片/PDF 和释放 job 名额。
   排队取消不会开始解析，已经取消的任务不会再发布结果。</li>
@@ -1547,6 +1564,22 @@
 <li>本地 LMDeploy、MLX、llama.cpp、Flash/basic 和非 PDF 保持受控线程回退。
   取消这些路径需要等待在途同步阶段结束，不承诺立即中断模型计算。</li>
 </ul>
+<h3 id="basic-pdf-ocr">Basic PDF OCR 双窗口调度<a class="headerlink" href="#basic-pdf-ocr" title="Permanent link">¶</a></h3>
+<p>只有强制 OCR 或自动分类为 OCR 的 Basic PDF 使用双窗口。同步批量仍按文件顺序处理，
+异步批量与多个 API 任务共用同一进程、同一设备的两个名额。<code>MINERU_MAX_CONCURRENT_WINDOWS</code> 控制调度策略。</p>
+<ul>
+<li>默认 <code>auto</code> 在 Windows 和 Linux 选中 NVIDIA 或 AMD GPU、macOS 选中 Torch MPS 时允许双窗口。
+  ONNX 按所选适配器的厂商 ID 判断，Torch CUDA 或 ROCm 按所选逻辑卡的名称判断。Intel 和未知设备沿用原调度。</li>
+<li><code>1</code> 恢复原调度。<code>2</code> 允许 Torch CUDA、Torch MPS 和 ONNX GPU 尝试双窗口，包括 Intel ONNX GPU。
+  纯 CPU 始终沿用原调度。</li>
+</ul>
+<p>分窗仍由 <code>MINERU_PROCESSING_WINDOW_SIZE</code> 控制，默认 64 页。128 页可以同时处理两个 64 页窗口，
+短文档不会额外拆分。调度器在渲染前检查两窗页图预算、系统可用内存与加速器余量，MPS 要求至少 16 GiB 统一内存，并额外检查系统压力。
+预算不足或无法取得余量时等待当前窗口退出，保留原分窗与后端。每窗独立打开 PDF，按页序归并后再做文档后处理。</p>
+<p>同一个模型组的调用互斥，DML 和 WebGPU 另共用可重入执行锁。MPS 的两个窗口可交错处理渲染、裁图和回填，
+不同模型的推理也需互斥，避免同时写入同一 Metal 命令缓冲区。其他档位仍使用原本地阶段锁。
+异步取消或窗口失败会停止派发，等在途窗口释放图片与句柄后再归还文档租约。
+调试日志中的 <code>Basic OCR window admitted</code> 记录实际在途窗口数，<code>active=2</code> 表示两窗同时获准工作。</p>
 <h2 id="_4">分层实现<a class="headerlink" href="#_4" title="Permanent link">¶</a></h2>
 <p>MinerU 拥有模型构造、缓存、运行时、文档编排和 API 任务生命周期。mineru-vl-utils 提供原生异步抽取及
 HTTP 连接与健康探测清理接口，不关闭调用方提供的引擎或 executor。DocVortex 的基础访问、语义协议和确定性处理职责不变。</p>
@@ -1735,7 +1768,7 @@ high 等待外部布局抽取，xhigh 等待两阶段抽取；后置 LLM 增强�
       
     
   
-  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85172, "forks": 7010, "version": "mineru-4.4.6-released", "updated_at": "2026-12-14T05:07:44Z"}</script>
+  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85652, "forks": 7036, "version": "mineru-4.4.6-released", "updated_at": "2026-12-24T09:19:55Z"}</script>
   <script src="../../javascripts/repo-stats.js" defer></script>
 
   </body>

@@ -1483,13 +1483,41 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#_3" class="md-nav__link">
+  <a href="#model-presets" class="md-nav__link">
     <span class="md-ellipsis">
       
         模型预设
       
     </span>
   </a>
+  
+    <nav class="md-nav" aria-label="模型预设">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#plus-m" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Plus-M 公式识别
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#_3" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        会话执行与回退
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
   
 </li>
       
@@ -1528,6 +1556,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#intel-dml-recovery" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Windows Intel DirectML 慢启动恢复
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#_6" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1544,7 +1583,7 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#_7" class="md-nav__link">
+  <a href="#installation" class="md-nav__link">
     <span class="md-ellipsis">
       
         安装
@@ -1583,7 +1622,7 @@
 
 
 <div><h1 id="onnx-directml-webgpu">ONNX 设备选择、DirectML 与 WebGPU<a class="headerlink" href="#onnx-directml-webgpu" title="Permanent link">¶</a></h1>
-<p><code>model.onnx_device</code> 控制 ONNX 小模型栈的 CPU / Windows DirectML / Linux WebGPU 选择：</p>
+<p><code>model.onnx_device</code> 控制 ONNX 小模型栈的 CPU/GPU 选择。Windows 使用 DirectML 选卡，正文、表格和印章文本检测以及部分设备的文字识别优先使用同卡 WebGPU。Linux 的 GPU 路径使用 WebGPU。</p>
 <div class="highlight"><pre><span></span><code><span class="nt">model</span><span class="p">:</span>
 <span class="w">  </span><span class="nt">small_backend</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">onnx</span>
 <span class="w">  </span><span class="nt">onnx_device</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">auto</span>
@@ -1593,7 +1632,7 @@ Torch 或 ONNX；此选项不强制切换模型栈，也不改变 Torch 的设�
 llama.cpp 自动模式复用这里的 CPU/GPU 结论。</p>
 <h3 id="gpu">共享 GPU 分类与选型<a class="headerlink" href="#gpu" title="Permanent link">¶</a></h3>
 <p>OCR 和硬件诊断共用 <code>discrete / integrated / virtual / unknown</code> 分类；auto tier 直接复用 OCR 设备选择的最终结果。
-Windows 的分类依据为 D3D12 UMA，Linux 为 Vulkan 原生设备类型，macOS 复用现有系统显示设备信息。
+Windows 优先读取渲染设备的集显标志，必要时查询 D3D12 UMA。Linux 使用 Vulkan 原生设备类型，macOS 复用系统显示设备信息。
 统一内存属性单独保存，不将 Apple Silicon 的集显分类解释为低性能设备。</p>
 <p>ONNX 先应用显式配置、设备可见性及兼容限制，再按“确认独显 → 确认集显 → 虚拟 GPU → 类型未知”排序；
 同类设备保留 Windows 高性能排序或 Vulkan 原生顺序。自动 tier 直接复用选型结果，不独立查询显存。
@@ -1631,9 +1670,11 @@ MinerU 不在启动推荐或模型构造时枚举 ggml、匹配 ONNX/llama 显�
 </table>
 <p>仅 <code>model.onnx_device=auto</code> 对确认的独显检查总显存，GB 按 <code>1024**3</code> 字节换算并四舍五入到整数，结果至少为 6 才返回 GPU；例如 5.49 GB 返回 CPU，5.50 GB 返回 GPU。Windows 在已有 DXGI 枚举中读取 <code>DedicatedVideoMemory</code>，Linux 在已有 Vulkan 枚举中读取独显 device-local 堆总量，每个堆只计一次。不计算剩余预算、不加载 Torch 或额外 Python 绑定。同型号多张独显采用最小总容量，不因无法区分物理卡而退为未知。</p>
 <p>独显容量不足、为零或读取失败时直接返回 CPU，不下载校准模型、不执行集显/CPU OCR 测速，也不继续尝试集显；CPU 结果只缓存于当前进程，不写回配置。显式或历史保存的 <code>cpu/gpu</code> 不增加显存门槛。Torch 及 macOS 的既有设备选择保持不变。</p>
-<p>Windows 使用 DXGI 高性能顺序、D3D12 UMA 属性和 LUID 匹配；适配器编号不写入配置。
-已保存的 <code>gpu</code> 使用 Windows 高性能排序及无设备创建的 D3D12 能力检查，避免逐张创建设备查询 UMA；
-<code>auto</code> 才需要 UMA 分类。旧系统缺少高性能排序接口时仍执行分类以保证独显优先。
+<p>Windows 保留 DXGI 高性能顺序和适配器 LUID，适配器编号不写入配置。
+已保存的 <code>gpu</code> 只做无需创建设备的 D3D12 能力检查。自动选型、硬件诊断和缺少高性能排序接口的旧系统需要分类。
+分类时按 LUID 查询 <code>KMTQAITYPE_ADAPTERTYPE_RENDER</code>，间接显示设备也以对应渲染设备为准。
+系统明确标记为硬件集显且通过 D3D12 能力检查时，记录 <code>kind_source=d3dkmt</code>，跳过创建和释放临时设备。
+此时未查询 UMA，<code>unified_memory</code> 为 <code>null</code>。其余情形沿用 D3D12 UMA 查询，包括无法读取标志或标志冲突的情况。
 <code>gpu</code> 模式下移除显卡会在本次使用 CPU，仍保留配置中的 <code>gpu</code>。
 其他操作系统、驱动探测错误、运行时缺少所需 EP 或 GPU 会话初始化失败时，日志会说明 CPU 回退原因。</p>
 <p>Linux 使用原生 <code>onnxruntime-ep-webgpu</code>，通过 Dawn/Vulkan 执行。
@@ -1687,7 +1728,7 @@ WebGPU 0.4 的 ORT 设备枚举项用于注册 EP，并不绑定 Dawn 的物理�
 </table>
 <p>例如 <code>8086:4680</code>、<code>8086:a780</code>、<code>8086:9a49</code> 直接走 CPU；<code>8086:7d51</code>、<code>8086:7d55</code>、
 <code>8086:56a0</code>、<code>8086:64a0</code>、<code>8086:e20b</code>、<code>8086:b080</code> 进入 GPU 选型，其中确认的独显免校准。
-AMD/NVIDIA 不参与 Intel 分类；Windows DML 的设备规则和 metacommands 保持原样。
+这张架构表只用于 Linux WebGPU 的 Intel 设备。Windows DirectML 的选型和 metacommands 设置见下方模型预设。
 这是 MinerU 的产品支持策略，不是宣称旧 Intel 硬件不支持 WebGPU。</p>
 <p>检查发生在下载校准模型、创建推理会话和校准之前，覆盖 auto、显式 gpu 以及已经保存的 gpu。
 架构回退记录 <code>webgpu_architecture_policy</code>，不改写用户原来的 auto/gpu 配置；低层会话工厂也拒绝旧 Intel 描述符。
@@ -1756,36 +1797,75 @@ MinerU 才在初始化期间补充 <code>GGML_VK_SERIALIZE_SUBMISSIONS=1</code>�
 离线 server 仍禁止为自动选型下载校准模型，缺少本地权重时沿用现有 ONNX CPU 回退。</p>
 <p>档位推荐只消费小模型后端的 GPU/CPU 结论和进程可用逻辑核数，不受 llama 专用后端参数或诊断失败影响。
 GPU 开放全部四档；CPU 至少 12 核开放到 Standard，至少 4 核开放到 Basic，否则只开放 Flash。存在 Standard 时请求默认仍为 Standard。</p>
-<h2 id="_3">模型预设<a class="headerlink" href="#_3" title="Permanent link">¶</a></h2>
+<h2 id="model-presets">模型预设<a class="headerlink" href="#model-presets" title="Permanent link">¶</a></h2>
+<p>表格结构模型单独检查 ONNX Runtime 的 <code>CUDAExecutionProvider</code>。无论小模型使用 Torch 还是 ONNX，
+UNet、LynxTSR 切分模型和合并头都优先使用可加载的 CUDA EP，三个会话均设置 <code>use_tf32=0</code>。
+Torch 模型指定 <code>cuda:N</code> 时，三个会话使用同一逻辑卡号 <code>N</code>。未指定编号时使用逻辑卡 <code>0</code>。
+CUDA EP 负责其支持的算子，网格解码仍由 CPU 完成。该选择不改写全局 ONNX 设备配置。</p>
+<p><code>MINERU_TABLE_DEVICE</code> 默认为 <code>auto</code>，设为 <code>cpu</code> 会跳过 CUDA，<code>cuda</code> 在 EP 缺失时还会输出警告。
+ONNX 栈的 <code>model.onnx_device=cpu</code> 同样禁止表格使用 CUDA。未启用 CUDA 时，ONNX 栈沿用下表或 CPU 策略。</p>
+<p>在 Apple Silicon 上使用 Torch MPS 做表内 OCR 时，<code>auto</code> 让 UNet 和 LynxTSR 切分模型优先使用 WebGPU，
+合并头保留在 CPU。macOS 不传 <code>dawnBackendType</code>，由 Dawn 自动选择 Metal。插件不可用或会话初始化失败时，
+相应模型回退到 CPU。设置 <code>MINERU_TABLE_DEVICE=cpu</code> 可让这三个结构模型都使用 CPU，OCR 继续使用 MPS。
+其他 Torch 设备未启用 CUDA 时，表格结构使用 CPU。</p>
+<p>选中 GPU 后，Windows 默认使用 DirectML，Linux 使用 WebGPU。Plus-M 根据选中适配器的厂商决定解码设备。
+Linux 的 Intel 架构限制在选设备时生效，影响该设备上的全部 ONNX 模型。</p>
 <table>
 <thead>
 <tr>
 <th>模型</th>
-<th>Windows DML</th>
+<th>Windows</th>
 <th>Linux WebGPU</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td>layout / OCR rec / MFR / UNet</td>
+<td>layout / UNet</td>
 <td>GPU</td>
 <td>GPU</td>
 </tr>
 <tr>
-<td>普通 OCR det</td>
-<td>CPU</td>
+<td>OCR 识别</td>
+<td>指定型号优先使用同卡 WebGPU，其余使用 DirectML</td>
 <td>GPU</td>
 </tr>
 <tr>
-<td>印章检测 / 表格分类 / SLANet Plus</td>
+<td>MFR（Plus-M）</td>
+<td>GPU FP16 编码，NVIDIA GPU 解码，其余 CPU 解码</td>
+<td>同左，NVIDIA 需确认 Vulkan 设备绑定</td>
+</tr>
+<tr>
+<td>正文和表格 OCR 检测（Small Det）</td>
+<td>WebGPU 优先，DirectML 备用</td>
+<td>GPU</td>
+</tr>
+<tr>
+<td>印章 OCR 检测（PP-OCRv4）</td>
+<td>WebGPU 优先，DirectML 备用</td>
+<td>GPU</td>
+</tr>
+<tr>
+<td>LynxTSR 切分（<code>eyes_splitter.onnx</code>）</td>
+<td>GPU</td>
+<td>GPU</td>
+</tr>
+<tr>
+<td>LynxTSR 合并（<code>head.onnx</code>）</td>
 <td>CPU</td>
 <td>CPU</td>
 </tr>
 </tbody>
 </table>
-<p>普通文字检测和印章检测在模型入口通过 <code>ocr_det</code> / <code>seal_det</code> 明确区分。
-UNet 与其他模型共享 <code>RuntimeDevice</code> 中的 ONNX 选型，不单独测速；ONNX 栈的 UNet 不受旧 <code>MINERU_TABLE_DEVICE</code> 覆盖。
-Torch 栈中的表格仍使用其原有 CPU/CUDA 策略。旧实验引擎和实验开关已经移除。</p>
+<p>正文、表格和印章检测在模型入口分别标记为 <code>ocr_det</code>、<code>table_det</code> 和 <code>seal_det</code>。
+正文按 <code>RuntimeDevice</code> 的选型加载权重，CPU 使用 Tiny Det，GPU 使用 Small Det。表格始终使用 Small Det。
+印章检测按需加载专用的 PP-OCRv4 模型，保留多边形后处理和弯曲文字裁剪。
+三类检测共享设备选型，不单独测速，各自保留独立的参数和会话。选中 CPU 时均使用 CPU，单个会话初始化降级时沿用已选权重。</p>
+<p>Windows 的设备选择和自动校准仍使用 DirectML。三类检测优先使用同卡 WebGPU。
+OCR 识别只在实测受益的 Radeon 8060S（<code>1002:1586</code>）和 RTX 3060 Ti（<code>10de:2489</code>）上沿用这一策略。
+这些会话按 DXGI LUID、厂商和设备 ID 匹配 WebGPU 注册项。Vulkan 按型号过滤后，
+仅在唯一可见显卡的 LUID 与所选适配器一致时启用 WebGPU。插件不可用、无法确认同卡或会话初始化失败时，使用原适配器的 DirectML。
+若 DirectML 初始化也失败，仅该会话回退到 CPU。
+Windows 上的 LynxTSR 切分模型沿用 ORT 默认的 DirectML metacommands 设置。</p>
 <table>
 <thead>
 <tr>
@@ -1794,6 +1874,7 @@ Torch 栈中的表格仍使用其原有 CPU/CUDA 策略。旧实验引擎和实�
 <th>MFR</th>
 <th>rec</th>
 <th>UNet</th>
+<th>正文、表格和印章检测</th>
 </tr>
 </thead>
 <tbody>
@@ -1803,6 +1884,7 @@ Torch 栈中的表格仍使用其原有 CPU/CUDA 策略。旧实验引擎和实�
 <td>开</td>
 <td>关</td>
 <td>关</td>
+<td>关</td>
 </tr>
 <tr>
 <td>AMD</td>
@@ -1810,11 +1892,13 @@ Torch 栈中的表格仍使用其原有 CPU/CUDA 策略。旧实验引擎和实�
 <td>开</td>
 <td>开</td>
 <td>开</td>
+<td>关</td>
 </tr>
 <tr>
 <td>NVIDIA</td>
 <td>开</td>
 <td>开</td>
+<td>关</td>
 <td>关</td>
 <td>关</td>
 </tr>
@@ -1824,18 +1908,66 @@ Torch 栈中的表格仍使用其原有 CPU/CUDA 策略。旧实验引擎和实�
 <td>ORT 默认</td>
 <td>ORT 默认</td>
 <td>ORT 默认</td>
+<td>ORT 默认</td>
 </tr>
 </tbody>
 </table>
-<p>厂商表中的开关只适用于 DML 的 metacommands，关闭对应 <code>disable_metacommands=true</code>；WebGPU 不使用这些预设。
-Intel layout 优先首轮响应；NVIDIA layout 采用后续补测结论。
-MFR 只有实际批量为 8 时使用 DML/WebGPU，1–7 张使用惰性创建、复用的 CPU 会话，不补齐。
-自定义批量小于 8 时全部使用 CPU；依据实际 EP 判断是否分流，GPU 初始化已回退 CPU 时不创建多余尾批会话。
-每个 DML 会话的 <code>run</code> 都串行化，不依赖宿主是否打开全局推理锁。
+<p>厂商表中的开关只控制 DML 的 metacommands。关闭时传入 <code>disable_metacommands=true</code>，模型仍由 DML 加速。WebGPU 不使用这些预设。
+Intel layout 优先首轮响应；NVIDIA layout 采用后续补测结论。</p>
+<h3 id="plus-m">Plus-M 公式识别<a class="headerlink" href="#plus-m" title="Permanent link">¶</a></h3>
+<p><a href="../model-assets/#plus-m">Plus-M Lite R4</a> 直接读取随包发布的编码图和解码图，使用已选适配器的厂商 ID 决定解码路径。K 为单轮最多提议的词数，主模型同时校验 K+1 个位置。</p>
+<table>
+<thead>
+<tr>
+<th>已选设备</th>
+<th>编码</th>
+<th>解码</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>CPU</td>
+<td>CPU FP32</td>
+<td>CPU K2</td>
+</tr>
+<tr>
+<td>Intel DirectML 或 WebGPU</td>
+<td>GPU FP16</td>
+<td>CPU K2</td>
+</tr>
+<tr>
+<td>AMD DirectML 或 WebGPU</td>
+<td>GPU FP16</td>
+<td>CPU K4</td>
+</tr>
+<tr>
+<td>NVIDIA DirectML</td>
+<td>GPU FP16</td>
+<td>同卡 DirectML K1</td>
+</tr>
+<tr>
+<td>NVIDIA WebGPU</td>
+<td>GPU FP16</td>
+<td>同卡 WebGPU K2</td>
+</tr>
+</tbody>
+</table>
+<p>Intel 和 AMD 上，CPU 会话将有效行的 12 路交叉注意力缓存转成 FP32。解码使用四线程且有多批输入时，
+可同时编码下一批。用户设置或进程配额限制为一至三线程时按顺序执行。纯 CPU 路径始终按顺序编解码。Apple Silicon 的 CPU 编码按单图并行，调用线程计入线程预算。
+每批最多 8 张，DirectML 编码尾批补零，WebGPU 和 CPU 按实际行数编码，输出只保留真实行。</p>
+<p>Windows NVIDIA 在进程选择 DirectML 且未显式指定执行后端时，仅公式模型优先尝试同卡 WebGPU K2。
+初始化或推理失败时改用同卡 DirectML K1 的编码器和解码器，推理中的批次用原输入重试。
+显式指定的执行后端保持固定。Linux NVIDIA WebGPU 需要确认 Vulkan 设备绑定。
+已选 GPU 时，如果所需的 GPU 会话最终不可用，公式识别会报错。其他模型的设备选择保持不变。</p>
+<h3 id="_3">会话执行与回退<a class="headerlink" href="#_3" title="Permanent link">¶</a></h3>
+<p>MinerU 在 Windows 创建 DirectML 会话前将进程内 ORT 默认日志等级设为 3（Error）。
+同一进程中使用 ORT 默认日志的组件都会屏蔽警告（包括 <code>ep.dmlexecutionprovider.device_id</code> 重复设置），
+保留错误和致命错误。此设置无法屏蔽导入 ONNX Runtime 时已输出的警告。</p>
+<p>每个 DML 会话的 <code>run</code> 都串行化，不依赖宿主是否打开全局推理锁。
 WebGPU 的所有会话创建和 <code>run</code> 共用进程内锁，因为多个会话共享 Dawn 状态；CPU 会话不使用此锁。
 参见 <a href="https://github.com/microsoft/onnxruntime/issues/32561">上游并发问题</a>。
 GPU 会话必须实际启用目标 EP，关闭 Python 层整会话静默回退；不支持的图中算子仍可由 ORT 分配给 CPU。
-WebGPU 初始化失败时使用未绑定插件的新 SessionOptions 创建 CPU 会话，并保留线程、内存及 profiling 设置。</p>
+WebGPU 初始化失败时，Windows 的 OCR 检测和识别使用原会话选项重试 DirectML，Linux 和 macOS 使用独立选项创建 CPU 会话。回退保留线程、内存及 profiling 设置，隔离插件绑定。</p>
 <h2 id="_4">六图测速和阈值<a class="headerlink" href="#_4" title="Permanent link">¶</a></h2>
 <h3 id="ocr-rec">OCR rec 精简输出<a class="headerlink" href="#ocr-rec" title="Permanent link">¶</a></h3>
 <p>CPU、DML 和 WebGPU 的 ONNX rec 共用 <code>ctc-ids-scores-v1</code> 派生图。保留原始 Softmax，在图末端增加
@@ -1843,10 +1975,11 @@ ArgMax / ReduceMax，只返回 <code>[batch,time]</code> 的 int64 字符 ID 与
 CTC 去重、blank 删除、置信度平均和输入顺序还原继续由识别器处理；Torch 路径保持现有实现。
 对于 <code>[6,3,48,320]</code> 输入，原始 <code>[6,40,18710]</code> 概率输出约 17.13 MiB，精简输出仅 2.81 KiB。</p>
 <p>原始下载权重不被修改。首次使用时惰性加载 <code>onnx</code>，在 <code>model.base_dir/.derived/ocr-rec/</code> 中按
-源文件 SHA256 和输出格式版本生成派生模型；文件锁、校验值和原子替换保护并发创建与缓存复用，
-损坏的缓存会重建。当前转换支持内嵌权重的 float32、三维概率输出、固定字符数和 opset ≥ 11 的 rec 图。
+源文件 SHA256 和输出格式版本生成派生模型，使用文件锁和原子替换保护并发创建。
+已安装的 4.5 模型直接使用发布清单中的摘要定位缓存，命中时只检查元数据和文件大小。旧缓存缺少大小记录或文件截断时会重建。
+外部传入的模型仍按文件内容计算摘要。当前转换支持内嵌权重的 float32、三维概率输出、固定字符数和 opset ≥ 11 的 rec 图。
 正常会话和 CPU 回退都使用同一输出契约；精简模型不是 ORT 特定 EP 的预编译文件。</p>
-<p>自动选型也使用该派生图，图转换发生在 15 秒 worker 预算之外。报告记录源模型、派生模型 SHA256
+<p>自动选型也使用该派生图，图转换不计入校准子进程的时限。报告记录源模型、派生模型 SHA256
 及 <code>output_format</code>，阈值工具拒绝混合完整概率输出和精简输出的报告。已有保存的 cpu/gpu 不会被覆盖；
 需要重新测速时设置 <code>auto</code>。历史完整概率输出测速保留作为优化前对照，不据此重新推导精简图阈值。
 本机阶段耗时、输出一致性和 EP 验证见 <a href="https://github.com/opendatalab/MinerU/blob/master/docs/archive/performance/onnx-compact-rec-validation.md">精简 rec 生产验证</a>。</p>
@@ -1854,16 +1987,17 @@ CTC 去重、blank 删除、置信度平均和输入顺序还原继续由识别�
 <p>图片和 manifest 位于包内 <code>resources/onnx_calibration</code>，包含原始中英数字句子、来源和 SHA256。
 重新生成工具 <code>scripts.make_onnx_calibration_samples</code> 需要显式提供字体；部署时直接读取固定 PNG，
 不需要系统字体。输入复用生产 rec 的 BGR、动态宽度和归一化逻辑；CPU/GPU 使用同一份 batch6。</p>
-<p>CPU/GPU 先各预热 1 次、计时 3 次，顺序为 CPU→GPU；默认线程为 4/1，生产显式线程配置同时应用于测速。
+<p>CPU/GPU 先各预热 1 次、计时 3 次。通常先测 CPU，Windows Intel DirectML 的首次自动校准先测 GPU。
+默认线程为 4/1，生产显式线程配置同时应用于测速。
 初步比值为 GPU 三次中位数 / CPU 三次中位数。以下任一条件触发追加：</p>
 <ul>
 <li>比值与当前后端阈值的绝对距离 ≤ 0.1（阈值 0.8 时为 0.7–0.9，含边界）；</li>
 <li>任一后端的 <code>(max-min)/median &gt; 0.15</code>；</li>
 <li>观测范围 <code>[min(gpu)/max(cpu), max(gpu)/min(cpu)]</code> 包含阈值。该范围不是统计置信区间。</li>
 </ul>
-<p>追加时复用原来的两个会话，继续按 CPU→GPU 串行各运行 6 次，使每端总计 10 次：
+<p>追加时复用原来的两个会话，按首轮顺序串行各运行 6 次，使每端总计 10 次：
 前 3 次重新归为预热，后 7 次取中位数。已有第 4 次调用保留，不重新建会话或丢弃整个短测。
-校准工具的 GPU-first 对照对两个阶段都使用相反顺序；生产始终 CPU-first。</p>
+校准工具的 GPU-first 对照也在两个阶段都先测 GPU。</p>
 <p>长测使用包含端点的四分位距 / 中位数衡量波动，并比较前3、后3个正式样本的中位数变化 / 整段中位数。
 两者均须 ≤ 0.15。一个孤立慢采样不会自动否决中位数，但持续漂移或大幅波动会令 <code>decision_valid=false</code>：
 当次使用 CPU、保留 auto，不保存为 CPU 性能胜出。稳定长测最终仍按中位数比值 ≤ 0.8 选择 GPU；
@@ -1880,9 +2014,22 @@ UHD 770 关闭预打包仍存在内容错误及挂起，生产 WebGPU 布局和�
 Linux 8060S 六图预检比值为 0.420、0.502、0.523，解码一致；目前没有跨硬件证据支持另设 WebGPU 数值。
 原三机校准推导值为 0.69639683662382，保留为历史参考；已有 24 次记录按 0.8 判断仍得到相同选择。
 详细数据见 <a href="https://github.com/opendatalab/MinerU/blob/master/docs/archive/performance/onnx-selection-validation.md">DML 三机校准报告</a> 和 <a href="https://github.com/opendatalab/MinerU/blob/master/docs/archive/performance/onnx-webgpu-validation.md">Linux WebGPU 生产验证</a>。</p>
-<p>下载和设备发现不计入 worker 预算。独立隐藏子进程的总超时为 15 秒，包含解释器启动、加载及推理；
-1–2 秒只是小样本推理目标。结果记录 backend、模型/输入校验值、ORT/EP 版本、参数、provider、初始化、预热和正式计时。
+<p>所有设备的校准子进程共用 15 秒时限，包含解释器启动、会话初始化和推理。下载、模型准备和设备发现不计入时限。
+1–2 秒是小样本推理目标，选型仍只比较预热后的推理时间。总时限耗尽时本进程使用 CPU，保留 <code>auto</code>，不保存测速结论。
+结果记录 backend、模型/输入校验值、ORT/EP 版本、参数、provider、初始化、预热和正式计时。
 CPU/GPU 解码 token 必须一致，整会话回退 CPU 或计时无效都视为失败。</p>
+<h3 id="intel-dml-recovery">Windows Intel DirectML 慢启动恢复<a class="headerlink" href="#intel-dml-recovery" title="Permanent link">¶</a></h3>
+<p>仅当默认值或配置文件中的 <code>model.onnx_device=auto</code> 需要校准 Intel DirectML 且成功获取选型锁时启用。
+未获取选型锁时仍可测速，跳过缓存维护。环境变量覆盖（包括
+<code>MINERU_MODEL_ONNX_DEVICE=auto</code>）、显式或已保存的 <code>cpu/gpu</code>、独立测速工具均不触发缓存维护。</p>
+<p>从开始创建 DML 会话起满 1 秒仍未完成时，MinerU 检查校准进程实际打开的 Intel 着色器缓存。
+只有识别到唯一文件、大小至少 100 MiB 且本阶段读取量不低于该大小时，才中止本次校准。
+工作进程退出后，以独占句柄复核文件标识、大小、修改时间和格式，原地改名为 <code>&lt;原文件名&gt;.mineru.bak</code>，
+由驱动在下次使用时重建。不会覆盖已有备份。文件身份不明、被占用或已改变时保留原件。</p>
+<p>中断后仅在剩余时间内重新校准一次，恢复 CPU 优先顺序，继续核对解码结果和采样稳定性。
+两轮合计 15 秒，其中预留 0.5 秒收尾。备份失败也不延长时限。
+共用该缓存的其他 Python 程序首次调用 GPU 时可能需要重新编译着色器。
+如需恢复备份，请先退出使用该缓存的程序，将新生成的同名文件移到别处，再去掉备份名末尾的 <code>.mineru.bak</code>。</p>
 <h3 id="_6">发布前校准<a class="headerlink" href="#_6" title="Permanent link">¶</a></h3>
 <p>在 Ultra 5 / Arc 130T、i7-12700 / UHD 770、MAX395 / 8060S 上使用相同代码、权重、样本和 ORT：</p>
 <div class="highlight"><pre><span></span><code><span class="p">.\.</span><span class="n">venv</span><span class="p">\</span><span class="n">Scripts</span><span class="p">\</span><span class="n">python</span><span class="p">.</span><span class="n">exe</span> <span class="n">-m</span> <span class="n">scripts</span><span class="p">.</span><span class="n">benchmark_onnx_selection</span> <span class="n">devices</span>
@@ -1909,29 +2056,36 @@ WebGPU 推导新阈值需要至少三台不同标签机器的完整五进程报�
 各组通过 <code>--expect</code> 按独立性能证据标记。不能混合 DML/WebGPU、EP 版本或 WebGPU 参数来推导阈值。
 报告 schema v2 增加 backend/EP 字段；推导工具仍接受历史 v1 DML 报告。
 WebGPU 阈值为 <code>None</code> 时，需要校准的 auto 路径保留 <code>auto</code> 并临时使用 CPU；显式 <code>gpu</code> 和确认的独显不受此限制。</p>
-<h2 id="_7">安装<a class="headerlink" href="#_7" title="Permanent link">¶</a></h2>
-<p>Windows x64 的直接依赖为 <code>onnxruntime-directml&gt;=1.24.4,&lt;2</code>，其他平台使用 <code>onnxruntime&gt;=1.24.4,&lt;2</code>，
-不按 Python 版本拆分条件。DirectML 包本身包含 CPU provider。</p>
-<p>项目要求 Python &gt;=3.11。Linux x86_64 和 aarch64 同时安装 <code>onnxruntime-ep-webgpu&gt;=0.4.0,&lt;1</code>；
-这是与 ORT 并存的插件，不替换 <code>onnxruntime</code>。macOS 和 Windows 不安装此插件。
+<h2 id="installation">安装<a class="headerlink" href="#installation" title="Permanent link">¶</a></h2>
+<p>Windows x64 从 MinerU 4.5 和 DocVortex 0.9 起统一安装 <code>onnxruntime-windowsml&gt;=1.30.1,&lt;2</code>。
+该发行包提供 CPU 和 DirectML。MinerU 仍按模型显式创建会话，检测优先走同卡 WebGPU，
+不启用 Windows ML 的自动 EP 下载与调度。DocVortex 的 Magika 继续使用 CPU。
+其余平台（包括 macOS）使用 <code>onnxruntime&gt;=1.24.4,&lt;2</code>。</p>
+<p>各平台统一安装 <code>onnxruntime-ep-webgpu&gt;=0.6.0,&lt;1</code>，插件与已有的 ONNX Runtime 共用运行时。
+实际安装取决于上游是否为目标系统提供 wheel。0.6.0 的 macOS 插件需要 Apple Silicon 和 macOS 14 或更新版本。
 Linux 还需系统提供 <code>libvulkan.so.1</code> 和可用的 GPU Vulkan 驱动。使用 uv 管理环境：</p>
 <div class="highlight"><pre><span></span><code>.venv/bin/uv<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>--python<span class="w"> </span>.venv/bin/python<span class="w"> </span>-e<span class="w"> </span>.
 .venv/bin/uv<span class="w"> </span>pip<span class="w"> </span>check<span class="w"> </span>--python<span class="w"> </span>.venv/bin/python
 </code></pre></div>
-<p>插件注册前，<code>ort.get_available_providers()</code> 不一定列出 WebGPU；用上面的 <code>devices</code> 命令检查插件发现能力。</p>
-<p>已有环境从 CPU 包迁移时，先卸载 <code>onnxruntime</code>，再安装 DirectML，避免两个发行包覆盖同一模块。
+<p>插件注册前，<code>ort.get_available_providers()</code> 不一定列出 WebGPU。Windows 上可查看 <code>ONNX session ready</code> 日志，
+核对 <code>ocr_det</code>、<code>table_det</code> 和 <code>seal_det</code> 的首选 provider 是否为 <code>WebGpuExecutionProvider</code>。在使用 MPS 的 Mac 上，
+可通过同一日志核对 <code>unet</code> 和 <code>lynxtsr_splitter</code>。</p>
+<p>在 macOS 上，部分 ORT 和 WebGPU 插件版本会同时加载同名的 Objective-C 遥测类
+（<a href="https://github.com/microsoft/onnxruntime/issues/34746">上游问题 #34746</a>）。
+MinerU 默认只在注册插件时过滤这两个库的 <code>MATStreamingSessionDelegate</code> 重名提示。
+注册期间进程内的其他标准错误输出会延迟到注册结束后写回。若宿主在此期间启动继承标准错误的子进程，
+子进程后续的日志可能无法显示。可在启动宿主前设置 <code>OBJC_DEBUG_DUPLICATE_CLASSES=YES</code> 停用过滤并查看原始输出。</p>
+<p>在 Windows x64 上，若清理旧版 ONNX Runtime 后缺少 <code>onnxruntime</code> 模块文件，可强制重装
+<code>onnxruntime-windowsml</code> 恢复。保留独立的 <code>onnxruntime-ep-webgpu</code> 插件。
 安装后用 <code>import onnxruntime; print(onnxruntime.__version__, onnxruntime.get_available_providers())</code> 检查实际能力。</p>
+<p>Windows x64 的 <code>onnxruntime-windowsml==1.30.1.202610302006</code> 在导入时可能输出
+<code>Init provider bridge failed</code>。实测的 CPython 3.14 wheel 没有附带 <code>onnxruntime_providers_shared.dll</code>。
+仅凭导入警告无法判断 GPU 是否生效。检查自动选卡日志和各模型的实际 provider，
+并保留后续的插件注册、会话创建和推理错误。不要从其他 ORT 发行包复制 DLL。</p>
 <p>文件识别使用 <code>mineru-magika&gt;=1.0.3,&lt;1.1.0</code>，Python 导入名仍为 <code>magika</code>，由 DocVortex 声明依赖。
-迁移已有环境时须先卸载旧 <code>magika</code>，再安装新发行包，避免两个包覆盖同一模块。</p>
-<p>2026-10-18 已使用 DocVortex 提交 <code>545570c4bffa2a668b7db03b5d3117e7a13faf8c</code> 完成
-Windows x64 的完整依赖安装、发行包身份、真实分类、rec 与文档解析验收。
-该提交的版本号仍为 <code>0.5.16</code>，当前 PyPI 同版本仍是旧依赖；因此验收使用固定提交构建的 wheel。
-在兼容版本发布到 PyPI 并更新最低版本前，源码安装应显式指定该提交：</p>
-<div class="highlight"><pre><span></span><code><span class="p">.\.</span><span class="n">venv</span><span class="p">\</span><span class="n">Scripts</span><span class="p">\</span><span class="n">uv</span><span class="p">.</span><span class="n">exe</span> <span class="n">pip</span> <span class="n">install</span> <span class="p">-</span><span class="n">-python</span> <span class="p">.</span><span class="n">venv</span><span class="p">/</span><span class="n">Scripts</span><span class="p">/</span><span class="n">python</span><span class="p">.</span><span class="n">exe</span> <span class="n">-e</span> <span class="p">.</span> <span class="s2">"docvortex @ git+https://github.com/myhloli/DocVortex.git@545570c4bffa2a668b7db03b5d3117e7a13faf8c"</span>
-<span class="p">.\.</span><span class="n">venv</span><span class="p">\</span><span class="n">Scripts</span><span class="p">\</span><span class="n">uv</span><span class="p">.</span><span class="n">exe</span> <span class="n">pip</span> <span class="n">check</span> <span class="p">-</span><span class="n">-python</span> <span class="p">.</span><span class="n">venv</span><span class="p">/</span><span class="n">Scripts</span><span class="p">/</span><span class="n">python</span><span class="p">.</span><span class="n">exe</span>
-</code></pre></div>
-<p>不能把两个 ORT 发行包或两个 Magika 发行包同时存在视为有效安装。
-版本、校验值、平台矩阵与实测结果见 <a href="https://github.com/opendatalab/MinerU/blob/master/docs/archive/performance/onnx-dependency-validation.md">依赖验收报告</a>。</p></div>
+迁移已有环境时须先卸载旧 <code>magika</code>，再安装新发行包，避免两个包覆盖同一模块。
+不能把两个 Magika 发行包同时存在视为有效安装。</p>
+<p>旧版 DirectML 发行包的历史实测结果见 <a href="https://github.com/opendatalab/MinerU/blob/master/docs/archive/performance/onnx-dependency-validation.md">依赖验收报告</a>。</p></div>
 
 
 
@@ -2050,7 +2204,7 @@ Windows x64 的完整依赖安装、发行包身份、真实分类、rec 与文�
       
     
   
-  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85172, "forks": 7010, "version": "mineru-4.4.6-released", "updated_at": "2026-12-14T05:07:44Z"}</script>
+  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85652, "forks": 7036, "version": "mineru-4.4.6-released", "updated_at": "2026-12-24T09:19:55Z"}</script>
   <script src="../../../javascripts/repo-stats.js" defer></script>
 
   </body>

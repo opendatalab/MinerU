@@ -1436,10 +1436,27 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="来源与产品扩展">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#_2" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        矫正页的原文定位
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
-  <a href="#_2" class="md-nav__link">
+  <a href="#_3" class="md-nav__link">
     <span class="md-ellipsis">
       
         序列化和素材
@@ -1517,7 +1534,15 @@ Middle 保留 <code>is_full_document</code>、PageInfo、Block 和 Span。默认
 <code>flash/medium/high/xhigh</code> 映射为 <code>flash/basic/standard/advanced</code>。
 仅接受 <code>txt/ocr</code>，不存请求值或 <code>auto</code>，不重复存 <code>effort/mineru_version</code>。
 MinerU 校验已存在的自身扩展；DocVortex 不依赖产品枚举，完整保留其他应用扩展。</p>
-<h2 id="_2">序列化和素材<a class="headerlink" href="#_2" title="Permanent link">¶</a></h2>
+<h3 id="_2">矫正页的原文定位<a class="headerlink" href="#_2" title="Permanent link">¶</a></h3>
+<p>OCR 页成功执行整页旋转或联合矫正后，块坐标和布局尺寸以矫正页为准。
+可选的 <code>extensions.mineru_source_transforms</code> 按原文零基页号的十进制字符串保存
+3 × 3 逆变换矩阵，仅记录已矫正的页。选页时，键与 <code>PageInfo.page_idx</code> 同步映射。</p>
+<p>回到原文定位时，将矫正页归一化点 <code>[x, y, 1]ᵀ</code> 左乘对应矩阵，再除以第三分量，
+得到原页显示方向的归一化坐标。原 PDF 自带的旋转已计入显示方向。
+矩形需投影四角，取外接框并裁到页内。缺少映射时沿用原坐标。
+Advanced 在联合矫正页复用 V4 版面，仍保留 <code>tier="advanced"</code> 和调用时的图片分析设置。</p>
+<h2 id="_3">序列化和素材<a class="headerlink" href="#_3" title="Permanent link">¶</a></h2>
 <p>DocumentResult 与 ParseResult 继续存在。MinerU 的 PDF ParseResult 序列化仍省略
 递归 image_base64，非 PDF 保持原有图片表示；源对象不被修改。因此协议统一不代表
 所有结果包装的图片字段完全相同。DocVortex 继续使用 AssetStore 和显式素材外置。
@@ -1649,7 +1674,7 @@ HTTP 请求、输出文件名和 ZIP 布局保持不变；ZIP 内文档必须使
       
     
   
-  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85172, "forks": 7010, "version": "mineru-4.4.6-released", "updated_at": "2026-12-14T05:07:44Z"}</script>
+  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85652, "forks": 7036, "version": "mineru-4.4.6-released", "updated_at": "2026-12-24T09:19:55Z"}</script>
   <script src="../../../../javascripts/repo-stats.js" defer></script>
 
   </body>

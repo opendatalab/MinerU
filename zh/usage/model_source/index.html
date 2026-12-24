@@ -947,6 +947,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="下载、检查和离线使用">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#4-45" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        从 4 升级到 4.5
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -1569,6 +1586,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="下载、检查和离线使用">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#4-45" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        从 4 升级到 4.5
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -1684,7 +1718,7 @@
 
 
 <div><h1 id="_1">模型下载与配置<a class="headerlink" href="#_1" title="Permanent link">¶</a></h1>
-<p>MinerU 4.0 独立配置小模型后端和 VLM 引擎。配置文件默认位于 <code>$MINERU_HOME/config.yaml</code>（<code>MINERU_HOME</code> 默认 <code>~/.mineru</code>），可通过 <code>MINERU_CONFIG</code> 指定其他文件。</p>
+<p>MinerU 4.5 独立配置小模型后端和 VLM 引擎。配置文件默认位于 <code>$MINERU_HOME/config.yaml</code>（<code>MINERU_HOME</code> 默认 <code>~/.mineru</code>），可通过 <code>MINERU_CONFIG</code> 指定其他文件。</p>
 <div class="highlight"><pre><span></span><code><span class="nt">model</span><span class="p">:</span>
 <span class="w">  </span><span class="nt">source</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">auto</span>
 <span class="w">  </span><span class="nt">base_dir</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">~/.mineru/models</span>
@@ -1700,7 +1734,7 @@ mineru-kit<span class="w"> </span>parse<span class="w"> </span>document.pdf<span
 <p>Windows PowerShell：</p>
 <div class="highlight"><pre><span></span><code><span class="nv">$env:MINERU_MODEL_SOURCE</span> <span class="p">=</span> <span class="s2">"modelscope"</span>
 </code></pre></div>
-<p>小模型包 <code>MinerU-4_models_torch</code> 和 <code>MinerU-4_models_onnx</code> 在 Hugging Face 与 ModelScope 均已登记；VLM 原始权重与 llama.cpp 的 GGUF/mmproj 使用不同模型仓库，由所选引擎决定。Basic 需要对应小模型包，Standard 还需要 VLM 模型，并同时支持 Advanced 请求。</p>
+<p>小模型包 <code>MinerU-4.5_models_torch</code> 和 <code>MinerU-4.5_models_onnx</code> 在 Hugging Face 与 ModelScope 均已登记；VLM 原始权重与 llama.cpp 的 GGUF/mmproj 使用不同模型仓库，由所选引擎决定。Basic 需要对应小模型包，Standard 还需要 VLM 模型，并同时支持 Advanced 请求。</p>
 <h2 id="offline-models">下载、检查和离线使用<a class="headerlink" href="#offline-models" title="Permanent link">¶</a></h2>
 <p><span id="_3"></span></p>
 <p>按当前配置下载并验证 Standard 部署模型：</p>
@@ -1722,7 +1756,11 @@ mineru-kit<span class="w"> </span>models<span class="w"> </span>verify<span clas
 <span class="nb">export</span><span class="w"> </span><span class="nv">MINERU_MODEL_SOURCE</span><span class="o">=</span><span class="nb">local</span>
 mineru-kit<span class="w"> </span>parse<span class="w"> </span>document.pdf<span class="w"> </span>-o<span class="w"> </span>document.md<span class="w"> </span>--tier<span class="w"> </span>standard
 </code></pre></div>
-<p>只需 Basic 时将下载档位改为 <code>basic</code>；Advanced 不使用独立下载档位。<code>model.base_dir</code> 控制模型根目录，下载前设置；完成标记和必需文件共同决定模型是否就绪。重复下载会利用 provider 缓存；不应手动创建完成标记。</p>
+<p>只需 Basic 时将下载档位改为 <code>basic</code>；Advanced 不使用独立下载档位。<code>model.base_dir</code> 控制模型根目录，请在下载前设置。</p>
+<h3 id="4-45">从 4 升级到 4.5<a class="headerlink" href="#4-45" title="Permanent link">¶</a></h3>
+<p>保留当前模型根目录，运行上面的下载命令。4.5 会独立下载所选后端的小模型包，ONNX 约 433 MB，Torch 约 412 MB。旧版目录保持原样。后续下载只补齐本版缺失或校验失败的文件。</p>
+<p>启动和 <code>models show</code> 只检查 4.5 小模型文件的类型和大小。若怀疑权重损坏，用 <code>models verify</code> 核对 SHA-256，再用 <code>models download</code> 修复。</p>
+<p>已安装早期 4.5 公式模型的用户也需补齐所选后端的 <code>MFR/pp_formulanet_plus_m_lite/</code>。ONNX 只需同目录下的 <code>graphs.zip</code> 和 <code>weights.data</code>（共约 202 MB），包含 GPU 所需的 FP16 图，无需手动解压。Torch 约 170 MB，离线部署请完整复制该目录。旧的 <code>.derived/mfr/</code> 缓存不再读取或生成。</p>
 <p><code>local</code> 模式只使用就绪的本地模型，缺失时报错，不自动下载。显式执行 <code>models download</code> 是下载操作，即使配置为 <code>local</code>，该命令也会临时采用自动远端模型源。</p>
 <p>本地 VLM 也支持显式选择 <code>mlx</code>；auto 不会选中它，也没有 MinerU MLX extra。独立依赖安装见 <a href="../../quick_start/extension_modules/">扩展模块</a>。</p>
 <h2 id="vlm">远程 VLM 服务<a class="headerlink" href="#vlm" title="Permanent link">¶</a></h2>
@@ -1977,7 +2015,7 @@ mineru-kit<span class="w"> </span>parse<span class="w"> </span>document.pdf<span
       
     
   
-  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85172, "forks": 7010, "version": "mineru-4.4.6-released", "updated_at": "2026-12-14T05:07:44Z"}</script>
+  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85652, "forks": 7036, "version": "mineru-4.4.6-released", "updated_at": "2026-12-24T09:19:55Z"}</script>
   <script src="../../../javascripts/repo-stats.js" defer></script>
 
   </body>

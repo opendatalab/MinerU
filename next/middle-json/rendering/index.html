@@ -1745,13 +1745,15 @@ table 会回退到自定义 renderer。</p>
 不保留空源页或源页面硬分页，<code>page_footnote</code> 继续输出。标题、正文和页面脚注 anchor 使用稳定安全的
 document-wide target；Index 与 fragment 链接只跳转到真实目标。普通文字、样式、代码、metadata、
 链接和路径均执行 TeX 转义；MiddleJson 中不含外层定界符的行内/行间 LaTeX 公式按原始内容输出。</p>
-<p>图片只引用 <code>png</code>、<code>jpg/jpeg</code> 或 <code>pdf</code> 的安全 <code>image_path</code>。<code>asset_base_path</code> 相对于实际编译目录
+<p>PDF 解析生成的常规截图和表格内裁图默认使用无损 WebP。Tasks 和 WebUI 导出 LaTeX 包时，
+会把这些 WebP 转成 PNG 并更新 TeX 引用。同一任务同时请求 <code>default</code> 和 <code>latex</code> 时，
+Markdown 和 JSON 仍引用原始 WebP，压缩包内同时保留两种素材。</p>
+<p>只返回源码的 <code>render_latex()</code> 只引用 <code>png</code>、<code>jpg/jpeg</code> 或 <code>pdf</code> 的安全 <code>image_path</code>。<code>asset_base_path</code> 相对于实际编译目录
 拼接 sidecar；renderer 不复制图片。data URI、远程 URL、缺失路径和 XeLaTeX 不支持的格式会输出
 可见替代信息，远程 URL 保留为链接。HTML table 使用 <code>longtable</code>，支持 <code>rowspan/colspan</code>、嵌套表、
 富文本、公式、链接和相对图片；结构无效时依次回退表格图片、可见文本与占位。</p>
 <p>renderer 不执行生成的源码。裸公式属于保真通道，可能包含任意 TeX 指令；来自不可信文档的 <code>.tex</code>
-必须在隔离环境中以禁用 Shell Escape 的方式编译。该能力只属于严格 <code>mineru.render</code> 公共面，不新增
-ParseResult 方法，也不迁移 CLI、API、doclib 或 parse-job <code>output_formats</code>。</p>
+必须在隔离环境中以禁用 Shell Escape 的方式编译。</p>
 <h2 id="docx">可编辑 DOCX<a class="headerlink" href="#docx" title="Permanent link">¶</a></h2>
 <div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">pathlib</span><span class="w"> </span><span class="kn">import</span> <span class="n">Path</span>
 
@@ -2230,7 +2232,7 @@ underline/strikethrough 包裹的 ASCII 空格按 dev 规则转为 <code>_</code
       
     
   
-  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85172, "forks": 7010, "version": "mineru-4.4.6-released", "updated_at": "2026-12-14T05:07:44Z"}</script>
+  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85652, "forks": 7036, "version": "mineru-4.4.6-released", "updated_at": "2026-12-24T09:19:55Z"}</script>
   <script src="../../../javascripts/repo-stats.js" defer></script>
 
   </body>
