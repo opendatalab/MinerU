@@ -188,6 +188,7 @@ Windows 和 Linux 支持兼容的 Intel、AMD、NVIDIA 集显与独显加速，m
 - [DocVortex](https://github.com/myhloli/docvortex)
 - [metafile-render](https://github.com/myhloli/metafile-render)
 - [TableStructureRec](https://github.com/RapidAI/TableStructureRec)
+- [LynxTSR](https://github.com/Torvexlabs/LynxTSR)
 - [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR)
 - [PaddleOCR2Pytorch](https://github.com/frotms/PaddleOCR2Pytorch)
 - [pypdfium2](https://github.com/pypdfium2-team/pypdfium2)

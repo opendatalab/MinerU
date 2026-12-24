@@ -218,6 +218,7 @@ This repository is licensed under the [MinerU Open Source License](https://githu
 - [DocVortex](https://github.com/myhloli/docvortex)
 - [metafile-render](https://github.com/myhloli/metafile-render)
 - [TableStructureRec](https://github.com/RapidAI/TableStructureRec)
+- [LynxTSR](https://github.com/Torvexlabs/LynxTSR)
 - [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR)
 - [PaddleOCR2Pytorch](https://github.com/frotms/PaddleOCR2Pytorch)
 - [pypdfium2](https://github.com/pypdfium2-team/pypdfium2)
