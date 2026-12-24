@@ -1388,6 +1388,17 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#451" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        4.5.1
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#450" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2501,6 +2512,17 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#451" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        4.5.1
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#450" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3587,6 +3609,14 @@
 
 <div><h1 id="changelog">Changelog<a class="headerlink" href="#changelog" title="Permanent link">¶</a></h1>
 <p>This document records the release history of MinerU, including major capability changes, compatibility updates, and notable fixes.</p>
+<h2 id="451">4.5.1<a class="headerlink" href="#451" title="Permanent link">¶</a></h2>
+<p>Improved PDF layout recognition in the Advanced tier.</p>
+<ul>
+<li><strong>Headings.</strong> When parsing the PDF text layer, MinerU checks the visible text and position of each page header fragment before merging fragments that form a heading.</li>
+<li><strong>Footnotes.</strong> In both text-layer and OCR modes, MinerU can identify footnotes misclassified as body text in the lower half of a page, including continuation lines in the same column. The reading order stays intact.</li>
+<li><strong>Tables.</strong> OCR mode preserves the table structure recognized by the vision-language model, so tables such as name lists and two-column glossaries retain their rows and columns.</li>
+</ul>
+<p><a href="https://github.com/opendatalab/MinerU/compare/mineru-4.5.0-released...mineru-4.5.1-released">Full changes</a></p>
 <h2 id="450">4.5.0<a class="headerlink" href="#450" title="Permanent link">¶</a></h2>
 <h3 id="scans-photos-and-wide-foldouts">Scans, photos, and wide foldouts<a class="headerlink" href="#scans-photos-and-wide-foldouts" title="Permanent link">¶</a></h3>
 <ul>

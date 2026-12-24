@@ -1388,6 +1388,17 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#451" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        4.5.1
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#450" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2501,6 +2512,17 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#451" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        4.5.1
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#450" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3587,6 +3609,14 @@
 
 <div><h1 id="_1">更新日志<a class="headerlink" href="#_1" title="Permanent link">¶</a></h1>
 <p>本文档记录 MinerU 项目的版本更新历史、主要能力演进和重要兼容性变动。</p>
+<h2 id="451">4.5.1<a class="headerlink" href="#451" title="Permanent link">¶</a></h2>
+<p>改进 Advanced 档的 PDF 版面识别。</p>
+<ul>
+<li><strong>标题。</strong> 使用 PDF 文本层解析时，如果标题被拆成多个页眉片段，MinerU 会核对每个片段的可见文字和位置，确认后将它们合并为标题。</li>
+<li><strong>脚注。</strong> 在文本层和 OCR 模式下，MinerU 能识别页面下半部被误当作正文的脚注，也能识别同栏紧随其后的续行，保留原有阅读顺序。</li>
+<li><strong>表格。</strong> OCR 模式下保留视觉语言模型识别出的表格结构，避免将名单、双栏词条等表格拆成普通文本。</li>
+</ul>
+<p><a href="https://github.com/opendatalab/MinerU/compare/mineru-4.5.0-released...mineru-4.5.1-released">完整变更</a></p>
 <h2 id="450">4.5.0<a class="headerlink" href="#450" title="Permanent link">¶</a></h2>
 <h3 id="_2">扫描件、拍照文档和宽幅折页<a class="headerlink" href="#_2" title="Permanent link">¶</a></h3>
 <ul>
