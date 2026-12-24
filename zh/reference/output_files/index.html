@@ -1267,6 +1267,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="ZIP 图片命名">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#pdf" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        PDF 切图与段内小图
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -1305,6 +1322,23 @@
       
     </span>
   </a>
+  
+    <nav class="md-nav" aria-label="中间 JSON">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#_4" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        把矫正后的区域标回原文
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
   
 </li>
       
@@ -1586,6 +1620,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="ZIP 图片命名">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#pdf" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        PDF 切图与段内小图
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -1624,6 +1675,23 @@
       
     </span>
   </a>
+  
+    <nav class="md-nav" aria-label="中间 JSON">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#_4" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        把矫正后的区域标回原文
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
   
 </li>
       
@@ -1791,9 +1859,13 @@ DocVortex 图片物化与命名规则。ZIP 文件名和正文成员组织仍由
 <p>页号是从 0 开始的原始 <code>page_idx</code>，块号取所属视觉父块 index；正文内序号从 1 开始，
 按所有 <code>&lt;img src=...&gt;</code> 的顺序计数，外链图片保留原地址但也占序号。
 同名同字节复用，同名不同字节追加 <code>_duplicate_n</code>；不同语义位置不按内容合并名称。
-扩展名转小写，图片字节不重新编码。命名与 Markdown、JSON、HTML/LaTeX 引用同步更新。</p>
+默认结果包将扩展名转为小写，保留原有图片字节，并同步更新正文中的引用。</p>
 <p>历史 ZIP 按已有引用读取，不自动改名或生成旧名称别名。下游应读取实际图片引用，避免拼接旧的
 <code>image_body</code> / <code>table_body</code> 文件名。WebUI 从已保存的结果包读取素材。</p>
+<h3 id="pdf">PDF 切图与段内小图<a class="headerlink" href="#pdf" title="Permanent link">¶</a></h3>
+<p>从 4.5 起，PDF 切图和 Basic 表格内的切图默认使用无损 WebP，例如 <code>images/page_0_image_1.webp</code>。读取素材时请使用 Markdown 或 JSON 中的实际路径。已有结果和其他来源的图片仍可能使用 PNG、JPEG 等格式。</p>
+<p>Tasks 和 WebUI 导出 LaTeX 压缩包时，会把引用的 WebP 转成 PNG 并更新 <code>.tex</code> 中的路径。一次请求同时导出默认结果和 LaTeX 时，同一张图可能有两份文件。Markdown 和 Middle JSON 仍引用 WebP，LaTeX 引用 PNG。</p>
+<p>正文中的 <code>[IMG-1]</code> 链接指向同页的小图。每页重新编号，跨页或分批汇总时请用链接的 <code>url</code> 匹配目标的 <code>anchor</code>。例如，<code>page_idx=4</code> 的首个段内小图链接为 <code>#mineru-inline-p5-img-1</code>。</p>
 <h2 id="_3">九种渲染目标<a class="headerlink" href="#_3" title="Permanent link">¶</a></h2>
 <table>
 <thead>
@@ -1920,6 +1992,9 @@ DocVortex 图片物化与命名规则。ZIP 文件名和正文成员组织仍由
 <span class="p">}</span>
 </code></pre></div>
 <p>可以通过 <code>ParseResult.from_json(result.to_json())</code> 往返读取当前结果。旧版 <code>_backend</code>、<code>pdf_info</code>、<code>_version_name</code> 不属于此协议；历史数据兼容见<a href="../migration_4/">迁移指南</a>，不要手工改一个版本号就当作格式已迁移。</p>
+<h3 id="_4">把矫正后的区域标回原文<a class="headerlink" href="#_4" title="Permanent link">¶</a></h3>
+<p>OCR 旋转或矫正整页后，块的 <code>bbox</code> 使用矫正页的归一化坐标。WebUI 和 Doclib 截图会自动映射回原文。自行绘制标框时，请读取 Middle JSON 的可选字段 <code>extensions.mineru_source_transforms</code>。键是从 0 开始的 <code>page_idx</code> 转成的字符串，例如第 5 页使用 <code>"4"</code>。若该页没有矩阵，沿用原坐标。</p>
+<p>对矩形的四个角点分别应用该页的 3 × 3 逆变换矩阵。将矩阵左乘列向量 <code>[x, y, 1]ᵀ</code> 得到 <code>[u, v, w]ᵀ</code>，用 <code>(u/w, v/w)</code> 作为原页上的归一化点。取四个投影点的外接框，裁到页内后再按显示宽高换算成像素。原 PDF 的页面旋转已计入映射。</p>
 <h2 id="structured-content">Structured Content<a class="headerlink" href="#structured-content" title="Permanent link">¶</a></h2>
 <p><code>structured_content()</code> 返回面向消费端的内容结构，而非中间协议的另一个名称。它保留 <code>metadata</code> 和 <code>extensions</code>，将自然语言 span 转为更易消费的文本；它不携带协议身份，不要为它补造 <code>schema</code> 或 <code>schema_version</code> 字段。</p>
 <div class="highlight"><pre><span></span><code><span class="p">{</span>

@@ -1388,6 +1388,78 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#450" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        4.5.0
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="4.5.0">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#scans-photos-and-wide-foldouts" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Scans, photos, and wide foldouts
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#basic-tables-formulas-and-speed" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Basic tables, formulas, and speed
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#webui-search-and-export" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        WebUI, search, and export
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#parsing-and-service-fixes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Parsing and service fixes
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#upgrading-from-44" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Upgrading from 4.4
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#446" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2440,6 +2512,78 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#450" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        4.5.0
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="4.5.0">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#scans-photos-and-wide-foldouts" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Scans, photos, and wide foldouts
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#basic-tables-formulas-and-speed" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Basic tables, formulas, and speed
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#webui-search-and-export" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        WebUI, search, and export
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#parsing-and-service-fixes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Parsing and service fixes
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#upgrading-from-44" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Upgrading from 4.4
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#446" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3465,6 +3609,48 @@
 
 <div><h1 id="changelog">Changelog<a class="headerlink" href="#changelog" title="Permanent link">¶</a></h1>
 <p>This document records the release history of MinerU, including major capability changes, compatibility updates, and notable fixes.</p>
+<h2 id="450">4.5.0<a class="headerlink" href="#450" title="Permanent link">¶</a></h2>
+<h3 id="scans-photos-and-wide-foldouts">Scans, photos, and wide foldouts<a class="headerlink" href="#scans-photos-and-wide-foldouts" title="Permanent link">¶</a></h3>
+<ul>
+<li><strong>Automatic page correction.</strong> OCR corrects rotation, skew, and perspective by default. MinerU checks page edges and layout to reduce unnecessary corrections on straight pages. The WebUI and Doclib screenshots map detected regions back to the original page.</li>
+<li><strong>Panel-by-panel parsing.</strong> Automatic pagination splits wide images from left to right when it detects at least three distinct panels. Column gaps or a single center fold alone leave the page intact. For eligible single-page wide images without geometric correction, Standard OCR crops small text from the original pixels while preserving the reading order of the full page.</li>
+<li><strong>Updated layout detection.</strong> Torch and ONNX now use PP-DocLayoutV4. Flash also uses it to help determine layout and reading order on low-confidence native PDF pages. Advanced recovers consecutive headings and reduces cases where lists turn into tables.</li>
+</ul>
+<h3 id="basic-tables-formulas-and-speed">Basic tables, formulas, and speed<a class="headerlink" href="#basic-tables-formulas-and-speed" title="Permanent link">¶</a></h3>
+<ul>
+<li><strong>Better handling of complex tables.</strong> Basic selects UNet or LynxTSR based on ruling lines and text distribution. It improves the placement of text, images, and equations in cells, reduces interference from outer borders, and removes stray soft hyphens at line breaks.</li>
+<li><strong>Smaller model downloads.</strong> PP-FormulaNet Plus-M Lite is the new default formula model. The Basic model bundle is about half the size of the 4.4 bundle, at roughly 433 MB for ONNX or 412 MB for Torch. Formula decoding adapts to the device, with improved CUDA Graph memory reuse.</li>
+<li><strong>Faster multi-page parsing.</strong> OCR prepares the next batch in advance. Table structure recognition can overlap with text recognition. Supported GPUs can process two page windows concurrently when memory allows. Windows improves scheduling on AMD, NVIDIA, and Intel GPUs. Apple silicon Macs get faster MPS text detection.</li>
+</ul>
+<h3 id="webui-search-and-export">WebUI, search, and export<a class="headerlink" href="#webui-search-and-export" title="Permanent link">¶</a></h3>
+<ul>
+<li><strong>Offline document previews.</strong> Preview DOC/DOCX, PPT/PPTX, XLS/XLSX, ODT/ODS/ODP, and RTF files and switch worksheets in the WebUI. The package includes local assets for equations, syntax highlighting, and diagrams. MHTML preview limits recursive stylesheet expansion.</li>
+<li><strong>Search text, titles, and authors.</strong> Doclib improves Chinese tokenization, accent matching, and multilingual search. Existing indexes migrate automatically. Directory watchers skip hidden directories such as <code>.trash</code>.</li>
+<li><strong>Inline image links.</strong> When MinerU can locate an inline image in a paragraph, it adds a link such as <code>[IMG-1]</code> to the image on that page. PDF crops and Basic table-cell crops default to lossless WebP. Tasks and WebUI LaTeX archives include PNG copies and update image references.</li>
+</ul>
+<h3 id="parsing-and-service-fixes">Parsing and service fixes<a class="headerlink" href="#parsing-and-service-fixes" title="Permanent link">¶</a></h3>
+<ul>
+<li>Recover missed OCR lines, improve filtering of hidden PDF characters, and preserve single quotes and backticks at text span boundaries. Prefer tabs when parsing <code>.tsv</code> files.</li>
+<li>Reduce repetition in long formulas and fix LaTeX export issues involving delimiters, special symbols, and line breaks.</li>
+<li>When <code>--upload-dir</code> is omitted or empty, the API server creates a temporary directory and removes it on shutdown or startup failure.</li>
+</ul>
+<h3 id="upgrading-from-44">Upgrading from 4.4<a class="headerlink" href="#upgrading-from-44" title="Permanent link">¶</a></h3>
+<ul>
+<li><strong>Installation.</strong> Choose one command below. The <code>mineru[full]</code> extra adds inference engines only. If you embed the WebUI, move imports from <code>mineru.kit.gradio</code> to <code>mineru_webui</code> and mount the <a href="https://github.com/opendatalab/MinerU/blob/mineru-4.5.0-released/webui/README.md#browser-assets">preview asset route</a>.</li>
+<li><strong>Offline deployments.</strong> Version 4.5 downloads its own small model bundle and leaves existing directories intact. While online, run <code>mineru-kit models download --tier basic</code>. For Standard or Advanced, use <code>--tier standard</code>. See <a href="../../usage/model_source/#offline-models">model downloads and verification</a>.</li>
+<li><strong>Integrations.</strong> Follow the actual image paths to load <code>.webp</code> assets. For overlays, use <code>extensions.mineru_source_transforms</code> in Middle JSON. See <a href="../output_files/">output formats</a>. Set <code>MINERU_MODEL_PAGE_RECTIFICATION=false</code> to disable page correction or <code>MINERU_MAX_CONCURRENT_WINDOWS=1</code> to process one Basic window at a time.</li>
+<li><strong>Runtime.</strong> MinerU requires <code>docvortex&gt;=0.9.2,&lt;0.10</code>. Windows x64 uses <code>onnxruntime-windowsml</code>. On Linux, <code>full</code> uses vLLM 0.35.x. The default Docker image uses CUDA 13.2.1. See the <a href="../../quick_start/docker_deployment/">Docker guide</a> for older environments.</li>
+</ul>
+<div class="highlight"><pre><span></span><code><span class="c1"># CLI, API, and Doclib</span>
+pip<span class="w"> </span>install<span class="w"> </span>-U<span class="w"> </span><span class="s2">"mineru==4.5.0"</span>
+
+<span class="c1"># With WebUI</span>
+pip<span class="w"> </span>install<span class="w"> </span>-U<span class="w"> </span><span class="s2">"mineru[webui]==4.5.0"</span>
+
+<span class="c1"># Full inference stack with WebUI</span>
+pip<span class="w"> </span>install<span class="w"> </span>-U<span class="w"> </span><span class="s2">"mineru[all]==4.5.0"</span>
+</code></pre></div>
+<p><a href="https://github.com/opendatalab/MinerU/compare/mineru-4.4.6-released...mineru-4.5.0-released">Full changes</a></p>
 <h2 id="446">4.4.6<a class="headerlink" href="#446" title="Permanent link">¶</a></h2>
 <ul>
 <li>At the default 200 DPI, small PDF pages that still fall short of 1600 pixels on the long edge after regular upscaling can now reach that target when vector content or the resolution of a full-page scan supports it. Larger page images retain their resolution. Flash routing is unchanged.</li>
