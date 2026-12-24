@@ -5,6 +5,7 @@ from __future__ import annotations
 
 
 import math
+from dataclasses import replace
 from statistics import median
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -48,6 +49,7 @@ from .native import (
     _restore_post_ocr_fallback,
     txt_spans_extract,
 )
+from .table_cells import restore_table_cell_spaces
 
 if TYPE_CHECKING:
     from .....model.runtime.hybrid import HybridLocalModelContext
@@ -189,14 +191,14 @@ def _get_page_inline_formula_regions(
     ]
 
 
-def _get_page_table_regions(
+def _get_page_tables(
     page_model_list: list[dict[str, Any]],
     page_size: tuple[float, float],
-) -> list[BBox]:
-    """把当前页模型表格 bbox 转成脚本行合并使用的页面 point 区域。"""
+) -> list[tuple[dict[str, Any], BBox]]:
+    """保留表格与页面 point 区域的对应关系，跳过无效框。"""
 
     page_width, page_height = page_size
-    regions: list[BBox] = []
+    regions: list[tuple[dict[str, Any], BBox]] = []
     for block in page_model_list:
         if block.get("type") != BlockType.TABLE:
             continue
@@ -216,7 +218,7 @@ def _get_page_table_regions(
                 bbox[2] * page_width,
                 bbox[3] * page_height,
             )
-        regions.append(bbox)
+        regions.append((block, bbox))
     return regions
 
 
@@ -643,10 +645,8 @@ def _fill_window_block_content_and_lines(
             page_size,
             render_scale,
         )
-        table_regions = _get_page_table_regions(
-            page_model_list,
-            page_size,
-        )
+        tables = _get_page_tables(page_model_list, page_size)
+        table_regions = [bbox for _, bbox in tables]
         evidence = PDFTextEvidence(page_size)
         if parse_mode == "txt":
             _protect_code_span_spacing(page_spans, page_model_list, page_size)
@@ -662,6 +662,7 @@ def _fill_window_block_content_and_lines(
                 or isinstance(page_char_count, bool)
                 or page_char_count <= MAX_NATIVE_TEXT_CHARS_PER_PAGE
             ):
+                review_tables = effort == "xhigh" and bool(tables)
                 vector_geometry = page_vector_geometries[page_idx] if page_vector_geometries is not None else None
                 supplied_geometry = page_text_geometry is not None
                 snapshot_entry = get_page_snapshot_entry(
@@ -678,17 +679,27 @@ def _fill_window_block_content_and_lines(
                         snapshot=snapshot_entry.get_full_snapshot(pdf_page),
                         excluded_script_regions=inline_math_regions,
                         table_regions=table_regions,
+                        include_lines=review_tables,
                     )
                 else:
                     if page_text_geometry is None:
                         page_text_geometry = get_visible_chars_with_geometry(pdf_page)
+                    if review_tables and vector_geometry is None and type(pdf_page) is PDFPage:
+                        vector_geometry = pdf_page.get_vector_geometry()
                     evidence = prepare_text_evidence(
                         pdf_page,
                         geometry=page_text_geometry,
                         vector_geometry=vector_geometry,
                         excluded_script_regions=inline_math_regions,
                         table_regions=table_regions,
+                        include_lines=review_tables,
                     )
+                if review_tables:
+                    for table, bbox in tables:
+                        if not table.get("angle") and isinstance(table.get("content"), str):
+                            table["content"] = restore_table_cell_spaces(table["content"], bbox, evidence)
+                    # 表格按页处理完毕，窗口后续只需原有的正文证据。
+                    evidence = replace(evidence, lines=(), vector_geometry=None)
                 if (
                     use_shared_script_sidecar
                     and evidence.geometry is not None
