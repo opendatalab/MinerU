@@ -6,27 +6,21 @@ This document records the release history of MinerU, including major capability 
 
 ### Scans, photos, and wide foldouts
 
-- **Automatic page correction.** OCR corrects rotation, skew, and perspective by default. MinerU checks page edges and layout to reduce unnecessary corrections on straight pages. The WebUI and Doclib screenshots map detected regions back to the original page.
-- **Panel-by-panel parsing.** Automatic pagination splits wide images from left to right when it detects at least three distinct panels. Column gaps or a single center fold alone leave the page intact. For eligible single-page wide images without geometric correction, Standard OCR crops small text from the original pixels while preserving the reading order of the full page.
-- **Updated layout detection.** Torch and ONNX now use PP-DocLayoutV4. Flash also uses it to help determine layout and reading order on low-confidence native PDF pages. Advanced recovers consecutive headings and reduces cases where lists turn into tables.
+- **Automatic page correction.** OCR corrects rotation, skew, and perspective by default. The WebUI and Doclib screenshots map detected regions back to the original page.
+- **Panel-by-panel parsing.** Automatic pagination splits wide images from left to right when it detects at least three distinct panels. For eligible single-page wide images without geometric correction, Standard OCR crops small text from the original pixels while preserving the reading order of the full page.
+- **Updated layout detection.** Torch and ONNX now use PP-DocLayoutV4. Flash also uses it to help determine layout and reading order on low-confidence native PDF pages.
 
 ### Basic tables, formulas, and speed
 
-- **Better handling of complex tables.** Basic selects UNet or LynxTSR based on ruling lines and text distribution. It improves the placement of text, images, and equations in cells, reduces interference from outer borders, and removes stray soft hyphens at line breaks.
-- **Smaller model downloads.** PP-FormulaNet Plus-M Lite is the new default formula model. The Basic model bundle is about half the size of the 4.4 bundle, at roughly 433 MB for ONNX or 412 MB for Torch. Formula decoding adapts to the device, with improved CUDA Graph memory reuse.
-- **Faster multi-page parsing.** OCR prepares the next batch in advance. Table structure recognition can overlap with text recognition. Supported GPUs can process two page windows concurrently when memory allows. Windows improves scheduling on AMD, NVIDIA, and Intel GPUs. Apple silicon Macs get faster MPS text detection.
+- **Automatic table model selection.** Basic uses grid lines and text layout to choose between UNet and LynxTSR. This helps match text, images, and equations to the correct cells.
+- **Smaller model downloads.** PP-FormulaNet Plus-M Lite is the new default formula model. The Basic model bundle is about half the size of the 4.4 bundle, at roughly 433 MB for ONNX or 412 MB for Torch.
+- **Faster multi-page parsing.** Table structure recognition can overlap with text recognition. Supported GPUs can process two page windows concurrently when memory allows.
 
 ### WebUI, search, and export
 
-- **Offline document previews.** Preview DOC/DOCX, PPT/PPTX, XLS/XLSX, ODT/ODS/ODP, and RTF files and switch worksheets in the WebUI. The package includes local assets for equations, syntax highlighting, and diagrams. MHTML preview limits recursive stylesheet expansion.
-- **Search text, titles, and authors.** Doclib improves Chinese tokenization, accent matching, and multilingual search. Existing indexes migrate automatically. Directory watchers skip hidden directories such as `.trash`.
+- **Offline document previews.** Preview DOC/DOCX, PPT/PPTX, XLS/XLSX, ODT/ODS/ODP, and RTF files and switch worksheets in the WebUI. The package includes local assets for equations, syntax highlighting, and diagrams.
+- **Search text, titles, and authors.** Doclib improves Chinese tokenization, accent matching, and multilingual search. Existing indexes migrate automatically.
 - **Inline image links.** When MinerU can locate an inline image in a paragraph, it adds a link such as `[IMG-1]` to the image on that page. PDF crops and Basic table-cell crops default to lossless WebP. Tasks and WebUI LaTeX archives include PNG copies and update image references.
-
-### Parsing and service fixes
-
-- Recover missed OCR lines, improve filtering of hidden PDF characters, and preserve single quotes and backticks at text span boundaries. Prefer tabs when parsing `.tsv` files.
-- Reduce repetition in long formulas and fix LaTeX export issues involving delimiters, special symbols, and line breaks.
-- When `--upload-dir` is omitted or empty, the API server creates a temporary directory and removes it on shutdown or startup failure.
 
 ### Upgrading from 4.4
 

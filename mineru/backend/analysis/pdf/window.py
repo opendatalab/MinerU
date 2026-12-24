@@ -28,9 +28,11 @@ from docvortex.assets import image_size as _normalize_page_size
 from docvortex.document.pdf import PDFDocument, PDFPage, PDFPageTextGeometry, PDFPageVectorGeometry
 from docvortex.document.pdf.visuals import attach_visual_block_images as _attach_visual_block_images
 from docvortex.document.pdf.visuals import attach_visual_block_images_from_pdf
+from docvortex.geometry import convert_bbox
 from loguru import logger
 
 from ....config import get_config
+from ....types import BBox
 from ....utils.timing import stage_timer
 
 from ....model.runtime.execution import (
@@ -66,7 +68,13 @@ from .layout import (
 )
 from .layout_review import review_advanced_layout
 from .normalization import _apply_layout_title_split
-from .snapshots import PageSnapshotCache, clear_page_snapshot_cache, create_page_snapshot_cache
+from .snapshots import (
+    PageSnapshotCache,
+    clear_page_snapshot_cache,
+    create_page_snapshot_cache,
+    get_page_snapshot_entry,
+    get_visible_chars_with_geometry,
+)
 from .visual_containers import supplement_missing_image_block_containers as _supplement_missing_image_block_containers
 
 if TYPE_CHECKING:
@@ -630,6 +638,33 @@ def _prepare_pdf_window(
         table_items.clear()
 
 
+def _has_native_title_text(state: _WindowInputs, index: int, boxes: list[BBox]) -> bool:
+    """只对通过标题几何检查的 TXT 候选读取可见字符，避免把图形页眉并入标题。"""
+    from .text.native import MAX_NATIVE_TEXT_CHARS_PER_PAGE, _bbox_center_inside_span
+
+    page = state.window_pages[index]
+    try:
+        char_count = page.get_char_count()
+    except Exception as exc:
+        logger.debug("Failed to count page characters for title recovery: {}", exc)
+        return False
+    if not 0 < char_count <= MAX_NATIVE_TEXT_CHARS_PER_PAGE:
+        return False
+    geometry = state.page_text_geometries[index] if state.page_text_geometries is not None else None
+    if geometry is None:
+        entry = get_page_snapshot_entry(state.page_snapshots, index, page)
+        geometry = entry.get_full_snapshot(page).text_geometry if entry is not None else get_visible_chars_with_geometry(page)
+    size = page.size
+    for box in boxes:
+        region = convert_bbox(box, source_space="unit", target_space="point", page_size=size)
+        if region is None or not any(
+            char["char"].strip() and _bbox_center_inside_span(char.get("tight_bbox") or char["bbox"], region)
+            for char in geometry.chars
+        ):
+            return False
+    return True
+
+
 def _prepare_window_result(
     state: _WindowInputs,
     window_model_list: list[Any],
@@ -647,10 +682,12 @@ def _prepare_window_result(
         window_model_list = _convert_vlm_results_to_model_list(window_model_list)
     if effort == "xhigh" and (indices := state.vlm_layout_pages()):
         pages = [window_model_list[i] for i in indices]
-        # TXT 仍需回填原生文字，不能将未识别的页眉或已有的表格改成 OCR 正文。
-        if parse_mode == "ocr":
-            for i in indices:
-                review_advanced_layout(window_model_list[i], state.vl_style_layout_blocks[i])
+        for i in indices:
+            review_advanced_layout(
+                window_model_list[i],
+                state.vl_style_layout_blocks[i],
+                native_title_check=partial(_has_native_title_text, state, i) if parse_mode == "txt" else None,
+            )
         _normalize_xhigh_vlm_blocks(pages)
         _apply_layout_title_split(
             pages,
