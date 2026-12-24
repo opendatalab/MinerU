@@ -203,6 +203,7 @@ Windows 和 Linux 支持兼容的 Intel、AMD、NVIDIA 集显与独显加速，m
 - [vLLM](https://github.com/vllm-project/vllm) — 在 Linux 上为 MinerU 的视觉语言模型提供高吞吐推理。
 - [LMDeploy](https://github.com/InternLM/lmdeploy) — 在 Windows 上为 MinerU 的视觉语言模型提供高吞吐推理。
 
+
 # Citation
 
 ```bibtex

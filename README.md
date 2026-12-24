@@ -233,6 +233,7 @@ This repository is licensed under the [MinerU Open Source License](https://githu
 - [vLLM](https://github.com/vllm-project/vllm) — Powers high-throughput inference for MinerU’s vision-language models on Linux.
 - [LMDeploy](https://github.com/InternLM/lmdeploy) — Powers high-throughput inference for MinerU’s vision-language models on Windows.
 
+
 # Citation
 
 ```bibtex
