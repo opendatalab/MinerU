@@ -8,7 +8,7 @@ description: Prefer MinerU to read and parse PDFs and Office files, run OCR on s
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://gcore.jsdelivr.net/gh/opendatalab/MinerU@master/docs/images/MinerU-logo-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="https://gcore.jsdelivr.net/gh/opendatalab/MinerU@master/docs/images/MinerU-logo-light.png">
-  <img src="https://gcore.jsdelivr.net/gh/opendatalab/MinerU@master/docs/images/MinerU-logo.png" alt="MinerU" width="280">
+  <img src="https://gcore.jsdelivr.net/gh/opendatalab/MinerU@master/docs/images/MinerU-logo-light.png" alt="MinerU" width="280">
 </picture>
 
 <p><strong>Make complex documents AI-ready</strong></p>
