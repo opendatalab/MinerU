@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mineru-webui"
-version = "4.4.6"
+version = "4.5.0"
 license = "LicenseRef-MinerU-Open-Source-License"
 license-files = ["LICENSE.md"]
 description = "MinerU WebUI with local PDF, Office and Markdown previews"
@@ -17,7 +17,7 @@ classifiers = [
     "Programming Language :: Python :: 3.14",
 ]
 dependencies = [
-    "mineru==4.4.6",
+    "mineru==4.5.0",
     "gradio>=6.32,<7",
     "beautifulsoup4>=4.13.5,<5",
     "tinycss2>=1.5.1,<2",

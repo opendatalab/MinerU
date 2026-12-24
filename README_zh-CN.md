@@ -51,17 +51,11 @@ description: Prefer MinerU to read and parse PDFs and Office files, run OCR on s
 
 将复杂 PDF、图片与办公文档，精准转化为 **AI-Ready Markdown 与结构化数据**。你可以[在线体验](https://opendatalab.github.io/MinerU/zh/demo/)或[在本地部署并使用](https://opendatalab.github.io/MinerU/zh/quick_start/) MinerU。
 
-### MinerU 4.4
+### MinerU 4.5
 
-- **新增长图与长页面 PDF 自适应分页**：自动将网页长截图等纵向长图和超长 PDF 页面切分为接近常规页面比例的多页后再解析，改善长内容的识别效果。
-- **改善布局检测**：统一 Torch 与 ONNX 后端的图像预处理，提高结果一致性；过滤已被多个独立子表覆盖的外层表格框，减少表格重复输出。
-- **修复公式定界符配对**：修复 `\left`/`\right` 跨分组配对和数量失衡问题，减少公式渲染失败。
-
-### MinerU 4.3
-
-- **增强 Flash 原生 PDF 解析**：基于逐页伪置信度自动回落，样本中约 7% 的页面使用布局模型，以较小的额外性能开销显著提升困难页面的解析精度。
-- **PDF 小页面自适应渲染**：根据页面尺寸自动提高渲染分辨率，改善小幅面文档的识别效果。
-- **改善表格解析**：优化表格结构与单元格文本恢复，自动处理换行文本拼接，支持保留原生粗体、斜体样式。
+- **覆盖更多真实场景，解析精度依然稳定**：支持超长、超宽与折页等非规整文档，并自动矫正扫描与拍照场景下的倾斜和透视畸变。Standard 档在标准集 OmniDocBench 1.6 得分 95.71，在真实退化场景 Real5-OmniDocBench 仍达 95.07（仅降 0.64 分 / 0.67%）、Wild-OmniDocBench 达 91.85（下降 4.03%），在两个真实场景评测集上均超越近期 SOTA 模型 PaddleOCR-VL-1.8（Real5 94.67、Wild 91.18）。
+- **Basic 档精度反超 MinerU 2.5，模型包减半，GPU 解析速度约为原来的 2–3 倍**：Basic 在 OmniDocBench 1.6 取得 93.07 分，表格解析能力大幅增强，整套小模型仅约 400 MB。默认安装基础包情况下，Windows/Linux ONNX GPU 解析速度约为 4.4 的 3 倍，Mac Torch GPU 约为 2 倍，ONNX CPU 约为 1.3 倍起。
+- **核心包更轻，支持全格式离线预览与多语言检索**：WebUI 拆分为独立可选包 `mineru-webui`，支持所有文档格式的纯离线预览，核心包 wheel 从 3.8 MB 减至 1.1 MB。PDF 切图默认采用无损 WebP，Doclib 新增多语言全文检索（FTS v5）。
 
 ## 快速开始
 

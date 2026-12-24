@@ -2,6 +2,52 @@
 
 This document records the release history of MinerU, including major capability changes, compatibility updates, and notable fixes.
 
+## 4.5.0
+
+### Scans, photos, and wide foldouts
+
+- **Automatic page correction.** OCR corrects rotation, skew, and perspective by default. MinerU checks page edges and layout to reduce unnecessary corrections on straight pages. The WebUI and Doclib screenshots map detected regions back to the original page.
+- **Panel-by-panel parsing.** Automatic pagination splits wide images from left to right when it detects at least three distinct panels. Column gaps or a single center fold alone leave the page intact. For eligible single-page wide images without geometric correction, Standard OCR crops small text from the original pixels while preserving the reading order of the full page.
+- **Updated layout detection.** Torch and ONNX now use PP-DocLayoutV4. Flash also uses it to help determine layout and reading order on low-confidence native PDF pages. Advanced recovers consecutive headings and reduces cases where lists turn into tables.
+
+### Basic tables, formulas, and speed
+
+- **Better handling of complex tables.** Basic selects UNet or LynxTSR based on ruling lines and text distribution. It improves the placement of text, images, and equations in cells, reduces interference from outer borders, and removes stray soft hyphens at line breaks.
+- **Smaller model downloads.** PP-FormulaNet Plus-M Lite is the new default formula model. The Basic model bundle is about half the size of the 4.4 bundle, at roughly 433 MB for ONNX or 412 MB for Torch. Formula decoding adapts to the device, with improved CUDA Graph memory reuse.
+- **Faster multi-page parsing.** OCR prepares the next batch in advance. Table structure recognition can overlap with text recognition. Supported GPUs can process two page windows concurrently when memory allows. Windows improves scheduling on AMD, NVIDIA, and Intel GPUs. Apple silicon Macs get faster MPS text detection.
+
+### WebUI, search, and export
+
+- **Offline document previews.** Preview DOC/DOCX, PPT/PPTX, XLS/XLSX, ODT/ODS/ODP, and RTF files and switch worksheets in the WebUI. The package includes local assets for equations, syntax highlighting, and diagrams. MHTML preview limits recursive stylesheet expansion.
+- **Search text, titles, and authors.** Doclib improves Chinese tokenization, accent matching, and multilingual search. Existing indexes migrate automatically. Directory watchers skip hidden directories such as `.trash`.
+- **Inline image links.** When MinerU can locate an inline image in a paragraph, it adds a link such as `[IMG-1]` to the image on that page. PDF crops and Basic table-cell crops default to lossless WebP. Tasks and WebUI LaTeX archives include PNG copies and update image references.
+
+### Parsing and service fixes
+
+- Recover missed OCR lines, improve filtering of hidden PDF characters, and preserve single quotes and backticks at text span boundaries. Prefer tabs when parsing `.tsv` files.
+- Reduce repetition in long formulas and fix LaTeX export issues involving delimiters, special symbols, and line breaks.
+- When `--upload-dir` is omitted or empty, the API server creates a temporary directory and removes it on shutdown or startup failure.
+
+### Upgrading from 4.4
+
+- **Installation.** Choose one command below. The `mineru[full]` extra adds inference engines only. If you embed the WebUI, move imports from `mineru.kit.gradio` to `mineru_webui` and mount the [preview asset route](https://github.com/opendatalab/MinerU/blob/mineru-4.5.0-released/webui/README.md#browser-assets).
+- **Offline deployments.** Version 4.5 downloads its own small model bundle and leaves existing directories intact. While online, run `mineru-kit models download --tier basic`. For Standard or Advanced, use `--tier standard`. See [model downloads and verification](../usage/model_source.md#offline-models).
+- **Integrations.** Follow the actual image paths to load `.webp` assets. For overlays, use `extensions.mineru_source_transforms` in Middle JSON. See [output formats](output_files.md). Set `MINERU_MODEL_PAGE_RECTIFICATION=false` to disable page correction or `MINERU_MAX_CONCURRENT_WINDOWS=1` to process one Basic window at a time.
+- **Runtime.** MinerU requires `docvortex>=0.9.2,<0.10`. Windows x64 uses `onnxruntime-windowsml`. On Linux, `full` uses vLLM 0.35.x. The default Docker image uses CUDA 13.2.1. See the [Docker guide](../quick_start/docker_deployment.md) for older environments.
+
+```bash
+# CLI, API, and Doclib
+pip install -U "mineru==4.5.0"
+
+# With WebUI
+pip install -U "mineru[webui]==4.5.0"
+
+# Full inference stack with WebUI
+pip install -U "mineru[all]==4.5.0"
+```
+
+[Full changes](https://github.com/opendatalab/MinerU/compare/mineru-4.4.6-released...mineru-4.5.0-released)
+
 ## 4.4.6
 
 - At the default 200 DPI, small PDF pages that still fall short of 1600 pixels on the long edge after regular upscaling can now reach that target when vector content or the resolution of a full-page scan supports it. Larger page images retain their resolution. Flash routing is unchanged.
