@@ -15,6 +15,7 @@ from ....model.vlm.text_recognition import TextRecognitionResult, raise_unrecove
 from ....utils.timing import stage_timer
 from .constants import BATCH_RATIO, MFR_BASE_BATCH_SIZE
 from .formulas import _build_formula_inputs, _normalize_hybrid_formula_bbox
+from .model_inputs import _unescape_text_dollars
 from .tables import _build_table_external_mfr_inputs
 
 if TYPE_CHECKING:
@@ -23,7 +24,6 @@ if TYPE_CHECKING:
     from ....model.runtime.hybrid import HybridLocalModelContext
 
 _DELIMITER = re.compile(r"\\[()\[\]]")
-_TEXT_DOLLAR_ESCAPE = re.compile(r"(?<!\\)(?P<pairs>(?:\\\\)*)\\\$")
 
 
 @dataclass
@@ -88,11 +88,6 @@ def prepare_inline_recognition(
     except BaseException:
         batch.close()
         raise
-
-
-def _unescape_text_dollars(text: str) -> str:
-    """仅解除 VLM 普通文本中美元前的单层转义，保留成对反斜杠和其他命令。"""
-    return _TEXT_DOLLAR_ESCAPE.sub(r"\g<pairs>$", text)
 
 
 def normalize_inline_text(text: str | None) -> str:

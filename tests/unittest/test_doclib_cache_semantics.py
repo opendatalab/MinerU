@@ -3518,6 +3518,57 @@ def test_watch_event_rebases_realpath_alias_to_watch_root_namespace(tmp_path: Pa
     asyncio.run(_run())
 
 
+def test_watch_event_skips_new_files_in_hidden_directories_like_scan(tmp_path: Path) -> None:
+    async def _run() -> None:
+        db = DatabaseManager(str(tmp_path / "doclib.db"))
+        await db.initialize()
+        config_svc = ConfigService(db)
+        parse_svc = create_parse_services(
+            db=db, fts=FTSManager(db), config_svc=config_svc, data_dir=str(tmp_path / "data"), parse_lock_timeout_sec=1800
+        )
+        watch_loop = WatchLoop(db=db, config_svc=config_svc, ingest_svc=parse_svc.ingest, scan_interval_sec=300)
+        # 只跳过监控根下的隐藏目录，监控根和文件名本身可以以点号开头。
+        root = tmp_path / ".vault"
+        root.mkdir()
+        watch_id = (await config_svc.add_watch(str(root)))["id"]
+        note = root / "note.md"
+        hidden_file = root / "sub" / ".hidden.md"
+        for path in (
+            note,
+            hidden_file,
+            root / ".trash/old.md",
+            root / "sub/.drafts/deep/s.md",
+            root / ".venv/readme.md",
+        ):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("content", encoding="utf-8")
+            await watch_loop._handle_event(str(path), watch_id=watch_id, watch_root=str(root))
+
+        rows = await db.fetchall("SELECT path, status FROM files")
+        rule = await db.fetchone("SELECT hit_count FROM exclude_rules WHERE pattern=?", ("*/.venv/*",))
+
+        # 用户显式处理过的隐藏目录文件已入库，删除事件仍需更新状态。
+        tracked = root / ".trash" / "tracked.md"
+        tracked.write_text("tracked", encoding="utf-8")
+        await parse_svc.ingest.refresh_file(str(tracked))
+        tracked.unlink()
+        await watch_loop._handle_event(str(tracked), watch_id=watch_id, watch_root=str(root))
+        deleted = await db.fetchone("SELECT status FROM files WHERE path=?", (str(tracked),))
+
+        # 同一路径再次出现新文件时，不能重新激活保留的删除记录。
+        tracked.write_text("replacement", encoding="utf-8")
+        await watch_loop._handle_event(str(tracked), watch_id=watch_id, watch_root=str(root))
+        recreated = await db.fetchone("SELECT status FROM files WHERE path=?", (str(tracked),))
+        await db.close()
+
+        assert {row["path"]: row["status"] for row in rows} == {str(note): "active", str(hidden_file): "active"}
+        assert rule is not None and rule["hit_count"] == 0
+        assert deleted is not None and deleted["status"] == "deleted"
+        assert recreated is not None and recreated["status"] == "deleted"
+
+    asyncio.run(_run())
+
+
 def test_scan_service_reuses_pending_scan_for_same_kind_and_path(tmp_path: Path) -> None:
     async def _run() -> None:
         db = DatabaseManager(str(tmp_path / "doclib.db"))
@@ -4957,6 +5008,7 @@ def test_process_doc_normalizes_full_document_range_from_actual_pages(tmp_path: 
         return None
 
     service.execution._parse_via_local = _parse  # type: ignore[method-assign]
+    service.execution._update_source_metadata = _skip  # type: ignore[method-assign]
     service.execution._maybe_update_docs_meta = _skip  # type: ignore[method-assign]
 
     assert asyncio.run(service.execution.process_doc(task)) is True

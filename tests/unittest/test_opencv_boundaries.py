@@ -58,13 +58,13 @@ for module in (
     "mineru.backend.analysis.pdf.tables", "mineru.backend.analysis.pdf.text.content",
     "mineru.model.runtime.hybrid", "mineru.model.ocr.image",
     "mineru.model.ocr.db_postprocess", "mineru.model.ocr.seal_crop",
-    "mineru.model.table.cls.paddle_table_cls", "mineru.model.table.rec.unet_table.utils",
+    "mineru.model.table.rec.lynxtsr.decode", "mineru.model.table.rec.unet_table.utils",
     "mineru.model.table.rec.unet_table.utils_table_line_rec",
 ):
     importlib.import_module(module)
 assert "cv2" not in sys.modules
 assert "mineru.model.table.rec.unet_table.main" not in sys.modules
-assert "mineru.model.table.rec.slanet_plus.main" not in sys.modules
+assert "mineru.model.table.rec.lynxtsr.main" not in sys.modules
 """)
 
 
@@ -176,14 +176,13 @@ def test_perspective_crop_keeps_numeric_contract() -> None:
     _assert_model_reference(get_rotate_crop_image(image, points), "perspective")
 
 
-@pytest.mark.parametrize("paddle_compatible", [False, True])
-def test_formula_tensor_keeps_original_gray_and_channel_values(paddle_compatible: bool) -> None:
-    """两种公式预处理保持冻结的灰度舍入和归一化模型张量。"""
+def test_formula_tensor_keeps_original_gray_and_channel_values() -> None:
+    """公式预处理保持冻结的灰度舍入和归一化模型张量。"""
     from mineru.model.mfr.pp_formulanet.processors import UniMERNetTestTransform
 
     image = np.random.default_rng(11).integers(0, 256, (17, 19, 3), dtype=np.uint8)
-    actual = UniMERNetTestTransform(paddle_compatible=paddle_compatible).transform(image)
-    _assert_model_reference(actual, f"formula:{paddle_compatible}")
+    actual = UniMERNetTestTransform().transform(image)
+    _assert_model_reference(actual, "formula:False")
 
 
 @pytest.mark.parametrize("shape", [(1, 1), (1, 17), (19, 1), (23, 27)])
@@ -206,14 +205,15 @@ def test_formula_margin_crop_keeps_threshold_and_bounds(shape: tuple[int, int]) 
             actual.close()
 
 
-def test_table_classifier_tensor_keeps_channel_calculation_order() -> None:
-    """单张和批量表格分类使用同一独立冻结张量验证浮点计算顺序。"""
-    from mineru.model.table.cls.paddle_table_cls import PaddleTableClsModel
+def test_lynx_canvas_preserves_bgr_and_padding() -> None:
+    """LynxTSR 的缩放输入保留 BGR 通道，右侧或底部为黑色补边。"""
+    from mineru.model.table.rec.lynxtsr.decode import canvas_into
 
-    classifier = object.__new__(PaddleTableClsModel)
-    image = np.random.default_rng(13).integers(0, 256, (79, 137, 3), dtype=np.uint8)
-    _assert_model_reference(classifier.preprocess(image), "table_classifier", 0)
-    _assert_model_reference(classifier.batch_preprocess([image]), "table_classifier", 1)
+    source = np.full((30,60,3), [17,51,92],np.uint8)
+    canvas=np.empty((488,488,3),np.uint8)
+    assert canvas_into(source,canvas)==(123,244)
+    np.testing.assert_array_equal(canvas[0,0],source[0,0])
+    assert not canvas[244:].any()
 
 
 def test_unet_input_tensor_keeps_inplace_channel_exchange() -> None:

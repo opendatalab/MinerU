@@ -5,3 +5,7 @@
 *.scss linguist-vendored
 # PDF 回归样例按二进制保存，保留交叉引用表的定长字节。
 tests/fixtures/kit/*.pdf binary
+# npm 生成的静态依赖保留原始字节，确保完整性校验跨平台一致。
+webui/mineru_webui/resources/office_preview/** -text -diff linguist-vendored
+webui/mineru_webui/resources/render/** -text -diff linguist-vendored
+webui/mineru_webui/resources/pdf_preview/vendor/** -text -diff linguist-vendored

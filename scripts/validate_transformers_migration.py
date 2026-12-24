@@ -157,15 +157,17 @@ def _operation(args: argparse.Namespace, manifest: dict[str, Any]) -> Callable[[
             images, "Read the text in this image.", SamplingParams(max_new_tokens=16, temperature=0)
         )
     if args.kind == "layout":
-        from mineru.model.layout.pp_doclayoutv2 import PPDocLayoutV2LayoutModel
+        from mineru.model.layout.pp_doclayout_v4 import PPDocLayoutV4LayoutModel
 
-        model = PPDocLayoutV2LayoutModel(str(model_root / "MinerU-4_models_torch/Layout/PP-DocLayoutV2"), args.device)
+        model = PPDocLayoutV4LayoutModel(str(model_root / "MinerU-4.5_models_torch/Layout/PP-DocLayoutV4"), args.device)
         images = [Image.open(item["image"]).convert("RGB") for item in manifest["pages"]]
         return lambda: model.batch_predict(images, batch_size=2)
     if args.kind == "mfr":
-        from mineru.model.mfr.pp_formulanet.predict_formula import FormulaRecognizer
+        from mineru.model.mfr.plus_m_lite import load_plus_m_lite
+        from mineru.model.registry import MINERU_4_MODELS_TORCH
 
-        model = FormulaRecognizer(str(model_root / "MinerU-4_models_torch/MFR/pp_formulanet_plus_m"), args.device)
+        repo = MINERU_4_MODELS_TORCH
+        model = load_plus_m_lite(model_root / repo.name / repo.paths["pp_formulanet_plus_m"], "torch", args.device)
         images = [np.asarray(Image.open(path).convert("RGB")) for path in manifest["formulas"]]
         if not images:
             raise ValueError("The manifest must contain at least one formula crop")

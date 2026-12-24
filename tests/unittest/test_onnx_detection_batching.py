@@ -6,20 +6,23 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 
-from mineru.model.layout.pp_doclayout_v2_onnx import PPDocLayoutV2LayoutModelONNX
+from mineru.model.layout.pp_doclayout_v4_onnx import PPDocLayoutV4LayoutModelONNX
 from mineru.model.ocr.pp_ocr_v6_onnx import TextDetectorONNX
 
 
-def layout_model(counts: np.ndarray) -> PPDocLayoutV2LayoutModelONNX:
+def layout_model(counts: np.ndarray) -> PPDocLayoutV4LayoutModelONNX:
     """构造含零框页、低置信框和阅读顺序的受控版面模型。"""
-    model = object.__new__(PPDocLayoutV2LayoutModelONNX)
+    model = object.__new__(PPDocLayoutV4LayoutModelONNX)
     model.imgsz = (800, 800)
     model._input_names = ["image", "im_shape", "scale_factor"]
     rows = np.array(
         [[1, 0.9, 1, 2, 3, 4, 2, 0], [2, 0.8, 5, 6, 7, 8, 1, 0], [9, 0.1, 1, 1, 2, 2, 0, 0], [3, 0.7, 10, 11, 12, 13, 0, 0]],
         np.float32,
     )
-    model.session = SimpleNamespace(run=Mock(return_value=[rows, counts]))
+    queries = np.array([[2, 1, 0], [0, 0, 0], [0, 0, 0]], np.int64)
+    order = np.zeros((3, 3, 3), np.float32)
+    points = rows[:, [0, 1, 2, 3, 4, 3, 4, 5, 2, 5]]
+    model.session = SimpleNamespace(run=Mock(return_value=[points, counts, queries, order, order, np.zeros((3, 5))]))
     return model
 
 
@@ -47,6 +50,7 @@ def detector_model(monkeypatch: pytest.MonkeyPatch) -> tuple[TextDetectorONNX, l
     """以输入标记模拟概率图，记录真实送入 ORT 的同尺寸批次。"""
     model = object.__new__(TextDetectorONNX)
     model.input_name = "image"
+    model.resize_op = SimpleNamespace(output_size=lambda h, w: (h, w))
     calls = []
 
     def preprocess(img: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
@@ -114,7 +118,7 @@ def test_detection_batch_sizes_must_be_positive(size: int) -> None:
     with pytest.raises(ValueError, match="batch_size"):
         object.__new__(TextDetectorONNX).batch_predict([], max_batch_size=size)
     with pytest.raises(ValueError, match="batch_size"):
-        object.__new__(PPDocLayoutV2LayoutModelONNX).batch_predict([], batch_size=size)
+        object.__new__(PPDocLayoutV4LayoutModelONNX).batch_predict([], batch_size=size)
 
 
 def test_detector_rejects_wrong_output_batch(monkeypatch: pytest.MonkeyPatch) -> None:

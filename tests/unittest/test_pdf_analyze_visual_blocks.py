@@ -38,7 +38,7 @@ from mineru.version import __version__ as mineru_version
 from mineru.backend.analysis.pdf import formulas as stage_formulas
 from mineru.model.runtime import hybrid as hybrid_runtime
 
-JPEG_DATA_URI_PREFIX = "data:image/jpeg;base64,"
+WEBP_DATA_URI_PREFIX = "data:image/webp;base64,"
 RED = (255, 0, 0)
 GREEN = (0, 255, 0)
 BLUE = (0, 0, 255)
@@ -59,18 +59,18 @@ def _build_quadrant_image(width: int = 80, height: int = 40) -> Image.Image:
     return image
 
 
-def _decode_jpeg_data_uri(data_uri: str) -> Image.Image:
-    """解码 JPEG data URI 并返回独立的 RGB 图片对象。"""
-    assert data_uri.startswith(JPEG_DATA_URI_PREFIX)
-    image_bytes = base64.b64decode(data_uri[len(JPEG_DATA_URI_PREFIX) :])
-    assert image_bytes.startswith(b"\xff\xd8")
+def _decode_webp_data_uri(data_uri: str) -> Image.Image:
+    """解码 WebP data URI 并返回独立的 RGB 图片对象。"""
+    assert data_uri.startswith(WEBP_DATA_URI_PREFIX)
+    image_bytes = base64.b64decode(data_uri[len(WEBP_DATA_URI_PREFIX) :])
+    assert image_bytes[8:16] == b"WEBPVP8L"
     with Image.open(BytesIO(image_bytes)) as image:
-        assert image.format == "JPEG"
+        assert image.format == "WEBP"
         return image.convert("RGB")
 
 
 def _sample_quadrant_colors(image: Image.Image) -> tuple[tuple[int, int, int], ...]:
-    """读取图片四个象限中心的颜色，避开 JPEG 分区边缘压缩噪声。"""
+    """读取图片四个象限中心的颜色，核对回正后的空间顺序。"""
     width, height = image.size
     sample_points = (
         (width // 4, height // 4),
@@ -79,15 +79,6 @@ def _sample_quadrant_colors(image: Image.Image) -> tuple[tuple[int, int, int], .
         (3 * width // 4, 3 * height // 4),
     )
     return tuple(image.getpixel(point) for point in sample_points)
-
-
-def _assert_colors_close(
-    actual_colors: tuple[tuple[int, int, int], ...],
-    expected_colors: tuple[tuple[int, int, int], ...],
-) -> None:
-    """允许少量 JPEG 压缩误差地比较四个象限颜色。"""
-    for actual, expected in zip(actual_colors, expected_colors):
-        assert max(abs(actual_channel - expected_channel) for actual_channel, expected_channel in zip(actual, expected)) <= 12
 
 
 @pytest.mark.parametrize(
@@ -115,10 +106,10 @@ def test_visual_block_crop_rotates_to_upright(
 
     visuals._attach_visual_block_images([[block]], [{"img_pil": page_image}])
 
-    crop_image = _decode_jpeg_data_uri(block["image_base64"])
+    crop_image = _decode_webp_data_uri(block["image_base64"])
     try:
         assert crop_image.size == expected_size
-        _assert_colors_close(_sample_quadrant_colors(crop_image), expected_colors)
+        assert _sample_quadrant_colors(crop_image) == expected_colors
     finally:
         crop_image.close()
         page_image.close()
@@ -145,16 +136,24 @@ def test_medium_table_task_reuses_visual_block_upright_rotation() -> None:
     rotated_image = Image.fromarray(table_tasks[0]["table_img"])
     try:
         assert rotated_image.size == (40, 80)
-        _assert_colors_close(
-            _sample_quadrant_colors(rotated_image),
-            (BLUE, RED, YELLOW, GREEN),
-        )
+        assert _sample_quadrant_colors(rotated_image) == (BLUE, RED, YELLOW, GREEN)
     finally:
         rotated_image.close()
         page_image.close()
 
 
-def test_visual_block_types_receive_jpeg_data_uri_only() -> None:
+def test_medium_table_inline_image_uses_lossless_webp() -> None:
+    """表内图沿用表格的回正角度并保留原始像素。"""
+    page = np.arange(80 * 100 * 3, dtype=np.uint8).reshape(80, 100, 3)
+    table = {"type": BlockType.TABLE, "bbox": [0, 0, 1, 1], "angle": 90}
+    image = {"type": BlockType.IMAGE, "bbox": [0.25, 0.25, 0.5, 0.5]}
+    task = tables._collect_medium_table_tasks([[table, image]], [[]], [page])[0]
+    tag = task["inline_objects"][0]["content"]
+    with _decode_webp_data_uri(tag.removeprefix('<img src="').removesuffix('"/>')) as decoded:
+        np.testing.assert_array_equal(np.asarray(decoded), np.rot90(page[20:40, 25:50]))
+
+
+def test_visual_block_types_receive_webp_data_uri_only() -> None:
     """验证 model.json 的四类视觉块写入裁图，非视觉块及其字段保持不变。"""
     page_image = Image.new("RGB", (100, 60), "white")
     visual_blocks = [
@@ -188,7 +187,7 @@ def test_visual_block_types_receive_jpeg_data_uri_only() -> None:
     try:
         for block in visual_blocks:
             assert block["image_base64"] != "stale"
-            crop_image = _decode_jpeg_data_uri(block["image_base64"])
+            crop_image = _decode_webp_data_uri(block["image_base64"])
             try:
                 assert crop_image.size == (50, 30)
             finally:
@@ -217,7 +216,7 @@ def test_visual_block_crop_clips_page_boundary_and_reports_invalid_bbox() -> Non
     with pytest.raises(ValueError, match="PDF visual asset generation failed"):
         visuals._attach_visual_block_images([[clipped_block, invalid_block]], [{"img_pil": page_image}])
 
-    crop_image = _decode_jpeg_data_uri(clipped_block["image_base64"])
+    crop_image = _decode_webp_data_uri(clipped_block["image_base64"])
     try:
         assert crop_image.size == (30, 20)
     finally:
@@ -306,7 +305,7 @@ def test_image_block_collapses_contained_blocks_before_visual_crop() -> None:
         ]
         assert image_block["type"] == BlockType.IMAGE
         assert all(block.get("type") != "image_block" for block in page_model_list)
-        crop_image = _decode_jpeg_data_uri(image_block["image_base64"])
+        crop_image = _decode_webp_data_uri(image_block["image_base64"])
         try:
             assert crop_image.size == (80, 48)
         finally:
@@ -393,7 +392,7 @@ def test_xhigh_layout_image_supplements_missing_container_before_crop() -> None:
         assert image_block["type"] == BlockType.IMAGE
         assert image_block["bbox"] == layout_blocks_list[0][0]["bbox"]
         assert external_caption["content"] == "Figure 2: keep external caption"
-        crop_image = _decode_jpeg_data_uri(image_block["image_base64"])
+        crop_image = _decode_webp_data_uri(image_block["image_base64"])
         try:
             assert crop_image.size == (674, 1068)
         finally:
@@ -1827,7 +1826,7 @@ def test_doc_analyze_flash_returns_complete_model_json_and_typed_middle_json(mon
     assert "interline_equation" not in middle_json.to_json()
     assert "image_base64" not in model_json.pages[0][0]
     for block in (model_json.pages[1][0], model_json.pages[2][0]):
-        crop_image = _decode_jpeg_data_uri(block["image_base64"])
+        crop_image = _decode_webp_data_uri(block["image_base64"])
         crop_image.close()
     for image in rendered_images:
         with pytest.raises(ValueError, match="closed image"):

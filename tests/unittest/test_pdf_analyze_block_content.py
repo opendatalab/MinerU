@@ -740,6 +740,40 @@ def test_code_projection_falls_back_for_invalid_geometry(second_box: tuple[float
     assert text_content._lines_to_block_content(lines, BlockType.CODE) == "first\nsecond"
 
 
+@pytest.mark.parametrize("preserve_vertical", [False, True])
+def test_layout_vertical_hint_for_short_ocr_fragments(preserve_vertical: bool) -> None:
+    """同一竖列的短框仅在保留版面提示时从上往下组行，提示不进入输出块。"""
+    raw = [[{"label": "vertical_text", "bbox": [10, 10, 30, 90]}]]
+    with Image.new("RGB", (100, 100)) as image:
+        blocks = layout._build_vl_style_layout_blocks(raw, [image], preserve_vertical=preserve_vertical)[0]
+    spans = [
+        _AnalyzeSpan(ContentType.TEXT, (12, 58, 26, 73), "乙"),
+        _AnalyzeSpan(ContentType.TEXT, (13, 19, 27, 34), "甲"),
+    ]
+    lines = text_content._group_page_spans_by_block(blocks, spans, (100, 100), {BlockType.TEXT})[0]
+    assert [line.is_vertical for line in lines] == ([True] if preserve_vertical else [False, False])
+    assert [span.content for line in lines for span in line.spans] == ["甲", "乙"]
+    assert blocks == [{"type": BlockType.TEXT, "bbox": [0.1, 0.1, 0.3, 0.9], "angle": 0}]
+
+
+@pytest.mark.parametrize(
+    ("bbox", "second", "span_type"),
+    [
+        ((0, 0, 30, 60), (10, 40, 20, 50), ContentType.TEXT),
+        ((0, 0, 30, 90), (0, 40, 25, 50), ContentType.TEXT),
+        ((0, 0, 30, 90), (20, 40, 30, 50), ContentType.TEXT),
+        ((0, 0, 30, 90), (10, 40, 20, 50), ContentType.INLINE_EQUATION),
+    ],
+)
+def test_vertical_hint_keeps_ambiguous_fragments_separate(
+    bbox: tuple[int, ...], second: tuple[int, ...], span_type: str
+) -> None:
+    """短标题、明确横行、错列或穿插公式时，竖排标签不能强行拼接。"""
+    spans = [_AnalyzeSpan(ContentType.TEXT, (10, 10, 20, 20), "上"), _AnalyzeSpan(span_type, second, "下")]
+    lines = text_content.group_spans_to_lines(spans, vertical_bbox=bbox)
+    assert [line.is_vertical for line in lines] == [False, False]
+
+
 def test_code_projection_preserves_offset_vertical_columns() -> None:
     """右侧竖列起点明显偏低时，仍沿用列内从上到下的阅读顺序。"""
     spans = [

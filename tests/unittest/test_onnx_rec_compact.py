@@ -73,6 +73,26 @@ def test_cache_reuse_invalidation_and_corruption_repair(tmp_path: Path, monkeypa
     assert target.is_file()
 
 
+def test_installed_rec_reuses_graph_without_reading_weights(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """官方模型的派生图命中只读取元数据，截断后重新校验源文件并生成。"""
+    from mineru.config import get_config
+    from mineru.model import _release, registry
+
+    monkeypatch.setattr(get_config().model, "base_dir", str(tmp_path))
+    rec = registry.MINERU_4_MODELS_ONNX.ocr_rec
+    rec.local_path().parent.mkdir(parents=True)
+    source = make_model(rec.local_path())
+    spec = (source.stat().st_size, hashlib.sha256(source.read_bytes()).hexdigest())
+    monkeypatch.setattr(_release, "manifest", lambda _: {rec.relative_path: spec})
+    compact = prepare_rec_model(str(source))
+    with monkeypatch.context() as ctx:
+        ctx.setattr(Path, "read_bytes", lambda _: pytest.fail("不应读取 OCR 权重"))
+        assert prepare_rec_model(str(source)) == compact
+    Path(compact.path).write_bytes(b"broken")
+    assert prepare_rec_model(str(source)) == compact
+    onnx.checker.check_model(compact.path)
+
+
 def test_concurrent_preparation_publishes_one_complete_model(tmp_path: Path) -> None:
     source = make_model(tmp_path / "original.onnx")
     cache = tmp_path / "cache"
@@ -135,8 +155,8 @@ def test_all_backends_use_compact_graph_and_restore_input_order(
 
     def run(names: list[str], feeds: dict[str, np.ndarray]) -> list[np.ndarray]:
         assert names == [REC_IDS_OUTPUT, REC_SCORES_OUTPUT]
-        labels = feeds["x"][:, 0, 0, 0].astype(np.int64)
-        batches.append(len(labels))
+        labels = np.rint((feeds["x"][:, 0, 0, 0] + 1) * 127.5).astype(np.int64)
+        batches.append(labels.tolist())
         ids = np.stack([labels, labels, np.zeros_like(labels), labels], axis=1)
         return [ids, np.full(ids.shape, 0.75, dtype=np.float32)]
 
@@ -146,11 +166,15 @@ def test_all_backends_use_compact_graph_and_restore_input_order(
 
     monkeypatch.setattr(ocr, "ort_session", session)
     rec = ocr.TextRecognizerONNX(str(source), str(dictionary), rec_batch_num=2)
-    monkeypatch.setattr(rec, "_resize_norm_img", lambda image, ratio: np.full((3, 48, 320), image[0, 0, 0], dtype=np.float32))
     inputs = [np.full((10, width, 3), label, dtype=np.uint8) for width, label in [(30, 1), (10, 2), (20, 3), (40, 0), (50, 1)]]
     result, _ = rec(inputs)
     assert result == [("AA", 0.75), ("BB", 0.75), ("CC", 0.75), ("", 1.0), ("AA", 0.75)]
-    assert batches == [2, 2, 1]
+    # CPU 两个工作线程进入会话的先后不固定，仍须逐批核对成员及批内顺序。
+    expected = [[2, 3], [1, 0], [1]]
+    if provider == "CPUExecutionProvider":
+        assert sorted(batches) == sorted(expected)
+    else:
+        assert batches == expected
     assert rec([]) == ([], 0.0)
     manifest = json.loads(Path(compact.path).with_suffix(".json").read_text())
     assert manifest["num_classes"] == len(rec.character)

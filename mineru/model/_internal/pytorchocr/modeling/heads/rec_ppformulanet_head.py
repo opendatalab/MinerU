@@ -13,6 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from collections.abc import Sequence
 import math
 import re
 import numpy as np
@@ -23,6 +24,7 @@ from typing import Optional, Tuple, Union, List, Dict, Any
 from dataclasses import dataclass, fields, is_dataclass
 
 from sympy import totient
+from .....mfr.utils import REPEAT_HISTORY, has_repeating_tail
 from .generation_cache import GrowingLayerCache
 
 from .rec_unimernet_head import (
@@ -37,6 +39,50 @@ from .rec_unimernet_head import (
     ForcedEOSTokenLogitsProcessor,
     UniMERNetHead,
 )
+
+_TAIL_INTERVAL = 512
+_TAIL_BATCH_SIZE = 16
+_REPEAT_WINDOW = 256
+
+
+def _repeating_phrases(row: list[int]) -> bool:
+    """相邻两段有相同片段时，检查局部密集重复或持续复用旧片段的情况。"""
+    size = 12
+
+    def phrases(part: list[int], width: int = size) -> set[tuple[int, ...]]:
+        """保留 token 边界，按不同起点统计重叠的连续片段。"""
+        return set(zip(*(part[i:] for i in range(width))))
+
+    previous = row[-3 * _REPEAT_WINDOW : -_REPEAT_WINDOW]
+    prior = previous[-_REPEAT_WINDOW:]
+    first = phrases(prior)
+    second = phrases(row[-_REPEAT_WINDOW:])
+    if first.isdisjoint(second):
+        return False
+    # 尾段内容明显收缩，或前段已出现长片段原样复读。不能仅凭后段内容变丰富就截断矩阵。
+    low, high = sorted((len(first), len(second)))
+    if low < _REPEAT_WINDOW // 3 and low * 2 <= high:
+        if len(second) < len(first):
+            return True
+        width = _REPEAT_WINDOW // 2
+        return len(phrases(prior, width)) < len(prior) - width + 1
+    # 只有第三段回到更早的内容时才判为复读，避免把首段独有的公式开头当作丢失的片段。
+    if len(previous) < 2 * _REPEAT_WINDOW or len(second) > _REPEAT_WINDOW // 2:
+        return False
+    return len(second - first) > size and len(second - phrases(previous)) <= size // 2
+
+
+def _repeating_rows(tokens: torch.Tensor, eos: int, pad: int) -> list[int]:
+    """保留原有的短周期保护，并在同一检查点识别夹杂变化的重复生成。"""
+    periods = range(1, _REPEAT_WINDOW // 8 + 1)
+    repeated = []
+    for i, row in enumerate(tokens.tolist()):
+        tail = row[-_REPEAT_WINDOW:]
+        if eos in tail or pad in tail:
+            continue
+        if any(tail[p:] == tail[:-p] for p in periods) or _repeating_phrases(row) or has_repeating_tail(row):
+            repeated.append(i)
+    return repeated
 
 
 @dataclass
@@ -731,6 +777,7 @@ class PPFormulaNet_Head(UniMERNetHead):
             length_aware=True,
             use_parallel=False,
             parallel_step=3,
+            vocab_size: int = 50000,
     ):
 
         super().__init__()
@@ -770,7 +817,7 @@ class PPFormulaNet_Head(UniMERNetHead):
             "transformers_version": "4.40.0",
             "use_cache": True,
             "use_return_dict": True,
-            "vocab_size": 50000,
+            "vocab_size": vocab_size,
             "_attn_implementation": "eager",
             "hidden_size": decoder_hidden_size,
             "use_parallel": use_parallel,
@@ -790,18 +837,12 @@ class PPFormulaNet_Head(UniMERNetHead):
             self.enc_to_dec_proj = nn.Linear(
                 self.encoder_hidden_size, self.config_decoder.hidden_size
             )
-        generation_config = {
-            "max_length": 1537,
-            "forced_eos_token_id": 2,
-        }
-        self.eos_token_id = generation_config["forced_eos_token_id"]
+        self.eos_token_id = self.config_decoder.eos_token_id
         self.pad_token_id = self.config_decoder.pad_token_id
-        self.logits_processor = LogitsProcessorList()
-        self.logits_processor.append(
-            ForcedEOSTokenLogitsProcessor(
-                generation_config["max_length"],
-                generation_config["forced_eos_token_id"],
-            )
+        # 并行模型和参考路径保留旧限制。只有支持分阶段缩批的 Plus-M 使用完整预算，另计 BOS。
+        self.logits_processor = LogitsProcessorList([ForcedEOSTokenLogitsProcessor(1537, self.eos_token_id)])
+        self._staged_logits_processor = LogitsProcessorList(
+            [ForcedEOSTokenLogitsProcessor(self.max_seq_len + 1, self.eos_token_id)]
         )
 
 
@@ -1064,7 +1105,7 @@ class PPFormulaNet_Head(UniMERNetHead):
         return self._generate_export_accelerated(encoder_outputs, model_kwargs)
 
     @torch.no_grad()
-    def _generate_export_accelerated(self, encoder_outputs, model_kwargs):
+    def _generate_export_accelerated(self, encoder_outputs: ModelOutput, model_kwargs: dict) -> torch.Tensor:
         """预分配输出并增量维护完成状态，CPU 每轮检查，设备端按段检查。"""
         parallel = self.config_decoder.use_parallel
         step = self.config_decoder.parallel_step if parallel else 1
@@ -1078,23 +1119,162 @@ class PPFormulaNet_Head(UniMERNetHead):
             bos_token_id=0,
         )
         initial_length = input_ids.shape[1]
-        # 输出只增长到配置允许的整组边界，位置嵌入上限不因延后检查而扩大。
-        tokens = input_ids.new_full((batch_size, initial_length + rounds * step), self.pad_token_id)
+        growing = getattr(self, "use_growing_cache", False)
+        staged = growing and not parallel
+        sequence = None
+        capacity = initial_length + rounds * step
+        if staged and not self.training and getattr(self, "draft", None) is not None:
+            from .formula_draft import DraftDecodeSegment
+
+            # 额外空间仅供末轮并行写入，最终仍按实际结束位置裁剪。
+            capacity += DraftDecodeSegment.padding
+            sequence = input_ids.new_zeros((batch_size, DraftDecodeSegment.width))
+            sequence[:, :1] = input_ids
+        tokens = input_ids.new_full((batch_size, capacity), self.pad_token_id)
         tokens[:, :initial_length] = input_ids
-        decoder_ids = input_ids
         projected = encoder_states
         if self.config_decoder.hidden_size != self.encoder_hidden_size:
             projected = self.enc_to_dec_proj(projected)
         heads = self.config_decoder.decoder_attention_heads
         empty = encoder_states.new_empty((batch_size, heads, 0, self.config_decoder.d_model // heads))
         cache = [(empty, empty, empty, empty) for _ in range(self.config_decoder.decoder_layers)]
-        if getattr(self, "use_growing_cache", False):
+        if growing:
             cache = [GrowingLayerCache(states) for states in cache]
-        unfinished = torch.ones((batch_size, step), dtype=torch.bool, device=encoder_states.device)
+        end = min(rounds, _TAIL_INTERVAL) if staged else rounds
+        last, cache, active = self._decode_segment(encoder_outputs, projected, tokens, cache, 0, end, staged, sequence)
+        if active is not None:
+            # 各子批共享只读的原批前缀，按顺序完成续写，避免多个长子批同时持有完整缓存。
+            for index, rows in enumerate(active.split(_TAIL_BATCH_SIZE)):
+                # 仅 MPS 多子批之间归还上一子批的闲置分配，不在逐 token 循环中清缓存。
+                if index and tokens.device.type == "mps":
+                    from .....runtime.execution import in_basic_window
+
+                    if not in_basic_window():
+                        torch.mps.empty_cache()
+                last = max(last, self._decode_tail(encoder_outputs, projected, tokens, cache, rows, sequence))
+        return tokens[:, :initial_length + last * step].contiguous()
+
+    def _decode_tail(
+        self,
+        encoder_outputs: ModelOutput,
+        projected: torch.Tensor,
+        tokens: torch.Tensor,
+        cache: Sequence[GrowingLayerCache],
+        rows: torch.Tensor,
+        sequence: torch.Tensor | None = None,
+    ) -> int:
+        """只续写尚未结束的 Plus-M 行，每段结束后先按原行号回填，再收缩所有解码状态。"""
+        projected = projected.index_select(0, rows)
+        cache = [layer.select_rows(rows, capacity=tokens.shape[1] - 1) for layer in cache]
+        part = tokens.index_select(0, rows)
+        if sequence is not None:
+            sequence = sequence.index_select(0, rows)
+        for start in range(_TAIL_INTERVAL, self.max_seq_len, _TAIL_INTERVAL):
+            end = min(start + _TAIL_INTERVAL, self.max_seq_len)
+            last, cache, keep = self._decode_segment(encoder_outputs, projected, part, cache, start, end, True, sequence)
+            if keep is not None and len(keep) == len(rows):
+                continue
+            tokens.index_copy_(0, rows, part)
+            if keep is None:
+                return last
+            rows = rows.index_select(0, keep)
+            part = part.index_select(0, keep)
+            projected = projected.index_select(0, keep)
+            cache = [layer.select_rows(keep) for layer in cache]
+            if sequence is not None:
+                sequence = sequence.index_select(0, keep)
+        return self.max_seq_len
+
+    def _decode_static_segment(
+        self,
+        projected: torch.Tensor,
+        tokens: torch.Tensor,
+        cache: Sequence[GrowingLayerCache],
+        start: int,
+        end: int,
+        sequence: torch.Tensor | None,
+        use_graph: bool,
+    ) -> tuple[int, Sequence[GrowingLayerCache], torch.Tensor | None] | None:
+        """固定缓存的单步与草稿解码共用复读检查、长度限制和缩批规则。"""
+        from .....runtime.execution import cuda_graph_capture_slot
+        from .formula_cuda_graph import CudaDecodeSegment
+
+        graph = None
+        if sequence is not None:
+            from .formula_draft import DraftDecodeSegment
+
+            segment = DraftDecodeSegment(self, projected, tokens, cache, start, end, sequence)
+            if use_graph:
+                with cuda_graph_capture_slot() as allowed:
+                    if allowed:
+                        graph = segment.capture()
+            # 草稿行进度不同，先各自走到检查点。无法录图时仍按相同模式验证。
+            checkpoints = [end] if not start else [*range(start + _REPEAT_WINDOW, end, _REPEAT_WINDOW), end]
+        else:
+            with cuda_graph_capture_slot() as allowed:
+                if not allowed:
+                    return None
+                segment = CudaDecodeSegment(self, projected, tokens, cache, start, end)
+                graph = segment.capture()
+            checkpoints = range(start + 1, end + 1)
+
+        for n in checkpoints:
+            if sequence is not None:
+                segment.advance(n, graph)
+            else:
+                graph.replay()
+            if n == self.max_seq_len:
+                tokens[:, n].masked_fill_(segment.finished[:, 0] > n, self.eos_token_id)
+                segment.finished.clamp_max_(n)
+            elif n >= _TAIL_INTERVAL and n % _REPEAT_WINDOW == 0:
+                history = tokens[:, max(1, n + 1 - REPEAT_HISTORY) : n + 1]
+                repeated = _repeating_rows(history, self.eos_token_id, self.pad_token_id)
+                if repeated:
+                    tokens[repeated, n] = self.eos_token_id
+                    segment.finished[repeated, 0] = n
+            if sequence is not None or n in (1, 2, 4) or n % 8 == 0 or n == end:
+                last = int(segment.finished.max().item())
+                if last <= n:
+                    return last, (), None
+        active = (segment.finished[:, 0] > end).nonzero().flatten()
+        return end, segment.prefix(), active
+
+    def _decode_segment(
+        self,
+        encoder_outputs: ModelOutput,
+        projected: torch.Tensor,
+        tokens: torch.Tensor,
+        cache: Sequence[tuple],
+        start: int,
+        end: int,
+        staged: bool,
+        sequence: torch.Tensor | None = None,
+    ) -> tuple[int, Sequence[tuple], torch.Tensor | None]:
+        """从已有前缀生成到当前段末，返回实际轮次、缓存和下一段仍需解码的局部行号。"""
+        use_graph = (
+            staged
+            and getattr(self, "use_cuda_graph", False)
+            and not self.training
+            and projected.is_cuda
+            and projected.dtype == torch.float16
+            and end - start == _TAIL_INTERVAL
+            and torch.cuda.get_allocator_backend() == "native"
+            and not torch.cuda.is_current_stream_capturing()
+        )
+        if sequence is not None or use_graph:
+            result = self._decode_static_segment(projected, tokens, cache, start, end, sequence, use_graph)
+            if result is not None:
+                return result
+        parallel = self.config_decoder.use_parallel
+        step = self.config_decoder.parallel_step if parallel else 1
+        processor = self._staged_logits_processor if staged else self.logits_processor
+        batch_size = tokens.shape[0]
+        written = (start + 1) * step
+        decoder_ids = tokens[:, written - step : written].contiguous()
+        unfinished = torch.ones((batch_size, step), dtype=torch.bool, device=tokens.device)
         # 每行只记录首次 EOS 所在轮次；单次 max().item() 同时判断完成和确定裁剪长度。
-        first_eos_round = input_ids.new_full((batch_size,), rounds + 1)
-        written = initial_length
-        for index in range(rounds):
+        first_eos_round = tokens.new_full((batch_size,), end + 1)
+        for index in range(start, end):
             outputs = self.generate_single_iter(
                 decoder_input_ids=decoder_ids,
                 decoder_attention_mask=None,
@@ -1106,25 +1286,38 @@ class PPFormulaNet_Head(UniMERNetHead):
                 output_hidden_states=False,
             )
             logits = outputs.logits[:, -step:, :] if parallel else outputs.logits[:, -1, :]
-            scores = self.logits_processor(tokens[:, :written], logits)
+            scores = processor(tokens[:, :written], logits)
             next_ids = torch.argmax(scores, dim=-1).reshape(batch_size, step)
             next_ids = torch.where(unfinished, next_ids, self.pad_token_id)
-            tokens[:, written:written + step] = next_ids
+            tokens[:, written : written + step] = next_ids
             written += step
+            completed_rounds = index + 1
+            if staged and completed_rounds >= _TAIL_INTERVAL and completed_rounds % _REPEAT_WINDOW == 0:
+                # 跳过起始符，沿用原有同步点和 EOS 缩批逻辑。
+                history = tokens[:, max(1, written - REPEAT_HISTORY) : written]
+                repeated = _repeating_rows(history, self.eos_token_id, self.pad_token_id)
+                if repeated:
+                    next_ids[repeated, 0] = self.eos_token_id
+                    tokens[repeated, written - 1] = self.eos_token_id
             decoder_ids = next_ids
             cache = outputs.past_key_values
             eos = next_ids.eq(self.eos_token_id)
             unfinished = unfinished & ~eos
             first_eos_round = torch.where(
-                (first_eos_round == rounds + 1) & eos.any(dim=-1), index + 1, first_eos_round
+                (first_eos_round == end + 1) & eos.any(dim=-1), completed_rounds, first_eos_round
             )
-            completed_rounds = index + 1
             # CPU 每轮检查；设备端最多多算七轮，返回时裁回首次完整结束组。
-            if self.device.type == "cpu" or completed_rounds in (1, 2, 4) or completed_rounds % 8 == 0 or completed_rounds == rounds:
+            if (
+                tokens.device.type == "cpu"
+                or completed_rounds in (1, 2, 4)
+                or completed_rounds % 8 == 0
+                or completed_rounds == end
+            ):
                 last_eos_round = int(first_eos_round.max().item())
                 if last_eos_round <= completed_rounds:
-                    return tokens[:, :initial_length + last_eos_round * step].contiguous()
-        return tokens[:, :written].contiguous()
+                    return last_eos_round, cache, None
+        active = unfinished[:, 0].nonzero().flatten() if staged and end < self.max_seq_len else None
+        return end, cache, active
 
     @torch.no_grad()
     def _generate_export_eager(

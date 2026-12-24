@@ -13,20 +13,23 @@ if TYPE_CHECKING:
 
 
 MINERU_4_MODELS_TORCH = ModelRepo(
-    name="MinerU-4_models_torch",
+    name="MinerU-4.5_models_torch",
+    has_release_manifest=True,
     download_mode="required_paths",
     repos={
-        "huggingface": "opendatalab/MinerU-4_models_torch",
-        "modelscope": "OpenDataLab/MinerU-4_models_torch",
+        "huggingface": "opendatalab/MinerU-4.5_models_torch",
+        "modelscope": "OpenDataLab/MinerU-4.5_models_torch",
     },
     paths={
-        "pp_doclayout_v2": "Layout/PP-DocLayoutV2",
-        "pp_formulanet_plus_m_weights": "MFR/pp_formulanet_plus_m/PP-FormulaNet_plus-M.pth",
-        "pp_formulanet_plus_m_config": "MFR/pp_formulanet_plus_m/PP-FormulaNet_plus-M_inference.yml",
-        "pytorch_paddle": "OCR/paddleocr",
-        "slanet_plus": "Table/slanet-plus.onnx",
+        "pp_doclayout_v4": "Layout/PP-DocLayoutV4",
+        "pp_formulanet_plus_m": "MFR/pp_formulanet_plus_m_lite",
+        "ocr_det": "OCR/paddleocr/ch_PP-OCRv6_tiny_det_infer.safetensors",
+        "table_det": "OCR/paddleocr/ch_PP-OCRv6_small_det_infer.safetensors",
+        "ocr_rec": "OCR/paddleocr/ch_PP-OCRv6_small_rec_infer.safetensors",
+        "seal_det": "OCR/paddleocr/seal_PP-OCRv4_det_infer.safetensors",
+        "lynxtsr_splitter": "Table/LynxTSR/eyes_splitter.onnx",
+        "lynxtsr_head": "Table/LynxTSR/head.onnx",
         "unet_structure": "Table/unet.onnx",
-        "paddle_table_cls": "Table/PP-LCNet_x1_0_table_cls.onnx",
     },
 )
 
@@ -40,26 +43,28 @@ MINERU_2_5_PRO_2605_1_2B = ModelRepo(
 
 # ONNX 小模型归属同一个仓库，表格文件与 Torch 仓库逐字节一致。
 MINERU_4_MODELS_ONNX = ModelRepo(
-    name="MinerU-4_models_onnx",
+    name="MinerU-4.5_models_onnx",
+    has_release_manifest=True,
     download_mode="required_paths",
     repos={
-        "huggingface": "opendatalab/MinerU-4_models_onnx",
-        "modelscope": "OpenDataLab/MinerU-4_models_onnx",
+        "huggingface": "opendatalab/MinerU-4.5_models_onnx",
+        "modelscope": "OpenDataLab/MinerU-4.5_models_onnx",
     },
     paths={
-        "pp_doclayout_v2": "Layout/PP-DocLayoutV2/inference.onnx",
-        "pp_doclayout_v2_config": "Layout/PP-DocLayoutV2/inference.yml",
+        "pp_doclayout_v4": "Layout/PP-DocLayoutV4/inference.onnx",
+        "pp_doclayout_v4_config": "Layout/PP-DocLayoutV4/inference.yml",
         "ocr_det": "OCR/paddleocr/ch_PP-OCRv6_tiny_det_infer.onnx",
         "ocr_det_config": "OCR/paddleocr/ch_PP-OCRv6_tiny_det_inference.yml",
+        "table_det": "OCR/paddleocr/ch_PP-OCRv6_small_det_infer.onnx",
+        "table_det_config": "OCR/paddleocr/ch_PP-OCRv6_small_det_inference.yml",
         "ocr_rec": "OCR/paddleocr/ch_PP-OCRv6_small_rec_infer.onnx",
         "ocr_rec_config": "OCR/paddleocr/ch_PP-OCRv6_small_rec_inference.yml",
         "seal_det": "OCR/paddleocr/seal_PP-OCRv4_det_infer.onnx",
         "seal_det_config": "OCR/paddleocr/seal_PP-OCRv4_det_inference.yml",
-        "pp_formulanet_plus_m_weights": "MFR/pp_formulanet_plus_m/PP-FormulaNet_plus-M.onnx",
-        "pp_formulanet_plus_m_config": "MFR/pp_formulanet_plus_m/PP-FormulaNet_plus-M_inference.yml",
-        "slanet_plus": "Table/slanet-plus.onnx",
+        "pp_formulanet_plus_m": "MFR/pp_formulanet_plus_m_lite",
+        "lynxtsr_splitter": "Table/LynxTSR/eyes_splitter.onnx",
+        "lynxtsr_head": "Table/LynxTSR/head.onnx",
         "unet_structure": "Table/unet.onnx",
-        "paddle_table_cls": "Table/PP-LCNet_x1_0_table_cls.onnx",
     },
 )
 

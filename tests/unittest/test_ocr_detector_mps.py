@@ -61,3 +61,31 @@ def test_mps_detector_layers_match_fp32_with_dynamic_shapes() -> None:
                     actual = converted(inputs.to("mps"))
                     assert actual.device.type == "mps" and actual.dtype == torch.float32
                     torch.testing.assert_close(actual.cpu(), original(inputs), rtol=1e-5, atol=1e-5)
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="需要真实 Apple GPU")
+def test_pointwise_matches_original_metal_dispatch(monkeypatch: pytest.MonkeyPatch) -> None:
+    """同权重逐位对比原核，覆盖跨行向量、多批、未对齐切片和非连续输入。"""
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from mineru.model._internal.pytorchocr.modeling import det_mps
+
+    kernels = det_mps._kernels()
+    dispatch = SimpleNamespace(pointwise=Mock(wraps=kernels.pointwise), convolution=Mock(wraps=kernels.convolution))
+    monkeypatch.setattr(det_mps, "_kernels", lambda: dispatch)
+    with torch.random.fork_rng(devices=[]), torch.inference_mode():
+        torch.manual_seed(23)
+        optimized = det_mps._MPSConv(torch.nn.Conv2d(12, 20, 1)).to("mps")
+        reference = deepcopy(optimized)
+        reference.pointwise = False
+        for data, vectorized in (
+            (torch.randn(3, 12, 4, 7).to("mps"), True),
+            (torch.randn(1, 12, 8, 16).to("mps").transpose(2, 3), True),
+            (torch.randn(1, 12, 3, 7).to("mps"), False),
+            (torch.randn(12 * 8 + 1).to("mps")[1:].view(1, 12, 2, 4), False),
+        ):
+            dispatch.pointwise.reset_mock()
+            torch.testing.assert_close(optimized(data).cpu(), reference(data).cpu(), rtol=0, atol=0)
+            assert dispatch.pointwise.call_count == int(vectorized)

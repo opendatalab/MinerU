@@ -18,10 +18,13 @@ from .device_types import OnnxSelection
 # Require at least 20% lower GPU inference time; simplified to 0.8 at the user's request.
 # Evidence: docs/next/onnx-selection-validation.md. Each backend can be calibrated independently.
 ONNX_GPU_TIME_RATIO_THRESHOLDS: dict[str, float | None] = {"dml": 0.8, "webgpu": 0.8}
+OCR_DET_KINDS = ("ocr_det", "table_det", "seal_det")
+# 三类检测共享 DirectML 回退预设，避免新输入尺寸反复触发高开销的首次推理。
+_DET_METACOMMANDS = dict.fromkeys(OCR_DET_KINDS, False)
 METACOMMANDS: dict[str, dict[str, bool]] = {
-    "intel": {"layout": False, "mfr": True, "ocr_rec": False, "unet": False},
-    "amd": {"layout": True, "mfr": True, "ocr_rec": True, "unet": True},
-    "nvidia": {"layout": True, "mfr": True, "ocr_rec": False, "unet": False},
+    "intel": {"layout": False, "mfr": True, "ocr_rec": False, "unet": False, **_DET_METACOMMANDS},
+    "amd": {"layout": True, "mfr": True, "ocr_rec": True, "unet": True, **_DET_METACOMMANDS},
+    "nvidia": {"layout": True, "mfr": True, "ocr_rec": False, "unet": False, **_DET_METACOMMANDS},
 }
 
 
@@ -81,7 +84,12 @@ def inspect_onnx_candidate(
 
 
 def _select(
-    requested: str, intra_op_num_threads: int, inter_op_num_threads: int, *, allow_download: bool = True
+    requested: str,
+    intra_op_num_threads: int,
+    inter_op_num_threads: int,
+    *,
+    allow_download: bool = True,
+    recover_intel_cache: bool = False,
 ) -> tuple[OnnxSelection, bool]:
     """复用只读候选规则，只有需要测速时才进入模型准备和校准流程。"""
     backend: Literal["dml", "webgpu"] | None = (
@@ -125,7 +133,7 @@ def _select(
     from ..registry import MINERU_4_MODELS_ONNX
     from .onnx_calibration import run_calibration
 
-    # Download follows the normal model lifecycle; it is outside the 15-second worker timeout.
+    # 模型准备沿用正常下载流程，不计入校准子进程的超时预算。
     model = MINERU_4_MODELS_ONNX.ocr_rec.ensure() if allow_download else MINERU_4_MODELS_ONNX.ocr_rec.ensure(source="local")
     result = run_calibration(
         str(model),
@@ -133,6 +141,7 @@ def _select(
         intra_op_num_threads=intra_op_num_threads,
         inter_op_num_threads=inter_op_num_threads,
         threshold=threshold,
+        recover_intel_cache=recover_intel_cache and isinstance(adapter, GpuAdapter) and adapter.vendor == "intel",
     )
     logger.bind(onnx_calibration=result).info("ONNX rec calibration: {}", result)
     if result["decision_valid"] is not True:
@@ -143,14 +152,26 @@ def _select(
 
 
 def _select_and_save(
-    requested: str, source: str, intra_op_num_threads: int, inter_op_num_threads: int, *, allow_download: bool = True
+    requested: str,
+    source: str,
+    intra_op_num_threads: int,
+    inter_op_num_threads: int,
+    *,
+    allow_download: bool = True,
+    selection_locked: bool = False,
 ) -> OnnxSelection:
-    """在文件锁保护下重读已有偏好，仅保存已完成的自动选型。"""
+    """重读设备偏好并保存完成的自动选型，仅持有选型锁时允许维护共享缓存。"""
     from ...config import read_onnx_device_from_file, update_config_file
 
     if requested == "auto" and source != "env":
         requested = read_onnx_device_from_file()
-    selection, completed = _select(requested, intra_op_num_threads, inter_op_num_threads, allow_download=allow_download)
+    selection, completed = _select(
+        requested,
+        intra_op_num_threads,
+        inter_op_num_threads,
+        allow_download=allow_download,
+        recover_intel_cache=selection_locked and requested == "auto" and source != "env",
+    )
     if completed and requested == "auto" and source != "env":
         try:
             update_config_file({"model": {"onnx_device": selection.device}}, only_if_onnx_auto=True)
@@ -185,7 +206,12 @@ def resolve_onnx_device(
             else:
                 try:
                     selection = _select_and_save(
-                        requested, source, intra_op_num_threads, inter_op_num_threads, allow_download=allow_download
+                        requested,
+                        source,
+                        intra_op_num_threads,
+                        inter_op_num_threads,
+                        allow_download=allow_download,
+                        selection_locked=True,
                     )
                 finally:
                     selection_lock.release()
@@ -211,6 +237,7 @@ def confirm_gpu_session(selection: OnnxSelection) -> None:
 
 __all__ = [
     "METACOMMANDS",
+    "OCR_DET_KINDS",
     "ONNX_GPU_TIME_RATIO_THRESHOLDS",
     "OnnxSelection",
     "choose_gpu",

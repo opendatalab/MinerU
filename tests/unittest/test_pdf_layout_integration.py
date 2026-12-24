@@ -23,6 +23,7 @@ from mineru.backend.analysis.pdf import pipeline
 from mineru.backend.postprocess import document as postprocess
 from mineru.doclib.background.compaction import Compaction
 from mineru.doclib.core.parse_artifacts import parse_batch_json_path
+from mineru.integrations.source_geometry import SOURCE_TRANSFORMS
 from mineru.render import PdfLayout, PdfRenderOptions, RenderFormat, render, render_pdf
 
 
@@ -145,16 +146,18 @@ def test_all_tiers_preserve_geometry_to_pdf(
         assert events == ["native_async"]
 
 
-def test_compaction_merges_page_geometry_with_latest_content(tmp_path: Path) -> None:
-    """不同批次页几何可合并，重复页的图片方向与最新正文一同更新。"""
+@pytest.mark.parametrize("corrected", [False, True])
+def test_compaction_merges_page_geometry_with_latest_content(tmp_path: Path, corrected: bool) -> None:
+    """随最新正文更新图片方向与逆矩阵，重解析后未矫正的页面不能沿用旧矩阵。"""
     sha = "a" * 64
+    inverse = [[0, 1, 0], [-1, 0, 1], [0, 0, 1]]
     for page_range, done_at, indices in [("1-2", 1, [0, 1]), ("2-3", 2, [1, 2])]:
         model = ModelJson(
             pages=[[] for _ in indices],
             page_index_map=indices,
             metadata={"file_suffix": "pdf", "producer": {"name": "mineru", "version": "test"}},
             extensions={
-                "mineru": {"tier": "standard", "parse_mode": "txt"},
+                "mineru": {"tier": "standard", "parse_mode": "ocr" if corrected else "txt"},
                 "docvortex_layout": {
                     "version": 1,
                     "pages": [
@@ -173,6 +176,8 @@ def test_compaction_merges_page_geometry_with_latest_content(tmp_path: Path) -> 
         path = Path(parse_batch_json_path(str(tmp_path), sha, "standard", page_range, done_at))
         path.parent.mkdir(parents=True, exist_ok=True)
         cached = json.loads(middle.to_json())
+        if corrected:
+            cached["extensions"][SOURCE_TRANSFORMS] = {"0": inverse, "1": inverse} if done_at == 1 else {"2": inverse}
         if done_at == 1:
             # 模拟旧批次留下的小数页宽，覆盖与新批次混合合并的实际路径。
             for page in cached["extensions"]["docvortex_layout"]["pages"]:
@@ -183,6 +188,10 @@ def test_compaction_merges_page_geometry_with_latest_content(tmp_path: Path) -> 
     loaded = compaction._load_batch_payloads(sha, "standard", rows)
     assert loaded is not None
     pages_by_index, envelope = loaded
+    if corrected:
+        assert envelope["extensions"][SOURCE_TRANSFORMS] == {"0": inverse, "2": inverse}
+    else:
+        assert SOURCE_TRANSFORMS not in envelope["extensions"]
     pages = envelope["extensions"]["docvortex_layout"]["pages"]
     assert [page["page_idx"] for page in pages] == [0, 1, 2]
     assert [page["image_rotations"]["0"] for page in pages] == [90, 270, 270]
@@ -198,6 +207,14 @@ def test_compaction_merges_page_geometry_with_latest_content(tmp_path: Path) -> 
     assert replayed.extensions == envelope["extensions"]
     assert envelope == before
     assert len(PdfReader(BytesIO(render_pdf(replayed, layout=PdfLayout.ORIGINAL))).pages) == 3
+    if corrected:
+        # 分段写出只能携带本段的逆矩阵，含未矫正页的独立片段不应生成空扩展。
+        parts = compaction._write_compacted_json_files(sha, "standard", ["1", "2"], 3, pages_by_index, envelope)
+        assert parts is not None
+        first, second = [MiddleJson.from_json(Path(parts[key][0]).read_text()) for key in ("1", "2")]
+        assert first.extensions[SOURCE_TRANSFORMS] == {"0": inverse}
+        assert SOURCE_TRANSFORMS not in second.extensions
+        assert envelope == before
 
 
 def test_old_replacement_batch_does_not_keep_stale_rotation() -> None:

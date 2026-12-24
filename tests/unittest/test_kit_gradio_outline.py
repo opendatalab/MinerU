@@ -2,7 +2,7 @@
 
 from bs4 import BeautifulSoup
 
-from mineru.kit.gradio.artifacts import _prepare_preview_links
+from mineru_webui.artifacts import _prepare_preview_links
 
 
 def test_outline_preserves_bookmarks_and_prepares_unique_plain_labels() -> None:

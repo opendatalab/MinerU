@@ -69,6 +69,7 @@ def standalone_server(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
         ("0.28.0", "5.22.2", False),
         ("0.29.0", "5.23.0", False),
         ("0.30.0", "5.24.0", False),
+        ("0.35.0+cu132", "5.25.1", False),
         ("0.29.0rc1", "5.23.0", True),
         ("0.28.0", "5.23.0rc1", False),
         ("0.28.0+cu130", "5.23.0+local", True),
@@ -94,8 +95,7 @@ def test_version_boundary(
     message = str(caught.value)
     assert f"vllm=={vllm_version}" in message
     assert f"transformers=={transformers_version}" in message
-    assert "Upgrade vLLM to >=0.29.0" in message
-    assert "transformers>=5.10.1,<5.23.0" in message
+    assert "install mineru[full]" in message
     assert [entry.strip() for entry in error_messages] == [message]
     assert not is_fatal_engine_error(caught.value)
 
@@ -212,7 +212,7 @@ def test_standalone_server_preserves_valid_startup(
     """兼容组合继续下载模型并向 vLLM 转发原有服务参数。"""
     vllm_server = standalone_server
 
-    dependency_versions["transformers"] = "5.22.2"
+    dependency_versions.update(vllm="0.35.0", transformers="5.25.1")
     entrypoint = MagicMock()
     for name in ("vllm", "vllm.entrypoints", "vllm.entrypoints.cli", "vllm.entrypoints.cli.main"):
         monkeypatch.setitem(sys.modules, name, ModuleType(name))
@@ -275,7 +275,7 @@ def test_api_preload_retains_health_failure_without_engine_death(
             assert error["code"] == "model_preload_failed"
             assert "vllm==0.28.0" in error["message"]
             assert "transformers==5.23.0" in error["message"]
-            assert "transformers>=5.10.1,<5.23.0" in error["message"]
+            assert "install mineru[full]" in error["message"]
         assert app.state.execution_store.runtime_owner.engine_error is None
     local_models.assert_not_called()
     initialize.assert_not_called()

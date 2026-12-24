@@ -3,8 +3,8 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const vm = require("node:vm");
 const path = require("node:path");
-const motionScript = fs.readFileSync(path.join(__dirname, "../../mineru/resources/pdf_preview/preview_scroll.js"), "utf8");
-const htmlScript = fs.readFileSync(path.join(__dirname, "../../mineru/resources/gradio_trace_html.js"), "utf8");
+const motionScript = fs.readFileSync(path.join(__dirname, "../../webui/mineru_webui/resources/pdf_preview/preview_scroll.js"), "utf8");
+const htmlScript = fs.readFileSync(path.join(__dirname, "../../webui/mineru_webui/resources/gradio_trace_html.js"), "utf8");
 const handlers = {};
 const delivered = [];
 // 为两个实际 iframe 接口提供最小可观测替身。
@@ -22,7 +22,7 @@ const window = {
 };
 const document = { querySelector: (selector) => (selector.includes("rendered") ? html : pdf) };
 const location = { origin: "https://mineru.test" };
-const script = fs.readFileSync(path.join(__dirname, "../../mineru/resources/gradio_trace.js"), "utf8");
+const script = fs.readFileSync(path.join(__dirname, "../../webui/mineru_webui/resources/gradio_trace.js"), "utf8");
 vm.runInNewContext(`(${script})()`, { window, document, location });
 // 统一构造来源消息，允许测试替换发送者与文档身份。
 const emit = (source, data, origin = "null") =>
@@ -364,7 +364,7 @@ const pdfContext = {
     },
     eventBus: { on: (name, callback) => { pdfEvents[name] = callback; }, off() {} }
 };
-const pdfScript = fs.readFileSync(path.join(__dirname, "../../mineru/resources/pdf_preview/trace.mjs"), "utf8");
+const pdfScript = fs.readFileSync(path.join(__dirname, "../../webui/mineru_webui/resources/pdf_preview/trace.mjs"), "utf8");
 const pdfTrace = vm.runInNewContext(`${motionScript}
 ${pdfScript.replace("export function", "function")}
 installTrace({ viewer, eventBus, container, sourceId: "source-one", messages: {} });`, pdfContext);

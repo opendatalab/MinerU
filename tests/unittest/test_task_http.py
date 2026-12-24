@@ -1119,9 +1119,9 @@ def test_real_sdk_hash_cache_skips_second_upload(live_service: _LiveService, tmp
 @pytest.mark.parametrize("document", ["pdf", "html"])
 def test_real_gradio_handler_uses_tasks_and_saves_artifacts(live_service: _LiveService, tmp_path: Path, document: str) -> None:
     """真实界面转换处理器经过 TCP Tasks，检查 PDF 页码、HTML 正文和实际下载文件。"""
-    from mineru.kit.gradio.app import build_gradio_app
-    from mineru.kit.gradio.client import V1ArtifactClient
-    from mineru.kit.gradio.artifacts import render_download
+    from mineru_webui.app import build_gradio_app
+    from mineru_webui.client import V1ArtifactClient
+    from mineru_webui.artifacts import render_download
     from mineru.parser.base import ParseResult
 
     if document == "pdf":
@@ -1155,9 +1155,9 @@ def test_external_webui_uses_server_queue(
     live_service: _LiveService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limit: int | None
 ) -> None:
     """三份同名文档经真实 HTTP 提交，验证服务端双槽和显式 WebUI 单槽的排队边界。"""
-    from mineru.kit.gradio import V1ArtifactClient, build_gradio_app
-    from mineru.kit.gradio.conversion import ConversionRun
-    from mineru.kit.gradio.status import STATUS_QUEUED_LOCALLY
+    from mineru_webui import V1ArtifactClient, build_gradio_app
+    from mineru_webui.conversion import ConversionRun
+    from mineru_webui.status import STATUS_QUEUED_LOCALLY
     from mineru.parser.base import ParseResult
 
     client = V1ArtifactClient(api_url=live_service.url, api_key="test-key")

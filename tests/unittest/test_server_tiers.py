@@ -10,6 +10,7 @@ from typing import Any
 from unittest.mock import Mock
 
 from click.testing import CliRunner
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import httpx
 import pytest
@@ -17,8 +18,8 @@ from typer.testing import CliRunner as TyperRunner
 
 from mineru.kit.commands.api_server import main as standalone_main
 from mineru.kit.main import app as kit_app
-from mineru.kit.gradio.app import build_gradio_app
-from mineru.kit.gradio.client import ManagedLocalRouter, V1ArtifactClient
+from mineru_webui.app import build_gradio_app
+from mineru_webui.client import ManagedLocalRouter, V1ArtifactClient
 from mineru.model.runtime import tier_recommendation
 from mineru.parser import api_server
 from mineru.parser.server_tiers import parse_server_tier
@@ -151,24 +152,42 @@ def test_old_python_options_removed(option: str) -> None:
 
 @pytest.mark.parametrize("entry", ["module", "kit", "standalone"])
 @pytest.mark.parametrize("options", [[], ["--tier", "auto"], *[["--tier", tier] for tier in TIERS]])
-def test_cli_entrypoints(monkeypatch: pytest.MonkeyPatch, preflight: Mock, entry: str, options: list[str]) -> None:
+def test_cli_entrypoints(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, preflight: Mock, entry: str, options: list[str]
+) -> None:
     """三个入口共享自动推荐与单档上限，不启动监听进程。"""
+    monkeypatch.chdir(tmp_path)
     seen: list[tuple[Tier, ...]] = []
+    created_upload_dir: Path | None = None
+
+    def fake_run(server: api_server.uvicorn.Server) -> None:
+        """记录启动时的临时目录，模拟未执行生命周期回调就退出的服务。"""
+        nonlocal created_upload_dir
+        assert isinstance(server.config.app, FastAPI)
+        state = server.config.app.state
+        created_upload_dir = state.upload_dir
+        assert created_upload_dir is not None
+        assert created_upload_dir.resolve() != tmp_path.resolve()
+        assert created_upload_dir.is_dir()
+        seen.append(state.server_tiers)
+
     monkeypatch.setattr(tier_recommendation, "recommend_tiers", lambda **kwargs: SimpleNamespace(pdf_image_tiers=TIERS))
-    monkeypatch.setattr("uvicorn.Server.run", lambda server: seen.append(server.config.app.state.server_tiers))
+    monkeypatch.setattr("uvicorn.Server.run", fake_run)
     if entry == "module":
         result = CliRunner().invoke(api_server.main, options)
+        assert result.exit_code == 0, result.output
     elif entry == "kit":
         result = TyperRunner().invoke(kit_app, ["api-server", *options])
+        assert result.exit_code == 0, result.output
     else:
         monkeypatch.setattr("sys.argv", ["mineru-api", *options])
         with pytest.raises(SystemExit) as stopped:
             standalone_main()
         assert stopped.value.code == 0
-        assert seen == [TIERS_BY_SERVER_TIER[options[1]] if options and options[1] != "auto" else TIERS]
-        return
-    assert result.exit_code == 0, result.output
     assert seen == [TIERS_BY_SERVER_TIER[options[1]] if options and options[1] != "auto" else TIERS]
+    assert created_upload_dir is not None
+    assert not created_upload_dir.exists()
+    assert list(tmp_path.iterdir()) == []
 
 
 @pytest.mark.parametrize("tiers", [("advanced",), ("flash", "standard", "advanced"), ("basic",)])

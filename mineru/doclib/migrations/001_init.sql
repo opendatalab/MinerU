@@ -96,14 +96,14 @@ CREATE VIRTUAL TABLE IF NOT EXISTS fts_contents USING fts5(
     text,
     title,
     author,
-    tokenize='unicode61'
+    tokenize="unicode61 remove_diacritics 2 categories 'L* N* Co Mn Mc'"
 );
 
 CREATE VIRTUAL TABLE IF NOT EXISTS fts_filenames USING fts5(
     file_id UNINDEXED,
     filename,
     ext,
-    tokenize='unicode61'
+    tokenize="unicode61 remove_diacritics 2 categories 'L* N* Co Mn Mc'"
 );
 
 CREATE TABLE IF NOT EXISTS watches (

@@ -6,8 +6,8 @@
 
 ## PDF 预览与版本要求
 
-Gradio 界面要求 `gradio>=6.21,<7`，使用 6.21 修复后的纯前端事件链式触发，不再需要安装 `gradio-pdf`。
-PDF 预览使用独立 iframe 和随 MinerU 分发的 PDF.js 6.3.289，支持连续阅读、翻页、页码跳转、缩放和适应宽度。
+WebUI 要求 `gradio>=6.32,<7`，以兼容 MinerU 和 DocVortex 要求的 `pillow>=13.0.0`。PDF 预览无需安装 `gradio-pdf`。
+PDF 预览使用独立 iframe 和随 `mineru-webui` 分发的 PDF.js 6.3.289，支持连续阅读、翻页、页码跳转、缩放和适应宽度。
 核心模块、worker、CMap、标准字体及解码资源均从当前 Gradio 站点加载，预览无需外部 CDN 或 npm。
 
 本地 PDF 选择后使用浏览器文件立即预览完整文档，与上传并行，不从服务端回下载 PDF。
@@ -15,14 +15,15 @@ PDF 预览使用独立 iframe 和随 MinerU 分发的 PDF.js 6.3.289，支持连
 两类输入在解析完成后都保留原有查看器，只更新布局区域并跳到本次解析范围的第一页，保留缩放。
 每次切换文档回到第一页并适应宽度；浏览页码不改变解析页范围，翻页和缩放不调用 Python 解析接口。
 需要密码或损坏的 PDF 会显示预览错误。文字搜索、编辑、打印和缩略图不在当前预览功能范围内。
-静态资源和文件沿用 Gradio 的认证与文件路由，支持反向代理子路径；自定义挂载仍需传入自己的结果目录 `allowed_paths`。
+原文阅读器与上传文件沿用 Gradio 的认证与文件路由，支持反向代理子路径；自定义挂载仍需传入自己的结果目录 `allowed_paths`。
 
-Gradio 6.21 要求 `starlette>=1.0.1,<2` 和 `huggingface-hub>=1.16,<2`，与当前 MinerU 的 Transformers 5 依赖范围兼容。
+Gradio 6.32.0 要求 `starlette>=1.0.1,<2` 和 `huggingface-hub>=1.16,<3`，与当前 MinerU 的 Transformers 5 依赖范围兼容。
 安装时让依赖解析器同时处理 MinerU 和推理后端，无需为 WebUI 单独提高 Transformers、vLLM 或 LMDeploy 的下限。
 UI 也可安装在独立环境，通过 `--api-url` 连接推理服务。
 
 维护预览资源时执行 `python scripts/vendor_pdfjs.py`，脚本会校验固定上游压缩包并生成逐文件 SHA-256 清单。
-构建后使用 `python scripts/verify_pdfjs_distribution.py dist/*.whl dist/*.tar.gz` 检查资源和许可证是否完整。
+构建后使用 `python scripts/verify_pdfjs_distribution.py dist/mineru_webui-*.whl` 检查 WebUI 包内的资源和许可证。
+如果也构建了 WebUI 源码包，可在命令末尾追加 `dist/mineru_webui-*.tar.gz`。
 浏览器样本可用 `python tests/browser/gradio_pdf_fixtures.py output/playwright/pdfjs-fixtures` 生成。
 
 `mineru-kit webui` 提供一个基于 MinerU V1 API 的文档解析界面。它不直接调用旧 `/file_parse` 或 `/tasks` 接口，也不使用 `doclib` 缓存。
@@ -39,10 +40,10 @@ UI 也可安装在独立环境，通过 `--api-url` 连接推理服务。
 
 ## 启动
 
-安装 Gradio 基础依赖：
+基础包保留两个命令入口。启动界面需要安装与核心包版本一致的 `mineru-webui`。`full` 仅扩展推理能力，`all` 同时包含 `full` 和 `webui`。
 
 ```bash
-pip install mineru
+uv pip install -U "mineru[webui]>=4.0,<5"
 ```
 
 自动启动本地 Router 和唯一的 V1 API worker：
@@ -152,7 +153,9 @@ Gradio 转换事件在原有输出末尾追加 Structured Content JSON 文本，
 
 下载按钮位于右侧结果栏的标签行最右端，图标右侧按界面语言显示“下载”或“Download”，鼠标悬停或键盘聚焦即可展开菜单。菜单包含 Markdown、JSON、HTML、DOCX、LaTeX、EPUB 和 PDF。下载文件由 Gradio 从本次保存的结果按需生成，不新增 API job 输出格式。Markdown 和 JSON 分别下载独立 ZIP，根目录放置同名 `.md` 或 `.json`，图片放在 `images/`，正文及 JSON 图片字段使用相对路径。JSON 内容使用 Structured Content，不包含 Middle JSON。LaTeX 下载包包含 `.tex` 与 `images/`，可交给 XeLaTeX 使用；Gradio 不自动执行 TeX 编译。预览和下载的单个 HTML 均使用当前 Gradio 服务的图片 HTTP 链接，不嵌入 base64；链接可用性取决于当前服务和任务文件。
 
-图片名称使用原始零基页索引和所属父块的 `type/index`，例如 `images/page_1_image_3.jpg` 表示原第 2 页、索引为 3 的图片块。整表截图使用 `page_1_table_3.jpg`，表内图片按出现顺序使用 `page_1_table_image_3_1.png`、`page_1_table_image_3_2.png`。裁页不会重新编号，下载打包保持相同图片名称；代码和算法不生成截图。历史任务不迁移，重新转换后使用该命名。
+图片名称使用从 0 开始的原始页索引和所属父块的 `type/index`，选取部分页面不会重新编号。PDF 解析生成的截图和表内裁图默认使用无损 WebP。例如，`images/page_1_image_3.webp` 表示原第 2 页、索引为 3 的图片块。整表截图的文件名形如 `page_1_table_3.webp`，表内图片按出现顺序命名为 `page_1_table_image_3_1.webp`、`page_1_table_image_3_2.webp`。代码和算法不生成截图。
+
+Markdown 和 JSON 下载包保留图片原格式，已有的 JPG、PNG 等素材也可保留原扩展名。LaTeX 下载包会将 WebP 转成 PNG 并同步更新 `.tex` 中的引用。历史任务不迁移，重新转换后使用上述命名。
 
 每次选择格式后，按钮会显示“准备中”，文件就绪后自动开始下载，无需再次点击。再次下载时，HTML 根据当前访问地址重新生成，其他格式复用已有文件；生成失败时显示错误并允许重试。清除、更换文件或重新解析会使旧下载请求失效。
 
@@ -166,9 +169,9 @@ MinerU 自定义文案跟随浏览器首选语言：中文（包括 `zh-CN`、`z
 
 ## 预览与兼容边界
 
-Office 类文件（DOC/DOCX、PPT/PPTX、XLS/XLSX、RTF、ODT/ODS/ODP）上传后立即显示“Office 在线预览”提示卡和在线预览框。提示文案和布局沿用 3.4.5，文件链接以站点加文件名尾部的短地址显示；实际预览使用完整文件 URL。该文件需要能被 Microsoft 在线预览服务访问，解析不依赖在线预览是否成功。
+Office 类文件（DOC/DOCX、PPT/PPTX、XLS/XLSX、RTF、ODT/ODS/ODP）上传后，浏览器从当前 WebUI 读取原文件，使用随包分发的 exav 只读预览，无需将文件链接提供给第三方服务。预览与解析互相独立。Office 原文预览和 Markdown 结果预览均使用 MathJax，以 NewCM 字体将公式渲染为 SVG。特殊符号、图表和嵌入图片可能与原文有差异。
 
-Office 转换开始、失败及成功后都保留已挂载的源预览。“忽略”仅隐藏当前提示卡，“不再提示”保存浏览器偏好；转换完成不会重新加载预览框或恢复已忽略的提示。更换文件更新源预览，清除恢复空预览。
+公式引擎、字体、Prism 和 Mermaid 由站点下的 `/_mineru/render/` 路由提供。只有随包分发的公开静态资源允许跨域读取，结果页保留独立沙箱。下载 HTML 保留 DocVortex 的原有外链，上传 HTML/MHTML 的原文也可能引用外部资源。
 
 转换开始、排队、解析和整理输出期间保留当前预览及浏览位置。PDF 和图片成功生成结果后添加溯源浮层，并定位到解析结果的第一页。转换失败也保留当前预览；点击清除会恢复空预览，更换文件会显示新文件的源预览或对应格式提示。
 
@@ -180,7 +183,9 @@ Gradio 使用 Tasks 能力发现和逐文件 `upload` 描述，固定使用 PUT 
 
 ## 嵌入宿主的文档操作
 
-`mineru.kit.gradio` 公开导出 `GradioDocumentIO` 协议。调用 `build_gradio_app()` 时可通过关键字参数
+自定义应用从 `mineru_webui` 导入 `build_gradio_app` 和 `preview_assets_route`。通过 `gr.mount_gradio_app` 挂载时传入 `app_kwargs={"routes": [preview_assets_route()]}`，将渲染资源挂在相同的子路径下。
+
+`mineru_webui` 公开导出 `GradioDocumentIO` 协议。调用 `build_gradio_app()` 时可通过关键字参数
 `document_io` 注入宿主实现，统一接管 `prepare_source()`、`pdf_page_metadata()`、`effective_page_range()` 和
 `persist_parse_result()`。`prepare_source(path, *, source_id, output_root)` 返回公开的 `PreparedSource` 路径记录，图片转换和 PDFium 生命周期由此边界隔离。默认实现使用进程内工作线程；上传准备独立于模型解析槽，同一选择的并发准备会合并。
 

@@ -41,7 +41,7 @@ def ensure_vllm_transformers_compatibility() -> None:
         message = (
             f"Cannot start vLLM: vllm=={installed_versions['vllm']} is incompatible with "
             f"transformers=={installed_versions['transformers']}. "
-            "Upgrade vLLM to >=0.29.0, or install 'transformers>=5.10.1,<5.23.0' in the same Python environment."
+            "On Linux, install mineru[full] to upgrade vLLM and Transformers together."
         )
         logger.error(message)
         raise RuntimeError(message)

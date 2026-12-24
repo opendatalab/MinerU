@@ -42,7 +42,7 @@ Install the latest published 4.x base package:
     python -m pip install -U "mineru>=4.0,<5"
     ```
 
-**For most setups, the default installation is all you need**—the base package already bundles the WebUI, ONNX small-model runtime, and llama.cpp VLM (with Torch automatically included on Apple Silicon):
+The base package includes ONNX Runtime and llama.cpp. Apple Silicon also gets Torch automatically. Add the [WebUI](../usage/webui.md) for browser access.
 
 - **Cross-platform support**: Works on **Windows, Linux, and macOS**.
 - **Broad GPU acceleration with CPU fallback**: Accelerates inference on mainstream **discrete and integrated GPUs** from **NVIDIA, AMD, and Intel** (as well as Apple Silicon). When no compatible GPU is available, MinerU runs directly on **CPU**.
@@ -91,6 +91,7 @@ To keep results, search across documents, or continue reading by locator, follow
 ## WebUI and API
 
 ```bash
+uv pip install -U "mineru[webui]>=4.0,<5"
 mineru-kit webui --server-name 127.0.0.1 --server-port 7860
 ```
 
@@ -110,6 +111,8 @@ Run from a checkout of the corresponding version:
 uv pip install -e .
 mineru version --json
 ```
+
+To run the WebUI from source, install both packages from the same checkout with `uv pip install -e ".[webui]" -e ./webui`.
 
 Confirm a 4.x version; a development checkout may report a prerelease. For NVIDIA containers, see [Docker deployment](docker_deployment.md).
 

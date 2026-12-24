@@ -12,9 +12,9 @@ from unittest.mock import AsyncMock
 import gradio as gr
 import pytest
 
-from mineru.kit.gradio.app import build_gradio_app
-from mineru.kit.gradio.artifacts import render_download
-from mineru.kit.gradio.client import V1ServerCapabilities
+from mineru_webui.app import build_gradio_app
+from mineru_webui.artifacts import render_download
+from mineru_webui.client import V1ServerCapabilities
 from mineru.parser.base import ParseResult
 from test_kit_gradio import _middle_json, _pdf_bytes
 

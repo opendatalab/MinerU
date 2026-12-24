@@ -1,5 +1,5 @@
 # Copyright (c) Opendatalab. All rights reserved.
-"""将 PP-DocLayoutV2 的页级版面填充为 Flash TXT model-list。"""
+"""将 PP-DocLayoutV4 的页级版面填充为 Flash TXT model-list。"""
 
 from __future__ import annotations
 

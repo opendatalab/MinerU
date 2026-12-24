@@ -1,89 +1,69 @@
 # Copyright (c) Opendatalab. All rights reserved.
+import argparse
 import copy
 import json
 import os
 import warnings
+from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
+from typing import Any
 
 import numpy as np
-import yaml
-from PIL import Image, ImageDraw
 from loguru import logger
+from PIL import Image, ImageDraw
 
-from ..registry import MINERU_4_MODELS_TORCH
-from ..runtime.device_state import resolve_model_device
 from .._internal.pytorchocr.infer import pytorchocr_utility as utility
 from .._internal.pytorchocr.infer.predict_system import TextSystem
+from ..registry import MINERU_4_MODELS_TORCH
+from ..runtime.device_state import resolve_model_device
 from .geometry import merge_det_boxes, sorted_boxes, update_det_boxes
 from .image import check_img, get_rotate_crop_image_for_text_rec, preprocess_image
 from .language import normalize_ocr_model_lang
+from .resources import PPOCRV6_DICT_PATH, ocr_detector
 from .seal_crop import CropByPolys, SortPolyBoxes, filter_valid_seal_crops
-from .resources import PPOCRV6_DICT_PATH
-import argparse
-from typing import Any
 
-
-def get_model_params(lang, config):
-    if lang in config['lang']:
-        params = config['lang'][lang]
-        det = params.get('det')
-        rec = params.get('rec')
-        dict_file = params.get('dict')
-        return det, rec, dict_file
-    else:
-        raise Exception (f'Language {lang} not supported')
-
-
-PYTORCHOCR_RESOURCE_DIR = Path(__file__).resolve().parents[1] / "_internal" / "pytorchocr" / "utils" / "resources"
 DEFAULT_SEAL_DEBUG_DIR = os.path.join(
     Path(__file__).resolve().parents[3],
-    'output_images',
-    'seal_ocr_debug',
+    "output_images",
+    "seal_ocr_debug",
 )
 
 
 class PytorchPaddleOCR(TextSystem):
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
+    table_ocr_lock: AbstractContextManager = nullcontext()
+
+    def __init__(self, *args: Any, table_ocr: bool = False, **kwargs: Any) -> None:
         """初始化所选设备的 Torch OCR，并使用跨后端共享字符表。"""
         parser = utility.init_args()
         args = parser.parse_args(args)
 
-        requested_lang = kwargs.get('lang', 'ch')
-        self.lang = requested_lang
-        self.is_seal = requested_lang in ['seal', 'seal_lite']
+        requested_lang = kwargs.get("lang", "ch")
+        self.is_seal = requested_lang in ["seal", "seal_lite"]
         self.enable_merge_det_boxes = kwargs.get("enable_merge_det_boxes", True)
 
-        device = resolve_model_device("torch", kwargs.get("device")).model_device
-        models_config_path = PYTORCHOCR_RESOURCE_DIR / "models_config.yml"
-        with open(models_config_path, encoding='utf-8') as file:
-            config = yaml.safe_load(file)
-            self.lang = normalize_ocr_model_lang(
-                requested_lang,
-                device=device,
-                supported_langs=config['lang'],
-            )
-            det, rec, _dict_file = get_model_params(self.lang, config)
-        det_model_path = str(MINERU_4_MODELS_TORCH.pytorch_paddle.path(det).ensure())
-        rec_model_path = str(MINERU_4_MODELS_TORCH.pytorch_paddle.path(rec).ensure())
-        kwargs['det_model_path'] = det_model_path
-        kwargs['rec_model_path'] = rec_model_path
-        kwargs['rec_char_dict_path'] = str(PPOCRV6_DICT_PATH)
-        kwargs['rec_batch_num'] = 6
+        decision = resolve_model_device("torch", kwargs.get("device"))
+        device = decision.model_device
+        self.lang = normalize_ocr_model_lang(requested_lang, device=device, supported_langs=("ch", "seal"))
+        detector = ocr_detector(MINERU_4_MODELS_TORCH, self.lang, table=table_ocr, accelerated=not decision.is_cpu)
+        kwargs["det_model_path"] = str(detector.ensure())
+        kwargs["rec_model_path"] = str(MINERU_4_MODELS_TORCH.ocr_rec.ensure())
+        kwargs["rec_char_dict_path"] = str(PPOCRV6_DICT_PATH)
+        kwargs["rec_batch_num"] = 6
         if self.is_seal:
-            kwargs['det_limit_side_len'] = 736
-            kwargs['det_limit_type'] = 'min'
-            kwargs['det_max_side_limit'] = 4000
-            kwargs['det_db_thresh'] = 0.2
-            kwargs['det_db_box_thresh'] = 0.6
-            kwargs['det_db_unclip_ratio'] = 0.5
-            kwargs['det_box_type'] = 'poly'
-            kwargs['use_dilation'] = False
-            kwargs['enable_merge_det_boxes'] = False
-            kwargs['drop_score'] = 0
+            kwargs["det_limit_side_len"] = 736
+            kwargs["det_limit_type"] = "min"
+            kwargs["det_max_side_limit"] = 4000
+            kwargs["det_db_thresh"] = 0.2
+            kwargs["det_db_box_thresh"] = 0.6
+            kwargs["det_db_unclip_ratio"] = 0.5
+            kwargs["det_box_type"] = "poly"
+            kwargs["use_dilation"] = False
+            kwargs["enable_merge_det_boxes"] = False
+            kwargs["drop_score"] = 0
             self.enable_merge_det_boxes = False
 
-        kwargs['device'] = device
-        kwargs['lang'] = self.lang
+        kwargs["device"] = device
+        kwargs["lang"] = self.lang
 
         default_args = vars(args)
         default_args.update(kwargs)
@@ -92,11 +72,11 @@ class PytorchPaddleOCR(TextSystem):
         super().__init__(args)
         if self.is_seal:
             self._seal_sort_boxes = SortPolyBoxes()
-            self._seal_crop_by_polys = CropByPolys(det_box_type='poly')
+            self._seal_crop_by_polys = CropByPolys(det_box_type="poly")
             self._seal_debug_counter = 0
             self._seal_debug_dir = self._resolve_seal_debug_dir()
 
-    def _resolve_seal_debug_dir(self):
+    def _resolve_seal_debug_dir(self) -> str | None:
         if not self.is_seal:
             return None
 
@@ -117,8 +97,9 @@ class PytorchPaddleOCR(TextSystem):
         with Image.fromarray(pixels) as canvas:
             canvas.save(path)
 
-    def _dump_seal_debug_artifacts(self, input_image, dt_boxes, img_crop_list, rec_res=None):
-
+    def _dump_seal_debug_artifacts(
+        self, input_image: np.ndarray, dt_boxes: list | np.ndarray, img_crop_list: list[np.ndarray], rec_res: list | None = None
+    ) -> None:
         if not self._seal_debug_dir:
             return
 
@@ -164,21 +145,24 @@ class PytorchPaddleOCR(TextSystem):
         tqdm_enable: bool = False,
         tqdm_desc: str = "OCR-rec Predict",
         tqdm_progress_bar: Any = None,
+        *,
+        det_boxes: np.ndarray | None = None,
+        split_wide_batches: bool = False,
     ) -> list[list[Any] | None] | None:
         """按模式执行 OCR，印章裁剪同步过滤无效轮廓并保持调试数据对应。"""
         assert isinstance(img, (np.ndarray, list, str, bytes))
         if isinstance(img, list) and det:
-            logger.error('When input a list of images, det must be false')
+            logger.error("When input a list of images, det must be false")
             exit(0)
         img = check_img(img)
         imgs = [img]
-        with warnings.catch_warnings():
+        with self.table_ocr_lock, warnings.catch_warnings():
             warnings.simplefilter("ignore", category=RuntimeWarning)
             if det and rec:
                 ocr_res = []
                 for img in imgs:
                     img = preprocess_image(img)
-                    dt_boxes, rec_res = self.__call__(img, mfd_res=mfd_res)
+                    dt_boxes, rec_res = self.__call__(img, mfd_res=mfd_res, det_boxes=det_boxes)
                     if not dt_boxes and not rec_res:
                         ocr_res.append(None)
                         continue
@@ -220,13 +204,14 @@ class PytorchPaddleOCR(TextSystem):
                         tqdm_enable=tqdm_enable,
                         tqdm_desc=tqdm_desc,
                         tqdm_progress_bar=tqdm_progress_bar,
+                        split_wide_batches=split_wide_batches,
                     )
                     # logger.debug("rec_res num  : {}, elapsed : {}".format(len(rec_res), elapse))
                     ocr_res.append(rec_res)
                 return ocr_res
 
     def __call__(
-        self, img: np.ndarray | None, mfd_res: list[dict[str, Any]] | None = None
+        self, img: np.ndarray | None, mfd_res: list[dict[str, Any]] | None = None, *, det_boxes: np.ndarray | None = None
     ) -> tuple[list[np.ndarray] | None, list[tuple[str, float]] | None]:
         """执行检测与识别，跳过无效裁片时同步移除检测框，避免文字错配。"""
         if img is None:
@@ -234,14 +219,13 @@ class PytorchPaddleOCR(TextSystem):
             return None, None
 
         ori_im = img
-        dt_boxes, elapse = self.text_detector(img)
-
+        # 已检测但没有文字的空数组同样有效，仅缺失结果时再跑检测器。
+        dt_boxes = det_boxes
         if dt_boxes is None:
-            logger.debug("no dt_boxes found, elapsed : {}".format(elapse))
-            return None, None
-        else:
-            pass
-            # logger.debug("dt_boxes num : {}, elapsed : {}".format(len(dt_boxes), elapse))
+            dt_boxes, elapse = self.text_detector(img)
+            if dt_boxes is None:
+                logger.debug("no dt_boxes found, elapsed : {}".format(elapse))
+                return None, None
         if self.is_seal:
             dt_boxes = self._seal_sort_boxes(dt_boxes)
             img_crop_list = self._seal_crop_by_polys(ori_im, dt_boxes)
@@ -288,8 +272,8 @@ class PytorchPaddleOCR(TextSystem):
 
         return filter_boxes, filter_rec_res
 
-if __name__ == '__main__':
 
+if __name__ == "__main__":
     pytorch_paddle_ocr = PytorchPaddleOCR()
     img = np.asarray(Image.open("/Users/myhloli/Downloads/screenshot-20250326-194348.png").convert("RGB"))[:, :, ::-1].copy()
     dt_boxes, rec_res = pytorch_paddle_ocr(img)

@@ -4,32 +4,53 @@ from __future__ import annotations
 
 import importlib.util
 import os
-from importlib.metadata import version
+from importlib.metadata import PackageNotFoundError, version
 
 import typer
 from packaging.specifiers import SpecifierSet
 
-from ...types import SERVER_STARTUP_TIERS, ServerStartupTier
 from ...parser.execution_limits import DEFAULT_TASK_TIMEOUT_SECONDS
+from ...types import SERVER_STARTUP_TIERS, ServerStartupTier
 from ...utils.i18n import t
 from ...utils.logger import configure_global_log_level
 from ...utils.stdio import configure_standard_streams
 from ...utils.update_check import cli_update_check
+from ...version import __version__
 from ..errors import exit_with_message
 from ._base import RuntimeCommand
 
 
-def _require_gradio_dependencies() -> None:
-    """检查 Gradio 基础依赖，并在缺失时给出安装提示。"""
-    if importlib.util.find_spec("gradio") is None:
+def _require_webui() -> None:
+    """只在实际启动时检查同版本的扩展，基础安装仍可查看命令帮助。"""
+    try:
+        installed = version("mineru-webui")
+    except PackageNotFoundError:
+        installed = None
+    if installed is None or importlib.util.find_spec("mineru_webui") is None:
         exit_with_message(
             "dependency_missing",
-            t("Gradio is a base dependency; repair the installation with `pip install 'mineru'`."),
+            t("Install the WebUI with 'pip install \"mineru[webui]=={version}\"'.", version=__version__),
         )
-    if version("gradio") not in SpecifierSet(">=6.21,<7"):
+    if installed != __version__:
         exit_with_message(
             "dependency_incompatible",
-            t("Gradio >=6.21,<7 is required; upgrade with `pip install --upgrade 'mineru'`."),
+            t(
+                "Found mineru-webui {installed}. Install the matching version with 'pip install \"mineru[webui]=={version}\"'.",
+                installed=installed,
+                version=__version__,
+            ),
+        )
+    _require_gradio_dependencies()
+
+
+def _require_gradio_dependencies() -> None:
+    """检查用户是否手动跳过或覆盖了 WebUI 的 Gradio 版本约束。"""
+    if importlib.util.find_spec("gradio") is None:
+        exit_with_message("dependency_missing", t("Gradio is missing. Run 'pip install \"mineru[webui]\"'."))
+    if version("gradio") not in SpecifierSet(">=6.32,<7"):
+        exit_with_message(
+            "dependency_incompatible",
+            t("Gradio >=6.32,<7 is required. Run 'pip install --upgrade \"mineru[webui]\"'."),
         )
 
 
@@ -100,14 +121,14 @@ def webui_cmd(
     ),
 ) -> None:
     """启动基于 MinerU V1 API 的 Gradio 文档解析界面。"""
-    _require_gradio_dependencies()
+    _require_webui()
     if server_port is not None:
         _validate_server_port(server_port)
     if max_pages is not None:
         _validate_positive_option(max_pages, name="max_pages")
     normalized_tier = _validate_server_tier(tier)
 
-    from ..gradio.app import launch_gradio
+    from mineru_webui.app import launch_gradio
 
     try:
         resolved_api_key = api_key if api_key is not None else os.environ.get("MINERU_API_KEY")

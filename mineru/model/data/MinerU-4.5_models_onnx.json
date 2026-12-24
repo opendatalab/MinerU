@@ -1,0 +1,80 @@
+{
+  "repository": "MinerU-4.5_models_onnx",
+  "files": [
+    {
+      "path": "Layout/PP-DocLayoutV4/inference.onnx",
+      "size": 136832715,
+      "sha256": "47e158c877ba082674a00463e01a52aa84917f3ba5a2c77731688c85eb4b6e75"
+    },
+    {
+      "path": "Layout/PP-DocLayoutV4/inference.yml",
+      "size": 1482,
+      "sha256": "12073ce49d0f7c96fc5ad5ebda2098267913b6b4a21fe453a9085765034ee408"
+    },
+    {
+      "path": "MFR/pp_formulanet_plus_m_lite/graphs.zip",
+      "size": 20678475,
+      "sha256": "531ad1c92aaa1fa84f7f0f30f5344bed5b085e021354a3fd73241b350162857d"
+    },
+    {
+      "path": "MFR/pp_formulanet_plus_m_lite/weights.data",
+      "size": 181646464,
+      "sha256": "1a06e1d27c810ffece90908b51af070c5ee066280cc970939d62a7c00a3893dd"
+    },
+    {
+      "path": "OCR/paddleocr/ch_PP-OCRv6_small_det_infer.onnx",
+      "size": 9880512,
+      "sha256": "d73e0058b7a8086bbd57f3d10b8bcd4ff95363f67e06e2762b5e814fe9c9410e"
+    },
+    {
+      "path": "OCR/paddleocr/ch_PP-OCRv6_small_det_inference.yml",
+      "size": 1070,
+      "sha256": "ec3a7a04155cfe4393d1cdac866da47cbfafc7f2ee202d684d04d281f80427c6"
+    },
+    {
+      "path": "OCR/paddleocr/ch_PP-OCRv6_small_rec_infer.onnx",
+      "size": 21159378,
+      "sha256": "5435fd747c9e0efe15a96d0b378d5bd157e9492ed8fd80edf08f30d02fa24634"
+    },
+    {
+      "path": "OCR/paddleocr/ch_PP-OCRv6_small_rec_inference.yml",
+      "size": 150752,
+      "sha256": "c0541b06832948d7d3052e9ac6b572c6063d79ecd800493f4ec14d1b901c16d7"
+    },
+    {
+      "path": "OCR/paddleocr/ch_PP-OCRv6_tiny_det_infer.onnx",
+      "size": 1780590,
+      "sha256": "193bab7a04fca699a6c82e6abb5b81bdb28177f0abd4062552b04908dafb19f8"
+    },
+    {
+      "path": "OCR/paddleocr/ch_PP-OCRv6_tiny_det_inference.yml",
+      "size": 1068,
+      "sha256": "a1fa68ab31e29252936328e728633180908f997023d9eacb81f175e326676554"
+    },
+    {
+      "path": "OCR/paddleocr/seal_PP-OCRv4_det_infer.onnx",
+      "size": 4769171,
+      "sha256": "3e190df84542c2756975febe8f73603b587a23c7f7badfdd3fc8a986540d5bc0"
+    },
+    {
+      "path": "OCR/paddleocr/seal_PP-OCRv4_det_inference.yml",
+      "size": 711,
+      "sha256": "e5b8dd5a727602bdd526d9db152cc767bc761198c453460df7c8f7ae59d2ea3c"
+    },
+    {
+      "path": "Table/LynxTSR/eyes_splitter.onnx",
+      "size": 43789130,
+      "sha256": "49fce9ac7aed286352c6590e5e3fd954039b309ada764f92d6a0c49566402198"
+    },
+    {
+      "path": "Table/LynxTSR/head.onnx",
+      "size": 4194299,
+      "sha256": "f1e88cd6255c7083ce0a49fbd0210949686a0be921984e21e5507d9b114103bb"
+    },
+    {
+      "path": "Table/unet.onnx",
+      "size": 8335007,
+      "sha256": "0ea48d3a17e35ef5c2e498a5e799566073234d39b1079ca21d9f4fafe73c6d20"
+    }
+  ]
+}

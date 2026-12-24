@@ -160,7 +160,7 @@ def test_config_set_managed_tier_rejects_missing_models(
     payload = response.json()
     assert payload["error"]["code"] == "parse_server_model_not_ready"
     assert payload["error"]["param"] == "parse_server.local.managed_tier"
-    assert "MinerU-4_models_torch" in payload["error"]["message"]
+    assert "MinerU-4.5_models_torch" in payload["error"]["message"]
     assert f"mineru-kit models download --tier {model_tier}" in payload["error"]["message"]
     assert config_response.json()["value"] == "standard"
     assert config_response.json()["source"] == "default"
@@ -188,7 +188,7 @@ def test_config_set_managed_advanced_accepts_ready_standard_models(monkeypatch: 
     assert config_response.json()["source"] == "override"
     check_dependencies.assert_called_once_with("standard")
     assert [call.args[0].name for call in verify_models.call_args_list] == [
-        "MinerU-4_models_torch",
+        "MinerU-4.5_models_torch",
         "MinerU2.5-Pro-2605-1.2B-GGUF",
     ]
 

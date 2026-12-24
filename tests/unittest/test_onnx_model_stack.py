@@ -8,20 +8,21 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import threading
 import numpy as np
 import pytest
 
-from mineru.model import download, registry
+from mineru.model import _release, download, registry
 from mineru.model.ocr.resources import PPOCRV6_DICT_PATH
 
 
 @pytest.mark.parametrize(
     ("small_backend", "vlm_engine", "tier", "names"),
     [
-        ("torch", "vllm", "basic", ["MinerU-4_models_torch"]),
-        ("torch", "vllm", "standard", ["MinerU-4_models_torch", "MinerU2.5-Pro-2605-1.2B"]),
-        ("onnx", "llama-cpp", "basic", ["MinerU-4_models_onnx"]),
-        ("onnx", "llama-cpp", "standard", ["MinerU-4_models_onnx", "MinerU2.5-Pro-2605-1.2B-GGUF"]),
+        ("torch", "vllm", "basic", ["MinerU-4.5_models_torch"]),
+        ("torch", "vllm", "standard", ["MinerU-4.5_models_torch", "MinerU2.5-Pro-2605-1.2B"]),
+        ("onnx", "llama-cpp", "basic", ["MinerU-4.5_models_onnx"]),
+        ("onnx", "llama-cpp", "standard", ["MinerU-4.5_models_onnx", "MinerU2.5-Pro-2605-1.2B-GGUF"]),
     ],
 )
 def test_tier_resource_ownership(small_backend: str, vlm_engine: str, tier: str, names: list[str]) -> None:
@@ -69,6 +70,7 @@ def test_unpublished_source_does_not_invalidate_existing_payload(
     remote.assert_not_called()
 
 
+@pytest.mark.usefixtures("tiny_model_release")
 def test_onnx_required_paths_cannot_be_satisfied_by_legacy_cache(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """旧缓存与根标记均不能替代新 ONNX 仓库的实际文件。"""
     monkeypatch.setattr(download.get_config().model, "base_dir", str(tmp_path))
@@ -77,10 +79,10 @@ def test_onnx_required_paths_cannot_be_satisfied_by_legacy_cache(monkeypatch: py
     repo.local_dir().mkdir()
     (repo.local_dir() / download.MODEL_COMPLETE_MARKER).touch()
     assert not download.verify_model_repo(repo).ready
-    for resource in repo.required_paths():
-        path = resource.local_path()
+    for relative in _release.manifest(repo.name):
+        path = repo.local_dir() / relative
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(b"payload")
+        path.write_bytes(b"x")
     assert download.verify_model_repo(repo).ready
     repo.seal_det.local_path().unlink()
     assert download.verify_model_repo(repo).missing_paths == [repo.seal_det.relative_path]
@@ -124,7 +126,7 @@ def test_formula_invalid_boxes_do_not_shift_latex_between_items(monkeypatch: pyt
     from mineru.model.mfr.pp_formulanet_plus_m_onnx import PPFormulaNetPlusMONNX
 
     model = object.__new__(PPFormulaNetPlusMONNX)
-    model.cpu_tail_enabled = False
+    model._draft_lock = threading.Lock()
     monkeypatch.setattr(model, "_infer_batch", lambda crops, batch_size: ["first", "second"])
     source = [
         [{"label": "display_formula", "bbox": [-8, 0, -1, 5]}, {"label": "inline_formula", "bbox": [1, 1, 8, 8]}],
@@ -166,36 +168,57 @@ def test_formula_eos_stops_before_trailing_tokens() -> None:
     from mineru.model.mfr.pp_formulanet_plus_m_onnx import PPFormulaNetPlusMONNX
 
     model = object.__new__(PPFormulaNetPlusMONNX)
-    model.cpu_tail_enabled = False
     model.decoder = Mock(return_value=["x"])
     assert model._decode_tokens(np.array([[0, 17, 2, 99, 1]])) == "x"
     np.testing.assert_array_equal(model.decoder.call_args.args[0], [[0, 17, 2]])
 
 
-def test_layout_batch_keeps_independent_pages(monkeypatch: pytest.MonkeyPatch) -> None:
-    """外部批量接口真正合批，并保持每页独立预测及尾批。"""
-    from mineru.model.layout.pp_doclayout_v2_onnx import PPDocLayoutV2LayoutModelONNX
+@pytest.mark.parametrize(
+    ("system", "machine", "providers", "expected"),
+    [
+        ("Darwin", "arm64", ["CPUExecutionProvider"], [1, 1, 1]),
+        ("Darwin", "x86_64", ["CPUExecutionProvider"], [2, 1]),
+        ("Darwin", "arm64", ["CoreMLExecutionProvider", "CPUExecutionProvider"], [2, 1]),
+        ("Linux", "arm64", ["CPUExecutionProvider"], [2, 1]),
+        ("Windows", "AMD64", ["DmlExecutionProvider", "CPUExecutionProvider"], [2, 1]),
+    ],
+)
+def test_layout_batch_keeps_independent_pages(
+    monkeypatch: pytest.MonkeyPatch,
+    system: str,
+    machine: str,
+    providers: list[str],
+    expected: list[int],
+) -> None:
+    """仅 Apple 芯片的纯 CPU 会话拆为单页，各平台均保留独立预测、页序和尾批。"""
+    from mineru.model.layout import pp_doclayout_v4_onnx
 
-    model = object.__new__(PPDocLayoutV2LayoutModelONNX)
+    monkeypatch.setattr(pp_doclayout_v4_onnx, "platform", Mock(system=lambda: system, machine=lambda: machine))
+    model = object.__new__(pp_doclayout_v4_onnx.PPDocLayoutV4LayoutModelONNX)
+    model.session = Mock()
+    model.session.get_providers.return_value = providers
     model.use_paddlex_filter_boxes = False
-    monkeypatch.setattr(model, "_preprocess_single_image", lambda image: (image, (10, 10)))
-    calls = []
+    model.imgsz = (5, 7)
+    model.rescale_factor = 1.0
+    batches: list[np.ndarray] = []
 
     def infer(pixels: np.ndarray, sizes: list[tuple[int, int]]) -> list[dict]:
         """用图像标记模拟各页不同的模型预测。"""
-        assert pixels.shape[0] == len(sizes)
-        calls.append(len(sizes))
+        assert pixels.shape == (len(sizes), 3, 5, 7)
+        assert pixels.dtype == np.float32 and pixels.flags.c_contiguous
+        batches.append(pixels)
         return [{"page": int(page.mean())} for page in pixels]
 
     monkeypatch.setattr(model, "_run_session", infer)
     monkeypatch.setattr(model, "_parse_prediction", lambda prediction, size: [prediction])
     monkeypatch.setattr(model, "_apply_layout_post_process", lambda result, image_size, use_paddlex_filter_boxes: result)
-    assert model.batch_predict([np.full((3, 8, 8), i) for i in (1, 2, 3)], batch_size=2) == [
+    assert model.batch_predict([np.full((10, 10, 3), i, dtype=np.uint8) for i in (1, 2, 3)], batch_size=2) == [
         [{"page": 1}],
         [{"page": 2}],
         [{"page": 3}],
     ]
-    assert calls == [2, 1]
+    assert [len(batch) for batch in batches] == expected
+    assert all(np.shares_memory(batches[0], batch) for batch in batches[1:])
 
 
 def test_seal_uses_poly_crops_and_keeps_variable_vertex_counts(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -256,10 +279,9 @@ def test_light_standard_does_not_probe_platform_engines(monkeypatch: pytest.Monk
 
 
 def test_light_table_models_use_only_the_onnx_bundle(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """三种表格模型从 Light 仓库取文件，并把相同 small_backend 传给共享 OCR。"""
+    """两种表格模型从 Light 仓库取文件，并把相同 small_backend 传给共享 OCR。"""
     from mineru.model.runtime import hybrid
-    from mineru.model.table.cls import paddle_table_cls
-    from mineru.model.table.rec.slanet_plus import main as slanet
+    from mineru.model.table.rec.lynxtsr import main as lynx
     from mineru.model.table.rec.unet_table import main as unet
 
     resources = []
@@ -273,13 +295,11 @@ def test_light_table_models_use_only_the_onnx_bundle(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(download.ModelPath, "ensure", ensure)
     ocr_factory = Mock(return_value=object())
     monkeypatch.setattr(hybrid.AtomModelSingleton, "get_atom_model", ocr_factory)
-    monkeypatch.setattr(slanet, "PaddleTableModel", Mock())
+    monkeypatch.setattr(lynx, "LynxTSR", Mock())
     monkeypatch.setattr(unet, "UnetTableModel", Mock())
-    monkeypatch.setattr(paddle_table_cls, "PaddleTableClsModel", Mock())
-    hybrid.wireless_table_model_init(small_backend="onnx", device="cpu")
+    hybrid.lynx_table_model_init(small_backend="onnx", device="cpu")
     hybrid.wired_table_model_init(small_backend="onnx", device="cpu")
-    hybrid.table_cls_model_init(small_backend="onnx")
-    assert resources == ["slanet_plus", "unet_structure", "paddle_table_cls"]
+    assert resources == ["lynxtsr_splitter", "lynxtsr_head", "unet_structure"]
     assert all(call.kwargs["small_backend"] == "onnx" for call in ocr_factory.call_args_list)
 
 
@@ -336,17 +356,17 @@ def test_formula_cpu_batch_eight_sorts_and_restores_order(monkeypatch: pytest.Mo
     from mineru.model.mfr.pp_formulanet_plus_m_onnx import PPFormulaNetPlusMONNX
 
     model = object.__new__(PPFormulaNetPlusMONNX)
-    model.cpu_tail_enabled = False
-    model.input_name = "image"
     calls = []
 
-    def infer(outputs: object, feed: dict[str, np.ndarray]) -> list[np.ndarray]:
-        """用每张图的标记作为 token，记录送入 ORT 的真正 batch。"""
-        values = feed["image"][:, 0, 0, 0].astype(np.int64)
+    def infer(inputs: np.ndarray, step: int) -> np.ndarray:
+        """用每张图的标记作为 token，记录实际批次和顺序。"""
+        values = inputs[:, 0, 0, 0].astype(np.int64)
+        assert len(values) <= step
         calls.append(values.tolist())
-        return [values[:, None]]
+        return values[:, None]
 
-    model.session = SimpleNamespace(run=infer)
+    monkeypatch.setattr(model, "_can_pipeline", lambda: False)
+    monkeypatch.setattr(model, "_run_batch", infer)
     monkeypatch.setattr(model, "_preprocess", lambda crop: None if crop.size == 0 else np.full((1, 1, 2, 2), crop[0, 0, 0]))
     monkeypatch.setattr(model, "_decode_tokens", lambda tokens: str(tokens[0]))
     crops = [np.full((i, i, 3), i, dtype=np.uint8) for i in range(10, 0, -1)]

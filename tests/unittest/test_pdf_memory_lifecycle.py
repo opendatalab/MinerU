@@ -8,7 +8,7 @@ import weakref
 from io import BytesIO
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import numpy as np
 import pytest
@@ -49,10 +49,10 @@ def _window_probe(monkeypatch: pytest.MonkeyPatch, failure: str = "") -> SimpleN
         fail_at("layout")
         return [[{"label": "table", "bbox": [0, 0, 20, 20]}]]
 
-    def collect(layouts: list[list[dict[str, Any]]], arrays: list[np.ndarray]) -> list[dict[str, Any]]:
+    def collect(layouts: list[list[dict[str, Any]]], arrays: list[np.ndarray], *, use_ocr_crop: bool) -> list[dict[str, Any]]:
         """只用弱引用观察独立页图数组及由真实函数产生的表格裁图。"""
         probe.arrays.extend(weakref.ref(array) for array in arrays)
-        items = original_collect(layouts, arrays)
+        items = original_collect(layouts, arrays, use_ocr_crop=use_ocr_crop)
         probe.crops.extend(weakref.ref(item["table_img"]) for item in items)
         return items
 
@@ -88,7 +88,7 @@ def _window_probe(monkeypatch: pytest.MonkeyPatch, failure: str = "") -> SimpleN
         probe.events.append("trim")
         return False
 
-    monkeypatch.setattr(window, "_configured_window_size", lambda default: 1)
+    monkeypatch.setenv("MINERU_PROCESSING_WINDOW_SIZE", "1")
     monkeypatch.setattr(window, "_get_window_pdf_pages", lambda *_args: [object()])
     # 页图由替身生成，生命周期测试不创建真实 PDF 渲染会话。
     monkeypatch.setattr(window, "get_document_render_session", lambda _document: None)
@@ -136,6 +136,53 @@ def test_previous_window_arrays_die_before_next_render(monkeypatch: pytest.Monke
     for image in probe.images:
         with pytest.raises(ValueError, match="closed image"):
             image.getpixel((0, 0))
+
+
+@pytest.mark.parametrize(
+    "device,pages,intermediate",
+    [
+        ("mps", 1, False),
+        ("mps", 3, True),
+        ("mps:0", 3, True),
+        ("cuda:0", 3, True),
+        ("xpu:0", 3, True),
+        ("npu:0", 3, True),
+        ("cpu", 3, False),
+    ],
+)
+@pytest.mark.parametrize("use_async", [False, True])
+def test_window_cache_cleanup_order(
+    monkeypatch: pytest.MonkeyPatch, device: str, pages: int, intermediate: bool, use_async: bool
+) -> None:
+    """配置每页一窗时，各 Torch 加速器在下一窗渲染前清理，末窗随文档退出只清一次。"""
+    from mineru.model.runtime import execution
+
+    probe = _window_probe(monkeypatch)
+    probe.model.device = device
+    monkeypatch.setattr(execution, "_devices", {})
+    document = SimpleNamespace(page_count=pages, close=lambda: probe.events.append("close"))
+    monkeypatch.setattr(pipeline, "PDFDocument", lambda _data: document)
+    monkeypatch.setattr(pipeline, "_build_pdf_analysis_result", lambda _state, result, *_args: result)
+    monkeypatch.setattr(
+        hybrid_runtime, "HybridLocalModelContextSingleton", lambda: SimpleNamespace(get_model=lambda: probe.model)
+    )
+
+    def cleanup(target: str) -> None:
+        """记录设备回收与页图渲染的先后顺序。"""
+        assert target == device
+        probe.events.append("clean")
+
+    monkeypatch.setattr(memory, "clean_memory", cleanup)
+    monkeypatch.setattr(pipeline, "clean_memory", cleanup)
+    if use_async:
+        probe.predictor.aio_batch_extract_with_layout = AsyncMock(side_effect=probe.predictor.batch_extract_with_layout)
+        monkeypatch.setattr(pipeline, "get_vlm_predictor", lambda _config: (probe.predictor, "test"))
+        result = asyncio.run(pipeline.aio_analyze_pdf(b"pdf", effort="high", parse_mode="ocr"))
+    else:
+        result = pipeline.analyze_pdf(b"pdf", effort="medium", parse_mode="ocr")
+    assert len(result) == pages
+    middle = ["render", "clean", "trim"] if intermediate else ["render", "trim"]
+    assert probe.events == middle * (pages - 1) + ["render", "trim", "close", "clean"]
 
 
 @pytest.mark.parametrize("failure", ["render", "layout", "orientation", "ocr", "vlm", "crop"])
@@ -342,7 +389,10 @@ def test_async_window_keeps_64_page_boundary_and_order(
                 previous.getpixel((0, 0))
         pictures = [Image.new("RGB", (1, 1), (index, 0, 0)) for index in range(current.start, current.end + 1)]
         images.extend(pictures)
-        return window._WindowInputs(current, [{"img_pil": im} for im in pictures], [], pictures, [], [], [], [], [], None)
+        blocks = [[] for _ in pictures]
+        return window._WindowInputs(
+            current, [{"img_pil": im} for im in pictures], [], pictures, [], [], blocks, blocks, [], None
+        )
 
     async def infer(**kwargs: Any) -> list[list[dict[str, Any]]]:
         """从像素恢复页序，避免仅比较窗口个数。"""

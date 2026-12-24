@@ -145,7 +145,8 @@ def test_real_page_and_table_rotations_preserve_structure(
             assert layout["angle"] == visual_angle
             model.table_orientation_cls_model.batch_predict.assert_not_called()
             if cache is not None:
-                assert cache[0] is not None and cache[0].full_snapshot is None
+                assert cache[0] is not None
+                assert cache[0].full_snapshot is None
                 assert geometries == [None]
 
             table = {"type": "table", "bbox": [value / 400 for value in layout["bbox"]], "angle": layout["angle"]}

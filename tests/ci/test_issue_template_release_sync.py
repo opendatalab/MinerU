@@ -519,6 +519,8 @@ def _workflow_environment(tmp_path: Path) -> dict[str, str]:
     gh.chmod(0o755)
     history = _history(tmp_path / "release-history-fixture.json")
     wheel = _wheel(tmp_path / "published-dist")
+    with ZipFile(wheel.parent / "mineru_webui-4.0.13-py3-none-any.whl", "w") as archive:
+        archive.writestr("mineru_webui-4.0.13.dist-info/METADATA", "Name: mineru-webui\nVersion: 4.0.13\n")
     return {
         **os.environ,
         "PATH": f"{binaries}{os.pathsep}{os.environ['PATH']}",

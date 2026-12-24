@@ -18,7 +18,7 @@ def build_task_output(
     """一次物化并渲染所选格式，全部成功后才返回主产物路径。"""
     from docvortex.export import embed_html_images, materialize_middle, validate_materialized_assets
 
-    from ..render import render_docx, render_html, render_latex
+    from ..render import render_docx, render_html
 
     middle, assets = materialize_middle(result.middle_json)
     validate_materialized_assets(middle, assets)
@@ -44,7 +44,16 @@ def build_task_output(
     if "html" in formats:
         entries["document.html"] = embed_html_images(render_html(middle), assets).encode("utf-8", errors="replace")
     if "latex" in formats:
-        entries["document.tex"] = render_latex(middle).encode("utf-8", errors="replace")
+        from docvortex.api import render as render_artifact
+
+        latex = render_artifact(middle, "latex", assets=assets)
+        entries["document.tex"] = latex.content
+        # 混合包保留正文使用的 WebP，单独导出 TeX 时只带转换后的素材。
+        if "default" in formats:
+            for name, content in latex.assets.items():
+                assets.add(name, content)
+        else:
+            assets = latex.assets
     directory.mkdir(parents=True, exist_ok=True)
     if len(formats) == 1 and formats[0] in {"docx", "html"}:
         name, content = next(iter(entries.items()))

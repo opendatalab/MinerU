@@ -9,9 +9,9 @@ import subprocess
 import pytest
 from bs4 import BeautifulSoup
 
-from mineru.kit.gradio.artifacts import persist_parse_result, render_html_preview, render_download
-from mineru.kit.gradio.conversion_service import _prepare_preview
-from mineru.kit.gradio.sources import prepare_source
+from mineru_webui.artifacts import persist_parse_result, render_html_preview, render_download
+from mineru_webui.conversion_service import _prepare_preview
+from mineru_webui.sources import prepare_source
 from mineru.parser.base import ParseResult
 from test_kit_gradio import _middle_json, _pdf_bytes
 
@@ -76,3 +76,26 @@ def test_image_trace_uses_derived_page_indices(
     config = json.loads(trace.rsplit(")(", 1)[1].removesuffix(");"))
     assert config["initialPageIdx"] == indices[0]
     assert config["pdfPageSync"] is sync
+
+
+def test_rectified_trace_maps_html_and_layout_without_changing_download(tmp_path: Path) -> None:
+    """来源属性、父子块和布局层均使用原图坐标，持久化文档仍在矫正空间。"""
+    from mineru.integrations.source_geometry import SOURCE_TRANSFORMS
+
+    middle = _middle_json(with_image=True, page_indices=(2,))
+    middle.extensions[SOURCE_TRANSFORMS] = {"2": [[0, 1, 0], [-1, 0, 1], [0, 0, 1]]}
+    source = tmp_path / "source.pdf"
+    source.write_bytes(_pdf_bytes())
+    artifacts = persist_parse_result(ParseResult(middle_json=middle), source, output_root=tmp_path, page_range="3")
+    before = artifacts.middle_json_path.read_bytes()
+    frame = BeautifulSoup(render_html_preview(artifacts, public_base_url="http://testserver"), "html.parser").iframe
+    document = BeautifulSoup(frame["srcdoc"], "html.parser")
+    source_ref = json.loads(document.select_one("[data-docvortex-sources]")["data-docvortex-sources"])[0]
+    assert source_ref["page_idx"] == 2
+    assert source_ref["bbox"] == pytest.approx([0.1, 0.2, 0.2, 0.9])
+    script = next(s.string for s in document.select("script") if s.string and '"layoutRegions"' in s.string)
+    regions = json.loads(script.rsplit(")(", 1)[1].removesuffix(");"))["layoutRegions"]
+    assert regions[0]["bbox"] == source_ref["bbox"]
+    assert any(region["child_path"] for region in regions)
+    assert all(region["bbox"] == pytest.approx([0.3, 0.2, 0.8, 0.9]) for region in regions[1:])
+    assert artifacts.middle_json_path.read_bytes() == before

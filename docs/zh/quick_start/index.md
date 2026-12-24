@@ -42,7 +42,7 @@ uv venv --python 3.12 .venv
     python -m pip install -U "mineru>=4.0,<5"
     ```
 
-**绝大多数场景直接默认安装即可**——基础包已内置 WebUI、ONNX 小模型运行时与 llama.cpp VLM（Apple Silicon 自动附带 Torch），开箱即用：
+基础包包含 ONNX 小模型运行时与 llama.cpp VLM，Apple Silicon 自动安装 Torch。需要浏览器界面时可选装 [WebUI](../usage/webui.md)。
 
 - **全平台覆盖**：支持 **Windows、Linux、macOS** 三大主流操作系统。
 - **主流显卡开箱加速**：支持 **NVIDIA、AMD、Intel** 三家主流显卡厂商的**独立显卡与集成显卡**（及 Apple Silicon）推理加速；没有可用显卡时，也可直接使用 **CPU** 完成推理。
@@ -91,6 +91,7 @@ mineru-kit parse ./documents -o ./output --format zip
 ## WebUI 与 API
 
 ```bash
+uv pip install -U "mineru[webui]>=4.0,<5"
 mineru-kit webui --server-name 127.0.0.1 --server-port 7860
 ```
 
@@ -110,6 +111,8 @@ mineru-kit api-server --host 127.0.0.1 --port 8000 --tier standard
 uv pip install -e .
 mineru version --json
 ```
+
+如需从源码运行 WebUI，在仓库根目录执行 `uv pip install -e ".[webui]" -e ./webui`，同时安装同一提交的两个包。
 
 确认输出版本为 4.x；源码开发环境可显示预发布版本。NVIDIA 容器部署见[Docker 部署](docker_deployment.md)。
 

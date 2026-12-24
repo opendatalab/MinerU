@@ -27,13 +27,13 @@ from typer.testing import CliRunner
 from mineru.filetypes import FLASH_ONLY_PARSE_EXTENSIONS, IMAGE_EXTENSIONS, PARSEABLE_EXTENSIONS
 from mineru.integrations.docvortex import build_metadata
 from mineru.kit.commands import webui as webui_command
-from mineru.kit.gradio import app as gradio_app
-from mineru.kit.gradio import document_io
-from mineru.kit.gradio.page_range import effective_page_range
-from mineru.kit.gradio import client as gradio_client
-from mineru.kit.gradio.app import build_gradio_app
-from mineru.kit.gradio.artifacts import create_run_artifacts, persist_parse_result, render_download
-from mineru.kit.gradio.client import (
+from mineru_webui import app as gradio_app
+from mineru_webui import document_io
+from mineru_webui.page_range import effective_page_range
+from mineru_webui import client as gradio_client
+from mineru_webui.app import build_gradio_app
+from mineru_webui.artifacts import create_run_artifacts, persist_parse_result, render_download
+from mineru_webui.client import (
     STATUS_DOWNLOADING_RESULT,
     GradioArtifactClient,
     ManagedLocalRouter,
@@ -43,7 +43,7 @@ from mineru.kit.gradio.client import (
     normalize_v1_base_url,
 )
 from mineru.kit.main import app
-from mineru.kit.gradio.status import STATUS_COMPLETED, ParseStatusUpdate, StatusPanelState
+from mineru_webui.status import STATUS_COMPLETED, ParseStatusUpdate, StatusPanelState
 from mineru.parser import api_client as parser_api_client
 from mineru.parser import api_server as parser_api_server
 from mineru.parser.base import ParseResult
@@ -248,7 +248,7 @@ def test_gradio_managed_startup_tier_command(tier: str | None, tmp_path: Path) -
     """托管服务默认与显式 auto 都传给正式 API 命令，不在 Gradio 内重复探测。"""
     server = ManagedLocalRouter() if tier is None else ManagedLocalRouter(tier=tier)
     command = server._command(8123, tmp_path)
-    assert command[2] == "mineru.kit.gradio.managed_router"
+    assert command[2] == "mineru_webui.managed_router"
     assert server.tier == (tier or "auto")
 
 
@@ -306,7 +306,7 @@ def test_webui_command_reports_optional_dependency_error(monkeypatch: pytest.Mon
     result = runner.invoke(app, ["webui"])
     assert result.exit_code == 1
     assert "pip install" in result.output
-    assert "mineru[gradio]" not in result.output
+    assert "mineru[webui]" in result.output
 
 
 def test_gradio_url_normalization_and_capability_dataclass() -> None:
@@ -755,7 +755,7 @@ def test_v1_client_parse_uses_api_parser_zip_contract(
             duration_callback(250)
             return ParseResult(middle_json=_middle_json(with_image=False))
 
-    monkeypatch.setattr("mineru.kit.gradio.client.MinerUApiParser", FakeParser)
+    monkeypatch.setattr("mineru_webui.client.MinerUApiParser", FakeParser)
     client = V1ArtifactClient(api_url="http://example.test")
     client._capabilities = V1ServerCapabilities(
         "http://example.test",
@@ -794,7 +794,7 @@ def test_managed_local_api_command_uses_kit_entrypoint() -> None:
         api_key="secret",
     )
     command = server._command(8123, Path("/tmp/mineru-upload"))
-    assert command[1:] == ["-m", "mineru.kit.gradio.managed_router", "--port", "8123"]
+    assert command[1:] == ["-m", "mineru_webui.managed_router", "--port", "8123"]
     assert server.tier == "standard" and server.preload_models
     assert server.disable_image_analysis and server.concurrency == 3
     assert "secret" not in command
@@ -956,7 +956,7 @@ def test_image_pdf_is_prepared_outside_result_persistence(tmp_path: Path) -> Non
         output_root=tmp_path / "output",
         page_range="",
     )
-    from mineru.kit.gradio.sources import prepare_source
+    from mineru_webui.sources import prepare_source
 
     prepared = prepare_source(source, source_id="1" * 32, output_root=tmp_path / "output")
     assert prepared.preview_pdf_path is not None
@@ -1597,8 +1597,8 @@ def test_persist_skips_layout_pdf_rendering(tmp_path: Path, monkeypatch: pytest.
     """PDF 和图片持久化跳过布局 PDF 绘制，并能恢复含旧布局路径的会话状态。"""
     from docvortex import visualization
 
-    from mineru.kit.gradio import artifacts as artifact_module
-    from mineru.kit.gradio.conversion_service import _prepare_preview
+    from mineru_webui import artifacts as artifact_module
+    from mineru_webui.conversion_service import _prepare_preview
 
     render_layout = Mock(side_effect=AssertionError("WebUI must skip layout PDF rendering"))
     monkeypatch.setattr(visualization, "render_layout_pdf", render_layout)

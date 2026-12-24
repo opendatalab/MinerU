@@ -23,12 +23,12 @@ from .images import load_images_from_pdf_bytes_range
 if TYPE_CHECKING:
     from docvortex.document.pdf import PDFDocument
     from PIL import Image
-    from ....model.layout.pp_doclayout_v2_onnx import PPDocLayoutV2LayoutModelONNX
-    from ....model.layout.pp_doclayoutv2 import PPDocLayoutV2LayoutModel
+    from ....model.layout.pp_doclayout_v4_onnx import PPDocLayoutV4LayoutModelONNX
+    from ....model.layout.pp_doclayout_v4 import PPDocLayoutV4LayoutModel
 
     from .flash_unicode_repair import FlashUnicodeLineRepairer
 
-    LayoutModel = PPDocLayoutV2LayoutModel | PPDocLayoutV2LayoutModelONNX
+    LayoutModel = PPDocLayoutV4LayoutModel | PPDocLayoutV4LayoutModelONNX
 
 
 def _load_layout_model() -> tuple[str, LayoutModel]:

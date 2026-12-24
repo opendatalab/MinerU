@@ -90,7 +90,9 @@ def _format_repo_status(repo: ModelRepo) -> str:
     help=t("Download an explicit repo or the tier resources required by the current backend combination."),
 )
 def download_cmd(
-    repo: str | None = typer.Argument(None, help=t("Model repo: MinerU-4_models_torch, MinerU-4_models_onnx, or a VLM repo")),
+    repo: str | None = typer.Argument(
+        None, help=t("Model repo: MinerU-4.5_models_torch, MinerU-4.5_models_onnx, or a VLM repo")
+    ),
     tier: str | None = typer.Option(None, "--tier", help=t("Model tier to prepare: basic or standard")),
     small_backend: str | None = typer.Option(
         None,
@@ -203,7 +205,7 @@ def verify_cmd(
 
     failures = 0
     for target_repo in repos:
-        result = verify_model_repo(target_repo)
+        result = verify_model_repo(target_repo, verify_hash=True)
         if result.ready:
             print_success(t("{repo}: ok", repo=target_repo.name))
             continue

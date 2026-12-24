@@ -59,6 +59,13 @@ class RuntimeDevice:
         return self.device == "cpu"
 
     @property
+    def supports_table_overlap(self) -> bool:
+        """仅对已验证的表内 OCR 后端交叠结构推理，ONNX 包装层的设备名无法区分 GPU。"""
+        if isinstance(self.selection, OnnxSelection):
+            return self.selection.device == "cpu" and self.selection.backend is None
+        return self.selection.device.partition(":")[0] in {"mps", "cuda"}
+
+    @property
     def model_device(self) -> str:
         """Torch 使用具体设备字符串，ONNX 的包装层保持 CPU 字符串并单独传递适配器。"""
         return self.selection.device if isinstance(self.selection, TorchDeviceSelection) else "cpu"

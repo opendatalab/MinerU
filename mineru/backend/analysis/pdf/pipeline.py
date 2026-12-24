@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import math
 import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, cast
@@ -25,6 +26,7 @@ from .window import aio_process_pdf_windows, process_pdf_windows
 
 if TYPE_CHECKING:
     from ....model.runtime.hybrid import HybridLocalModelContext
+    from .rectify import RectifiedGeometry
 
 
 _SUPPORTED_PDF_EFFORTS = {"flash", "medium", "high", "xhigh"}
@@ -96,6 +98,7 @@ def analyze_pdf(
         try:
             with stage_timer("pdf.prepare"):
                 _prepare_analysis(state, file_bytes, effort, parse_mode, vlm_config)
+            rectified_pages: dict[int, RectifiedGeometry] = {}
             infer_started_at = time.perf_counter()
             model_list = process_pdf_windows(
                 file_bytes,
@@ -106,8 +109,9 @@ def analyze_pdf(
                 flash_txt_mode=state.flash_txt_mode,
                 hybrid_model=state.hybrid_model,
                 vlm_predictor=state.predictor,
+                rectified_pages=rectified_pages,
             )
-            result = _build_pdf_analysis_result(state, model_list, effort, infer_started_at)
+            result = _build_pdf_analysis_result(state, model_list, effort, infer_started_at, rectified_pages)
         finally:
             with stage_timer("pdf.cleanup"):
                 _close_analysis(state)
@@ -128,6 +132,7 @@ async def aio_analyze_pdf(
             await run_sync(_prepare_analysis, state, file_bytes, effort, parse_mode, vlm_config)
             if state.document is None or state.hybrid_model is None or state.predictor is None:
                 raise ValueError("Native async PDF analysis requires a high/xhigh VLM pipeline")
+            rectified_pages: dict[int, RectifiedGeometry] = {}
             infer_started_at = time.perf_counter()
             model_list = await aio_process_pdf_windows(
                 file_bytes,
@@ -137,31 +142,54 @@ async def aio_analyze_pdf(
                 image_analysis=image_analysis,
                 hybrid_model=state.hybrid_model,
                 vlm_predictor=state.predictor,
+                rectified_pages=rectified_pages,
             )
-            result = await run_sync(_build_pdf_analysis_result, state, model_list, effort, infer_started_at)
+            result = await run_sync(_build_pdf_analysis_result, state, model_list, effort, infer_started_at, rectified_pages)
         finally:
             await run_sync(_close_analysis, state)
         return result
 
 
 def _build_pdf_analysis_result(
-    state: _PDFAnalysis, model_list: list, effort: AnalyzeEffort, started_at: float
+    state: _PDFAnalysis,
+    model_list: list,
+    effort: AnalyzeEffort,
+    started_at: float,
+    rectified_pages: dict[int, RectifiedGeometry] | None = None,
 ) -> AnalysisResult:
     """规范化模型结果，并在关闭现有 PDF 之前汇集各档位页面几何与裁图方向。"""
-    from docvortex.document.pdf.layout import extract_layout_geometry, attach_layout_image_rotations
+    from docvortex.document.pdf.layout import attach_layout_image_rotations, extract_layout_geometry, remap_layout_geometry
+
+    from .text.inline_images import INLINE_IMAGE_GROUP
 
     assert state.document is not None
     # 规范化会删除 angle 并过滤无效块，先按对象保存裁图方向，再按最终索引登记。
     angles = {id(block): block.get("angle", 0) for page in model_list for block in page}
     _normalize_pdf_model_list(model_list)
+    # 过滤空块后才有稳定的页内索引。定位依据不进入公开的 ModelJson。
+    inline_images = {
+        (page_pos, index): block.pop(INLINE_IMAGE_GROUP)
+        for page_pos, page in enumerate(model_list)
+        for index, block in enumerate(page)
+        if INLINE_IMAGE_GROUP in block
+    }
     elapsed = time.perf_counter() - started_at
     with stage_timer("pdf.geometry"):
         geometry, diagnostics = extract_layout_geometry(state.document, None)
+        if rectified_pages:
+            for page in geometry["pages"]:
+                rectified = rectified_pages.get(page["page_idx"])
+                size = rectified.logical_page_size if rectified is not None else None
+                if size is not None and all(math.isfinite(value) and value > 0 for value in size):
+                    page["width_pt"] = float(size[0])
+                    page["height_pt"] = float(size[1])
+            geometry = remap_layout_geometry(geometry, None)
     rotation_pages = [[{**block, "angle": angles.get(id(block), 0)} for block in page] for page in model_list]
     attach_layout_image_rotations(geometry, rotation_pages, None)
     for diagnostic in diagnostics:
         logger.warning("{}: {}", diagnostic.code, diagnostic.message)
-    return AnalysisResult(model_list, effort, state.parse_mode, elapsed, geometry)
+    transforms = {str(idx): page.to_source for idx, page in (rectified_pages or {}).items()}
+    return AnalysisResult(model_list, effort, state.parse_mode, elapsed, geometry, inline_images, transforms)
 
 
 __all__ = ["analyze_pdf", "aio_analyze_pdf"]

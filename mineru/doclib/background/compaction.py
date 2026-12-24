@@ -13,6 +13,7 @@ from typing import Any, cast
 
 import aiosqlite
 
+from ...integrations.source_geometry import SOURCE_TRANSFORMS
 from ...parser.page_range import format_page_range, parse_page_range_set
 from ...types import Tier
 from ..core.db import DatabaseManager
@@ -202,6 +203,7 @@ class Compaction:
     ) -> tuple[dict[int, dict[str, Any]], dict[str, Any]] | None:
         """完整读取 done batch；任一源文件损坏时放弃本轮压缩。"""
         pages_by_page_idx: dict[int, dict[str, Any]] = {}
+        transforms: dict[str, Any] = {}
         envelope: dict[str, Any] = {}
         for row in reversed(done_rows):
             fpath = parse_batch_json_path(self.data_dir, sha256, tier, row["page_range"], row["done_at"])
@@ -220,12 +222,21 @@ class Compaction:
                 return None
             if not batch_pages:
                 return None
+            current_envelope = {key: value for key, value in middle_json.to_dict().items() if key != "pages"}
+            # 逆矩阵属于单页，不能参与文档级扩展的相等性比较。
+            batch_transforms = current_envelope["extensions"].pop(SOURCE_TRANSFORMS, {})
+            if not isinstance(batch_transforms, dict):
+                return None
             for page in batch_pages:
                 page_idx = page.get("page_idx")
                 if type(page_idx) is not int or page_idx < 0:
                     return None
                 pages_by_page_idx[page_idx] = page
-            current_envelope = {key: value for key, value in middle_json.to_dict().items() if key != "pages"}
+                key = str(page_idx)
+                if key in batch_transforms:
+                    transforms[key] = batch_transforms[key]
+                else:
+                    transforms.pop(key, None)
             if not envelope:
                 envelope = current_envelope
             else:
@@ -242,6 +253,8 @@ class Compaction:
                     )
                 except (KeyError, TypeError, ValueError):
                     return None
+        if transforms:
+            envelope["extensions"][SOURCE_TRANSFORMS] = transforms
         return (pages_by_page_idx, envelope) if pages_by_page_idx else None
 
     def _write_compacted_json_files(
@@ -264,6 +277,11 @@ class Compaction:
                 if not json_pages:
                     raise ValueError(f"Compacted page range has no source pages: {page_range}")
                 payload = ParseResult.from_dict({**envelope, "pages": json_pages}).to_dict()
+                transforms = payload["extensions"].pop(SOURCE_TRANSFORMS, {})
+                page_keys = (str(page["page_idx"]) for page in json_pages)
+                selected = {key: transforms[key] for key in page_keys if key in transforms}
+                if selected:
+                    payload["extensions"][SOURCE_TRANSFORMS] = selected
                 with reserve_parse_batch(self.data_dir, sha256, tier, page_range, max_done_at) as (path, timestamp):
                     write_parse_payload(path, payload)
                     prepared[page_range] = (str(path), timestamp)

@@ -21,11 +21,12 @@ from scripts.check_transformers5_dependencies import (
         ("5.10.1", "linux", "mineru", "full", True),
         ("5.10.1", "linux", "mineru", "all", True),
         ("5.10.1", "linux", "mineru", "base", False),
-        ("5.10.1", "linux", "mineru", "torch", False),
+        ("5.10.1", "linux", "mineru", "torch", True),
         ("5.10.1", "linux", "mineru-vl-utils", "vllm", False),
-        ("5.14.0", "linux", "mineru", "full", False),
+        ("5.14.0", "linux", "mineru", "full", True),
+        ("5.25.1", "linux", "mineru", "full", False),
         (None, "linux", "mineru", "full", False),
-        ("5.10.1", "windows", "mineru", "full", False),
+        ("5.10.1", "windows", "mineru", "full", True),
         ("5.10.1", "macos", "mineru-vl-utils", "mlx", True),
     ],
 )
@@ -36,25 +37,52 @@ def test_expected_transformers_conflict(
     assert is_expected_transformers_conflict(transformers_version, platform, package, extra) is expected
 
 
-@pytest.mark.parametrize(
-    ("sys_platform", "machine", "expected"),
-    [
-        ("linux", "x86_64", True),
-        ("linux", "aarch64", True),
-        ("linux", "ppc64le", False),
-        ("darwin", "arm64", False),
-        ("win32", "AMD64", False),
-        ("win32", "ARM64", False),
-    ],
-)
-def test_webgpu_dependency_matches_linux_wheel_platforms(sys_platform: str, machine: str, expected: bool) -> None:
-    """基础包仅在有 WebGPU 插件 wheel 的 Linux 架构上声明该依赖。"""
+def test_docvortex_excludes_legacy_windows_runtime() -> None:
+    """排除依赖旧 DirectML 发行包的 0.8 和尚未提供宽图源像素接口的 0.9.0。"""
+    pyproject = Path(__file__).resolve().parents[2] / "pyproject.toml"
+    dependencies = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]["dependencies"]
+    (docvortex,) = (req for req in map(Requirement, dependencies) if req.name == "docvortex")
+    assert docvortex.marker is None
+    assert "0.8.13" not in docvortex.specifier
+    assert "0.9.0" not in docvortex.specifier
+    assert "0.9.1" not in docvortex.specifier
+    assert "0.9.2" in docvortex.specifier
+
+
+def test_webgpu_dependency_is_shared_by_all_platforms() -> None:
+    """所有平台使用同一份 WebGPU 插件依赖，运行时再判断实际可用性。"""
     pyproject = Path(__file__).resolve().parents[2] / "pyproject.toml"
     dependencies = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]["dependencies"]
     requirements = map(Requirement, dependencies)
-    webgpu = next(requirement for requirement in requirements if requirement.name == "onnxruntime-ep-webgpu")
-    assert webgpu.marker is not None
-    assert webgpu.marker.evaluate({"sys_platform": sys_platform, "platform_machine": machine}) is expected
+    (plugin,) = (req for req in requirements if req.name == "onnxruntime-ep-webgpu")
+    assert plugin.marker is None
+    assert plugin.specifier == SpecifierSet(">=0.6.0,<1")
+
+
+@pytest.mark.parametrize(
+    ("platform", "machine", "runtime"),
+    [
+        ("darwin", "arm64", "onnxruntime"),
+        ("linux", "x86_64", "onnxruntime"),
+        ("linux", "aarch64", "onnxruntime"),
+        ("win32", "AMD64", "onnxruntime-windowsml"),
+        ("win32", "ARM64", "onnxruntime"),
+    ],
+)
+def test_onnx_runtime_by_platform(platform: str, machine: str, runtime: str) -> None:
+    """每个平台只安装一个 ORT 发行包，Windows x64 使用含 DML 的 Windows ML 版本。"""
+    pyproject = Path(__file__).resolve().parents[2] / "pyproject.toml"
+    dependencies = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]["dependencies"]
+    environment = {"sys_platform": platform, "platform_machine": machine}
+    active = [
+        (req.name, req.specifier)
+        for req in map(Requirement, dependencies)
+        if req.name.startswith("onnxruntime")
+        and req.name != "onnxruntime-ep-webgpu"
+        and (req.marker is None or req.marker.evaluate(environment))
+    ]
+    minimum = "1.30.1" if runtime == "onnxruntime-windowsml" else "1.24.4"
+    assert active == [(runtime, SpecifierSet(f">={minimum},<2"))]
 
 
 @pytest.mark.parametrize(
@@ -81,16 +109,33 @@ def test_torch_version_by_platform(platform: str, machine: str, minimum: str) ->
     assert active == [SpecifierSet(f">={minimum},<3")]
 
 
+def test_linux_vllm_matches_docker_images() -> None:
+    """国内外镜像应使用同一版 vLLM，且与 Linux full 的依赖范围一致。"""
+    root = Path(__file__).resolve().parents[2]
+    extras = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["project"]["optional-dependencies"]
+    vllm = next(req for req in map(Requirement, extras["full"]) if req.name == "vllm")
+    assert vllm.marker is not None and vllm.marker.evaluate({"sys_platform": "linux"})
+    assert vllm.specifier == SpecifierSet(">=0.35.0,<0.36.0")
+    for region in ("global", "china"):
+        dockerfile = (root / "docker" / region / "Dockerfile").read_text(encoding="utf-8")
+        image = next(line for line in dockerfile.splitlines() if line.startswith("FROM "))
+        assert image.endswith("vllm/vllm-openai:v0.35.0")
+
+
 @pytest.mark.parametrize("platform", ["windows", "linux", "macos-intel"])
 def test_runtime_and_magika_distribution_identity(platform: str) -> None:
     """求解成功后仍拒绝共享模块的发行包冲突及旧 Magika 依赖。"""
-    runtime = "onnxruntime-directml" if platform == "windows" else "onnxruntime"
-    other_runtime = "onnxruntime" if platform == "windows" else "onnxruntime-directml"
-    selected = {"gradio", runtime, "mineru-llama-cpp", "mineru-magika"}
+    runtime = "onnxruntime-windowsml" if platform == "windows" else "onnxruntime"
+    selected = {runtime, "onnxruntime-ep-webgpu", "mineru-llama-cpp", "mineru-magika"}
     assert check_backend_dependencies(selected, "mineru", "base", platform) == []
-    assert check_backend_dependencies(selected | {other_runtime}, "mineru", "base", platform)
+    assert check_backend_dependencies(selected | {"mineru-webui"}, "mineru", "base", platform)
+    assert check_backend_dependencies(selected, "mineru", "webui", platform)
+    assert check_backend_dependencies(selected | {"gradio", "mineru-webui"}, "mineru", "webui", platform) == []
+    for other_runtime in {"onnxruntime", "onnxruntime-windowsml", "onnxruntime-directml", "onnxruntime-gpu"} - {runtime}:
+        assert check_backend_dependencies(selected | {other_runtime}, "mineru", "base", platform)
     assert check_backend_dependencies(selected | {"magika"}, "mineru", "base", platform)
     assert check_backend_dependencies(selected - {"mineru-magika"}, "mineru", "base", platform)
+    assert check_backend_dependencies(selected - {"onnxruntime-ep-webgpu"}, "mineru", "base", platform)
 
 
 def test_python_metadata_is_checked_without_binary_wheel_option(tmp_path: Path) -> None:

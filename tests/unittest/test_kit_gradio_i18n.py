@@ -11,9 +11,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from mineru.kit.gradio.app import build_gradio_app
-from mineru.kit.gradio.client import V1ServerCapabilities
-from mineru.kit.gradio.i18n import MESSAGES, localized_message, localized_text, translations
+from mineru_webui.app import build_gradio_app
+from mineru_webui.client import V1ServerCapabilities
+from mineru_webui.i18n import MESSAGES, localized_message, localized_text, translations
 from mineru.parser.base import ParseResult
 from test_kit_gradio import _middle_json
 
@@ -91,7 +91,7 @@ def test_conversion_preserves_all_preview_components_until_success(
     outcome: str,
 ) -> None:
     """暂停普通转换请求，确认处理期间不发送预览更新且失败保留已有四种预览。"""
-    from mineru.kit.gradio import document_io
+    from mineru_webui import document_io
 
     source = tmp_path / "document.csv"
     source.write_text("a,b\n1,2\n", encoding="utf-8")

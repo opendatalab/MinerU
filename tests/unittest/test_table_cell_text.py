@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from bs4 import BeautifulSoup
 
-from mineru.model.table.rec.slanet_plus import main as slanet
+from mineru.model.table.rec.lynxtsr.main import LynxTSR
 from mineru.model.table.rec.unet_table import main as unet
 
 
@@ -15,7 +15,7 @@ def _box(x: int, y: int) -> list[list[int]]:
     return [[x, y], [x + 20, y], [x + 20, y + 10], [x, y + 10]]
 
 
-@pytest.mark.parametrize("backend", ["unet", "slanet", "slanet_batch"])
+@pytest.mark.parametrize("backend", ["unet", "lynx"])
 @pytest.mark.parametrize(
     ("rows", "expected"),
     [
@@ -42,6 +42,11 @@ def _box(x: int, y: int) -> list[list[int]]:
         (["https://ex.am/one", "https://ex.am/two"], "https://ex.am/one https://ex.am/two"),
         (["<b>inter-</b>", "national"], "<b>inter-</b>national"),
         (["<b>inter&shy;</b>", "national"], "<b>inter</b>national"),
+        (["<b>inter&shy</b>", "national"], "<b>inter</b>national"),
+        (["<b>inter&#173</b>", "national"], "<b>inter</b>national"),
+        (["A&amp;B&#xAD", "C"], "A&amp;BC"),
+        (["A&amp;B\u00ad", "C"], "A&amp;BC"),
+        (["A&amp;\u00ad", "C"], "A&amp;C"),
         (["low-", "dissipation"], "low-dissipation"),
         (["Hyper-", "gradient"], "Hyper-gradient"),
         (["inter‐", "national"], "inter‐national"),
@@ -80,18 +85,15 @@ def test_table_cell_ocr_line_boundaries(backend: str, rows: list[str], expected:
         structure = Mock(return_value=(polygons.copy(), polygons.copy()))
         monkeypatch.setattr(unet, "TSRUnet", Mock(return_value=structure))
         recognizer = unet.WiredTableRecognition(unet.WiredTableInput(model_path="unused"))
-        result = recognizer(image, ocr)
+        result = recognizer(image, ocr).pred_html
     else:
-        tags = ["<table>", "<tr>", "<td></td>", "<td></td>", "</tr>", "</table>"]
-        boxes = np.array([[0.0, 0.0, 100.0, 50.0], [100.0, 0.0, 200.0, 50.0]])
-        structure = Mock()
-        structure.process.return_value = (tags, boxes, None)
-        structure.batch_process.return_value = [(tags, boxes, None)]
-        monkeypatch.setattr(slanet, "TableStructurer", Mock(return_value=structure))
-        recognizer = slanet.PaddleTable(slanet.PaddleTableInput(model_path="unused"))
-        result = recognizer.predict(image, ocr) if backend == "slanet" else recognizer.batch_predict([image], [ocr])[0]
+        model = object.__new__(LynxTSR)
+        model.ocr_engine = Mock()
+        model.ocr_engine.ocr.return_value = [[]]
+        monkeypatch.setattr(model, "detect_grid", Mock(return_value=(np.zeros((1, 2), np.int64), [0, 100], [0, 100, 200])))
+        result = model.render(image, model.detect(image, ocr, frozenset()))
 
-    cells = BeautifulSoup(result.pred_html, "html.parser").find_all("td")
+    cells = BeautifulSoup(result, "html.parser").find_all("td")
     assert len(cells) == 2
     assert cells[0].decode_contents() == expected
     assert cells[1].get_text() == ("1582" if backend == "unet" else "15 82")

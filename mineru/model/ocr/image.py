@@ -82,7 +82,7 @@ def mask_formula_regions_for_ocr_det(
     return masked_image
 
 
-def get_rotate_crop_image(img: np.ndarray, points: np.ndarray) -> np.ndarray | None:
+def get_rotate_crop_image(img: np.ndarray, points: np.ndarray, *, rotate_perspective: bool = True) -> np.ndarray | None:
     """裁剪四边形，退化框返回 None，透视裁图保留既有的高纵横比转正规则。"""
     assert len(points) == 4, "shape of points must be 4*2"
     img_crop_width = int(max(np.linalg.norm(points[0] - points[1]), np.linalg.norm(points[2] - points[3])))
@@ -104,15 +104,14 @@ def get_rotate_crop_image(img: np.ndarray, points: np.ndarray) -> np.ndarray | N
 
     matrix = perspective_matrix(points, pts_std)
     dst_img = warp_image(img, matrix, (img_crop_width, img_crop_height), border="replicate", interpolation="cubic")
-    dst_img_height, dst_img_width = dst_img.shape[:2]
-    if dst_img_height / dst_img_width >= TEXT_REC_ROTATE_RATIO:
-        dst_img = np.rot90(dst_img)
-    return dst_img
+    return rotate_vertical_crop_if_needed(dst_img) if rotate_perspective else dst_img
 
 
 def rotate_vertical_crop_if_needed(
     crop_img: np.ndarray | None,
     rotate_ratio: float = TEXT_REC_ROTATE_RATIO,
+    *,
+    clockwise: bool = False,
 ) -> np.ndarray | None:
     """在裁图明显竖长时旋转九十度供文字识别。"""
     if crop_img is None or crop_img.size == 0:
@@ -121,8 +120,50 @@ def rotate_vertical_crop_if_needed(
     if crop_width == 0:
         return crop_img
     if crop_height / crop_width >= rotate_ratio:
-        return np.rot90(crop_img)
+        return np.rot90(crop_img, -1 if clockwise else 1)
     return crop_img
+
+
+def _recognition_width(max_wh_ratio: float, image_shape: tuple[int, int, int], min_width: int, max_width: int) -> int:
+    """按批内最大宽高比计算目标宽度，保留最小画布和超长行上限。"""
+    _, height, width = image_shape
+    ratio = max(max_wh_ratio, width / height)
+    return max(min(int(height * ratio), max_width), min_width)
+
+
+def recognition_batches(
+    ratios: list[float],
+    batch_size: int,
+    *,
+    split_wide_batches: bool,
+    image_shape: tuple[int, int, int],
+    min_width: int = 16,
+    max_width: int = 2560,
+) -> list[np.ndarray]:
+    """按宽高比分批。正文短行补零过多会改变识别结果，只拆原批次中过短的前缀。"""
+    order = np.argsort(np.asarray(ratios))
+    batches = []
+    for start in range(0, len(order), batch_size):
+        rows = order[start : start + batch_size]
+        if split_wide_batches and len(rows) > 1:
+            width = _recognition_width(ratios[rows[-1]], image_shape, min_width, max_width)
+            # 仅当与长行混批会额外补零超过画布的 2/3 时拆分，保留其余行的批宽及后续批次边界。
+            cut = 0
+            while 3 * _recognition_width(ratios[rows[cut]], image_shape, min_width, max_width) < width:
+                cut += 1
+            if cut:
+                batches.append(rows[:cut])
+                rows = rows[cut:]
+        batches.append(rows)
+    return batches
+
+
+def _resize_recognition_strip(img: np.ndarray, channels: int, height: int, width: int, min_width: int) -> np.ndarray:
+    """按单行宽高比缩放有效像素，批内剩余宽度由调用方补零。"""
+    if img.ndim != 3 or img.shape[2] != channels or min(img.shape[:2]) <= 0:
+        raise ValueError("OCR recognition expects a non-empty HWC image")
+    resized_width = min(width, max(int(np.ceil(height * img.shape[1] / img.shape[0])), min_width))
+    return resize_image(img, (resized_width, height))
 
 
 def resize_text_recognition_image(
@@ -133,22 +174,46 @@ def resize_text_recognition_image(
     max_width: int = 2560,
 ) -> np.ndarray:
     """共用 OCR 识别缩放、宽度边界和归一化，保持现有 Torch 浮点计算顺序。"""
-    channels, height, width = image_shape
-    if img.ndim != 3 or img.shape[2] != channels or min(img.shape[:2]) <= 0:
-        raise ValueError("OCR recognition expects a non-empty HWC image")
-    ratio = max(max_wh_ratio, width / height)
-    width = max(min(int(height * ratio), max_width), min_width)
-    resized_width = min(width, max(int(np.ceil(height * img.shape[1] / img.shape[0])), min_width))
-
-    resized = resize_image(img, (resized_width, height)) / 127.5 - 1
+    channels, height, _ = image_shape
+    width = _recognition_width(max_wh_ratio, image_shape, min_width, max_width)
+    resized = _resize_recognition_strip(img, channels, height, width, min_width) / 127.5 - 1
     padded = np.zeros((channels, height, width), dtype=np.float32)
-    padded[:, :, :resized_width] = resized.transpose(2, 0, 1)
+    padded[:, :, : resized.shape[1]] = resized.transpose(2, 0, 1)
     return padded
 
 
-def get_rotate_crop_image_for_text_rec(img: np.ndarray, points: np.ndarray) -> np.ndarray | None:
-    """复用基础裁图的退化检查，并对有效裁片应用文字识别方向规则。"""
-    return rotate_vertical_crop_if_needed(get_rotate_crop_image(img, points))
+def resize_text_recognition_batch(
+    images: list[np.ndarray],
+    max_wh_ratio: float,
+    image_shape: tuple[int, int, int],
+    min_width: int = 16,
+    max_width: int = 2560,
+) -> np.ndarray:
+    """一次分配连续的 NCHW 批输入，直接写入有效像素和右侧零填充。"""
+    channels, height, _ = image_shape
+    width = _recognition_width(max_wh_ratio, image_shape, min_width, max_width)
+    batch = np.empty((len(images), channels, height, width), dtype=np.float32)
+    for row, img in zip(batch, images, strict=True):
+        resized = _resize_recognition_strip(img, channels, height, width, min_width)
+        end = resized.shape[1]
+        pixels = row[:, :, :end]
+        if resized.dtype == np.uint8:
+            # uint8 的 256 个取值均与原公式转 FP32 后逐位相同，其他类型保留原运算顺序。
+            pixels[:] = resized.transpose(2, 0, 1)
+            pixels -= np.float32(127.5)
+            pixels /= np.float32(127.5)
+        else:
+            pixels[:] = (resized / 127.5 - 1).transpose(2, 0, 1)
+        row[:, :, end:] = 0
+    return batch
+
+
+def get_rotate_crop_image_for_text_rec(
+    img: np.ndarray, points: np.ndarray, *, vertical_clockwise: bool = False
+) -> np.ndarray | None:
+    """轴对齐框和透视框均先保留原方向，再按识别方向统一回正一次。"""
+    crop = get_rotate_crop_image(img, points, rotate_perspective=False)
+    return rotate_vertical_crop_if_needed(crop, clockwise=vertical_clockwise)
 
 
 __all__ = [
@@ -160,6 +225,8 @@ __all__ = [
     "img_decode",
     "mask_formula_regions_for_ocr_det",
     "preprocess_image",
+    "recognition_batches",
+    "resize_text_recognition_batch",
     "resize_text_recognition_image",
     "rgb_to_bgr",
     "rotate_vertical_crop_if_needed",

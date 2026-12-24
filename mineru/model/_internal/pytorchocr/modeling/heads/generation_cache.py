@@ -35,3 +35,18 @@ class GrowingLayerCache(tuple):
     def __add__(self, cross_states):
         """拼接 cross-attention 状态时保留 self-attention 缓冲区所有权。"""
         return type(self)(tuple(self) + tuple(cross_states), self.buffers)
+
+    def select_rows(self, rows: torch.Tensor, *, capacity: int | None = None) -> "GrowingLayerCache":
+        """首次续写时为子批独立分配 K/V，后续缩批只在子批自己的缓冲区内前移有效行。"""
+        length = self[0].shape[2]
+        if capacity is not None:
+            # 原批前缀还要供其他子批使用。按解码上限分配，避免 2048 后翻倍到 4096。
+            shape = (len(rows), self[0].shape[1], capacity, self[0].shape[3])
+            buffers = tuple(t.new_empty(shape) for t in self[:2])
+        else:
+            buffers = tuple(t[:len(rows)] for t in self.buffers)
+        states = tuple(t[:, :, :length] for t in buffers)
+        for dest, source in zip(states, self[:2]):
+            dest.copy_(source.index_select(0, rows))
+        cross = tuple(t.index_select(0, rows) for t in self[2:])
+        return type(self)(states + cross, buffers)

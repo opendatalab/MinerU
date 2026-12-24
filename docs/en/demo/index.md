@@ -76,7 +76,7 @@ Need higher throughput, larger files, a desktop client, or hosted APIs? Visit th
 <div class="mineru-demo-aux__item" markdown>
 **:material-laptop:{ .mineru-demo-aux__icon } Run the Same WebUI Locally**
 
-Working with private documents or full local GPU tiers? Launch `mineru-kit webui` after installation—see the [WebUI guide](../usage/webui.md) and [tiers overview](../usage/tiers.md).
+Working with private documents or full local GPU tiers? Launch `mineru-kit webui` after installing `mineru[webui]`. See the [WebUI guide](../usage/webui.md) and [tiers overview](../usage/tiers.md).
 </div>
 
 </div>

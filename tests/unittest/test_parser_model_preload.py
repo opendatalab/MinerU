@@ -35,8 +35,7 @@ def test_preload_local_models_initializes_conditional_model_families(monkeypatch
     assert calls == [
         ("context", None),
         ("table_ori_cls", None),
-        ("table_cls", None),
-        ("wireless_table", "ch"),
+        ("lynxtsr", "ch"),
         ("wired_table", "ch"),
         ("ocr", "seal"),
     ]

@@ -3,12 +3,25 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 from weakref import ReferenceType, ref
 
-from docvortex.document.pdf import PDFPage, PDFPageSnapshot, PDFPageTextGeometry, PDFPageVectorGeometry
+from docvortex.document.pdf import Char, PDFPage, PDFPageSnapshot, PDFPageTextGeometry, PDFPageVectorGeometry
+
+
+def get_visible_chars_with_geometry(page: PDFPage) -> PDFPageTextGeometry:
+    """真实 PDF 页面仅提取可见字符几何，保留独立页面替身的无参调用。"""
+    if type(page) is PDFPage:
+        return page.get_chars_with_geometry(visible_only=True)
+    return page.get_chars_with_geometry()
+
+
+def get_visible_chars(page: PDFPage) -> list[Char]:
+    """真实 PDF 页面仅用可见字符组行。"""
+    if type(page) is PDFPage:
+        return page.get_chars(visible_only=True)
+    return page.get_chars()
 
 
 @dataclass
@@ -30,7 +43,7 @@ class _PageSnapshotEntry:
         """仅在表格或正文确实需要时补齐矢量和链接，并复用已持有的文字 owner。"""
         self.validate_page(page)
         if self.full_snapshot is None:
-            self.full_snapshot = page.get_snapshot()
+            self.full_snapshot = page.get_snapshot(visible_only=True)
         return self.full_snapshot
 
     def close(self) -> None:
@@ -45,9 +58,13 @@ PageSnapshotCache = list[_PageSnapshotEntry | None]
 
 
 def get_page_unicode_map_errors(
-    page: PDFPage, geometry: PDFPageTextGeometry, entry: _PageSnapshotEntry | None, *, supplied_geometry: bool = False
+    page: PDFPage,
+    geometry: PDFPageTextGeometry,
+    entry: _PageSnapshotEntry | None,
+    *,
+    supplied_geometry: bool = False,
 ) -> frozenset[int]:
-    """为本页内部提取的几何读取稀疏原始索引，兼容旧 DocVortex，并随窗口复用空结果。"""
+    """只为本页内部提取的几何读取映射错误索引，并随窗口复用空结果。"""
     if supplied_geometry and (entry is None or geometry is not entry.table_geometry):
         return frozenset()
     if type(page) is not PDFPage:
@@ -56,29 +73,23 @@ def get_page_unicode_map_errors(
         entry.validate_page(page)
         if entry.unicode_map_errors is not None:
             return entry.unicode_map_errors
-    owner = entry.text_owner if entry is not None else page.get_text_snapshot()
-    indices = getattr(owner, "unicode_map_error_indices", None)
-    if indices is None and entry is not None and entry.full_snapshot is not None:
-        indices = getattr(entry.full_snapshot, "unicode_map_error_indices", None)
-    elif indices is None and hasattr(PDFPageSnapshot, "unicode_map_error_indices"):
-        snapshot = entry.get_full_snapshot(page) if entry is not None else page.get_snapshot()
-        indices = snapshot.unicode_map_error_indices
-    if indices is None:
-        # DocVortex 0.8.6 尚无公开的整页快照错误索引。
-        reader: Callable[[Any], frozenset[int]] | None = getattr(page, "_get_unicode_map_error_indices", None)
-        indices = reader(geometry.chars) if callable(reader) else ()
-    errors = frozenset(indices)
+        owner = entry.text_owner
+    else:
+        owner = page.get_text_snapshot(visible_only=True)
+    if owner is None:
+        owner = entry.get_full_snapshot(page) if entry is not None else page.get_snapshot(visible_only=True)
+    errors = frozenset(owner.unicode_map_error_indices)
     if entry is not None:
         entry.unicode_map_errors = errors
     return errors
 
 
 def create_page_snapshot_cache(pages: list[PDFPage], *, enabled: bool) -> PageSnapshotCache | None:
-    """只为真实页面开启新通道，旧 fake 页面及不提供新公开接口的环境保持原调用。"""
-    if not enabled or not pages or not callable(getattr(PDFPage, "get_text_snapshot", None)):
-        return None
+    """仅为真实 PDF 页面分配窗口快照缓存。"""
     # MagicMock(spec=PDFPage) 可伪造 isinstance，必须检查真实类型。
-    return [None for _ in pages] if all(type(page) is PDFPage for page in pages) else None
+    if not enabled or not pages or not all(type(page) is PDFPage for page in pages):
+        return None
+    return [None for _ in pages]
 
 
 def get_page_snapshot_entry(
@@ -89,15 +100,15 @@ def get_page_snapshot_entry(
     geometry: PDFPageTextGeometry | None = None,
     vector_geometry: PDFPageVectorGeometry | None = None,
 ) -> _PageSnapshotEntry | None:
-    """显式几何始终优先；只对空缓存的真实页面惰性读取一次 owned 文字。"""
+    """显式几何始终优先，窗口按需读取可见文字快照。"""
     if cache is None or type(page) is not PDFPage or geometry is not None or vector_geometry is not None:
         return None
     entry = cache[index]
     if entry is None:
-        entry = _PageSnapshotEntry(ref(page), page.get_text_snapshot())
+        entry = _PageSnapshotEntry(ref(page), page.get_text_snapshot(visible_only=True))
         cache[index] = entry
     entry.validate_page(page)
-    return entry if entry.text_owner is not None else None
+    return entry if entry.text_owner is not None or entry.full_snapshot is not None else None
 
 
 def clear_page_snapshot_cache(cache: PageSnapshotCache | None) -> None:

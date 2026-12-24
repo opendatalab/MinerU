@@ -5,14 +5,14 @@ from __future__ import annotations
 import asyncio
 from io import BytesIO
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, create_autospec
 from weakref import ref
 
 import pytest
 from PIL import Image
 from reportlab.pdfgen.canvas import Canvas
 
-from docvortex.document.pdf import Bbox, PDFDocument, PDFPage, PDFPageTextGeometry, PDFPageVectorGeometry
+from docvortex.document.pdf import Bbox, PDFDocument, PDFPage, PDFPageSnapshot, PDFPageTextGeometry, PDFPageVectorGeometry
 from mineru.backend.analysis.pdf import snapshots, tables, window
 from mineru.backend.analysis.pdf.text import content, native
 from mineru.backend.analysis.pdf.text.models import _AnalyzeSpan
@@ -30,9 +30,110 @@ def _pdf() -> bytes:
     return stream.getvalue()
 
 
+def _clipped_table_pdf() -> bytes:
+    """模拟 6.pdf 的跨列裁剪和 5.pdf 中被邻列金额连成一行的缩进标签。"""
+    stream = BytesIO()
+    canvas = Canvas(stream, pagesize=(200, 200))
+    canvas.grid([20, 100, 180], [40, 100, 160])
+    canvas.setFont("Courier", 10)
+    canvas.saveState()
+    clip = canvas.beginPath()
+    clip.rect(20, 100, 80, 60)
+    canvas.clipPath(clip, stroke=0, fillMode=0)  # re W* n
+    canvas.drawString(74, 125, "Left SPILL")
+    canvas.restoreState()
+    canvas.drawString(145, 125, "Right")
+    # 先绘制左下方的单字续行，确保恢复顺序取决于格内基线。
+    canvas.drawString(28, 59, "A")
+    canvas.drawString(64, 71, "Plan")
+    canvas.setFont("Courier", 12)
+    canvas.drawString(112, 65, "12,345.78")
+    canvas.drawString(20, 15, "X-X")
+    canvas.save()
+    return stream.getvalue()
+
+
+@pytest.mark.parametrize("mode", ["snapshot", "geometry"])
+def test_native_table_excludes_clipped_overflow_and_orders_wrapped_cell(mode: str) -> None:
+    """验证有无窗口缓存时的最终单元格内容。"""
+    with PDFDocument(_clipped_table_pdf()) as doc, doc.render_page(0, scale=1).pil_image as image:
+        page = doc[0]
+        cache = snapshots.create_page_snapshot_cache([page], enabled=mode != "geometry")
+        assert (cache is not None) == (mode == "snapshot")
+        table = {"type": "table", "bbox": [0.1, 0.2, 0.9, 0.8]}
+        summary = tables._apply_native_txt_table_priority(
+            [[table]], [[]], [page], [{"img_pil": image, "scale": 1}], effort="medium", page_snapshots=cache
+        )
+        assert summary.accepted == 1
+        assert "<td>Left</td><td>Right</td>" in table["content"]
+        assert "SPILL" not in table["content"]
+        assert "<td>Plan A</td><td>12,345.78</td>" in table["content"]
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_visible_snapshot_fallback_for_unicode_ocr(enabled: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    """紧凑文字不可用时，从可见整页快照读取映射错误，只修复受影响的正文。"""
+    with PDFDocument(_clipped_table_pdf()) as doc, doc.render_page(0, scale=1).pil_image as image:
+        page = doc[0]
+        monkeypatch.setattr(page, "get_text_snapshot", MagicMock(return_value=None))
+        errors = frozenset(c["char_idx"] for c in page.get_chars(visible_only=True) if c["char"] == "X")
+        monkeypatch.setattr(PDFPageSnapshot, "unicode_map_error_indices", property(lambda _: errors))
+        getter = MagicMock(wraps=page.get_snapshot)
+        monkeypatch.setattr(page, "get_snapshot", getter)
+        images = [{"img_pil": image, "scale": 1}]
+        cache = snapshots.create_page_snapshot_cache([page], enabled=enabled)
+        box = (18, 174, 45, 189)
+        model = [[{"type": "text", "bbox": [v / 200 for v in box]}]]
+        ctx = MagicMock()
+        ctx.ocr_model.ocr.return_value = [[("A-B", 0.99)]]
+        content._fill_window_block_content_and_lines(
+            images, [page], model, [[]], [[{"bbox": box, "score": 0.73}]], "txt", "medium", set(), ctx, page_snapshots=cache
+        )
+        getter.assert_called_once_with(visible_only=True)
+        ctx.ocr_model.ocr.assert_called_once()
+        assert "".join(part["content"] for part in model[0][0]["content"]) == "A-B"
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_txt_body_excludes_clipped_overflow(enabled: bool) -> None:
+    """检测框覆盖溢出文字，正文快照和直接几何路径均只回填可见部分。"""
+    with PDFDocument(_clipped_table_pdf()) as doc, doc.render_page(0, scale=1).pil_image as image:
+        page = doc[0]
+        assert "SPILL" in "".join(c["char"] for c in page.get_chars())
+        cache = snapshots.create_page_snapshot_cache([page], enabled=enabled)
+        assert (cache is not None) == enabled
+        box = (70, 63, 136, 79)
+        model = [[{"type": "text", "bbox": [v / 200 for v in box]}]]
+        content._fill_window_block_content_and_lines(
+            [{"img_pil": image, "scale": 1}],
+            [page],
+            model,
+            [[]],
+            [[{"bbox": box, "score": 1.0}]],
+            "txt",
+            "medium",
+            set(),
+            MagicMock(),
+            page_snapshots=cache,
+        )
+        assert "".join(part["content"] for part in model[0][0]["content"]) == "Left"
+
+
+def test_standalone_txt_readers_exclude_clipped_overflow() -> None:
+    """独立组行与未传入字符的 span 回填也不能恢复被裁掉的字符。"""
+    with PDFDocument(_clipped_table_pdf()) as doc, doc.render_page(0, scale=1).pil_image as image:
+        page = doc[0]
+        lines = "".join(span.content for span in content._build_pdf_text_line_spans(page))
+        assert "Left" in lines and "SPILL" not in lines
+        box = (70, 63, 136, 79)
+        span = _AnalyzeSpan(ContentType.TEXT, box)
+        native.txt_spans_extract(page, [span], image, 1, [(*box, None, None, None, BlockType.TEXT)], [])
+        assert span.content == "Left"
+
+
 def _require_owned(page: PDFPage) -> Any:
     """参考后端跳过真实扩展断言，Rust 模式必须具备 owned 入口。"""
-    owner = page.get_text_snapshot()
+    owner = page.get_text_snapshot(visible_only=True)
     if owner is None:
         pytest.skip("owned text snapshot unavailable in reference backend")
     return owner
@@ -87,7 +188,7 @@ def test_unsupported_owned_probe_is_cached(monkeypatch: pytest.MonkeyPatch) -> N
         cache = [None]
         assert snapshots.get_page_snapshot_entry(cache, 0, page) is None
         assert snapshots.get_page_snapshot_entry(cache, 0, page) is None
-        getter.assert_called_once_with()
+        getter.assert_called_once_with(visible_only=True)
         snapshots.clear_page_snapshot_cache(cache)
         assert cache == []
 
@@ -123,11 +224,11 @@ def test_non_table_window_does_not_eagerly_materialize_snapshots(effort: str, mo
 
 
 def test_direction_table_and_body_share_owner_without_legacy_repacking(monkeypatch: pytest.MonkeyPatch) -> None:
-    """方向只读轻量粗行，表格不回填旧缓存，正文直接消费同一完整快照。"""
+    """方向只读取轻量粗行，表格与正文复用同一份证据。"""
     with PDFDocument(_pdf()) as document, Image.new("RGB", (200, 200)) as image:
         page = document[0]
         owner = _require_owned(page)
-        owner_getter = MagicMock(wraps=page.get_text_snapshot)
+        owner_getter = create_autospec(page.get_text_snapshot, side_effect=page.get_text_snapshot)
         full_getter = MagicMock(wraps=page.get_snapshot)
         legacy_getter = MagicMock(side_effect=AssertionError("legacy geometry materialized before owned prepare"))
         monkeypatch.setattr(page, "get_text_snapshot", owner_getter)
@@ -150,8 +251,8 @@ def test_direction_table_and_body_share_owner_without_legacy_repacking(monkeypat
         )
         assert cache[0].text_owner is owner
         assert cache[0].full_snapshot is None
-        assert geometries == [None]
         full_getter.assert_not_called()
+        assert geometries == [None]
         legacy_getter.assert_not_called()
         monkeypatch.setattr(tables, "recover_table_region", lambda *_args, **_kwargs: None)
         summary = tables._apply_native_txt_table_priority(
@@ -205,8 +306,8 @@ def test_direction_table_and_body_share_owner_without_legacy_repacking(monkeypat
         )
         assert geometries[0] is captured[0]
         assert cache == [None]
-        owner_getter.assert_called_once_with()
-        full_getter.assert_called_once_with()
+        owner_getter.assert_called_once_with(visible_only=True)
+        full_getter.assert_called_once_with(visible_only=True)
         legacy_getter.assert_not_called()
 
 
@@ -298,7 +399,10 @@ def test_async_cancellation_releases_owned_window(monkeypatch: pytest.MonkeyPatc
         state = _state(page, cache)
         del owner
         monkeypatch.setattr(window, "_prepare_locked_window", lambda *_args, **_kwargs: state)
-        monkeypatch.setattr(window, "_inference_options", lambda *_args: {})
+        image = Image.new("RGB", (10, 10))
+        state.images_pil_list.append(image)
+        state.images_list.append({"img_pil": image, "scale": 1})
+        state.high_vlm_blocks.append([])
         monkeypatch.setattr(window, "get_document_render_session", lambda *_args: None)
         monkeypatch.setattr(window, "trim_process_heap", lambda: None)
 

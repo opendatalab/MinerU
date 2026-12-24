@@ -1,6 +1,6 @@
 # Model Downloads and Configuration
 
-MinerU 4.0 configures small-model backends independently from VLM engines. Configuration defaults to `$MINERU_HOME/config.yaml` (`MINERU_HOME` defaults to `~/.mineru`); `MINERU_CONFIG` selects another file.
+MinerU 4.5 configures small-model backends independently from VLM engines. Configuration defaults to `$MINERU_HOME/config.yaml` (`MINERU_HOME` defaults to `~/.mineru`); `MINERU_CONFIG` selects another file.
 
 ```yaml
 model:
@@ -26,7 +26,7 @@ Windows PowerShell:
 $env:MINERU_MODEL_SOURCE = "modelscope"
 ```
 
-The small-model bundles `MinerU-4_models_torch` and `MinerU-4_models_onnx` are registered for both Hugging Face and ModelScope. Original VLM weights and llama.cpp GGUF/mmproj use different repositories selected by the engine. Basic needs the selected small-model bundle; Standard also needs VLM models and serves Advanced requests.
+The small-model bundles `MinerU-4.5_models_torch` and `MinerU-4.5_models_onnx` are registered for both Hugging Face and ModelScope. Original VLM weights and llama.cpp GGUF/mmproj use different repositories selected by the engine. Basic needs the selected small-model bundle; Standard also needs VLM models and serves Advanced requests.
 
 ## Download, verify, and run offline {#offline-models}
 
@@ -63,7 +63,15 @@ export MINERU_MODEL_SOURCE=local
 mineru-kit parse document.pdf -o document.md --tier standard
 ```
 
-Use `basic` as the download tier when no VLM is needed. Advanced has no separate deployment download tier. Set `model.base_dir` before downloading to change the model root. Completion markers and required files determine readiness. Repeated downloads reuse provider caches; do not create completion markers manually.
+Use `basic` as the download tier when no VLM is needed. Advanced has no separate deployment download tier. Set `model.base_dir` before downloading to change the model root.
+
+### Upgrading from 4 to 4.5
+
+Keep the same model root and run the download command above. MinerU 4.5 downloads a fresh small-model bundle for your selected backend (about 433 MB for ONNX or 412 MB for Torch). Earlier directories stay intact. Subsequent downloads fetch only missing or damaged files in the 4.5 bundle.
+
+Startup and `models show` check file types and sizes for installed 4.5 small models. If you suspect corruption, run `models verify` to check SHA-256 hashes, then `models download` to repair the affected files.
+
+If you already have an earlier 4.5 formula model, download `MFR/pp_formulanet_plus_m_lite/` for your chosen backend. For ONNX, keep `graphs.zip` and `weights.data` together (about 202 MB). The archive includes the FP16 graphs for GPU inference and loads without extraction. For Torch, copy the entire directory (about 170 MB) for offline use. MinerU no longer reads or creates the old `.derived/mfr/` cache.
 
 `local` uses ready local models and fails on missing assets without downloading. An explicit `models download` is a download operation: even with `local` configured, it temporarily resolves a remote source automatically.
 

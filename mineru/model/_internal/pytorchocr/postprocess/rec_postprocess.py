@@ -181,13 +181,18 @@ class CTCLabelDecode(BaseRecLabelDecode):
         super(CTCLabelDecode, self).__init__(character_dict_path,
                                              use_space_char)
 
+    @staticmethod
+    def reduce_logits(logits: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """保留原精度完成 CTC 归约，只让每个时间步的最大概率和字符编号等待回读。"""
+        preds_idx = logits.argmax(dim=2)
+        max_logits = logits.amax(dim=2)
+        return torch.exp(max_logits - torch.logsumexp(logits, dim=2)), preds_idx
+
     def _decode_raw_logits(self, preds):
         """从 raw logits 直接计算 CTC argmax 和 max softmax 概率，避免完整 softmax。"""
         logits = preds["ctc_logits"]
         if torch.is_tensor(logits):
-            preds_idx = logits.argmax(dim=2)
-            max_logits = logits.amax(dim=2)
-            preds_prob = torch.exp(max_logits - torch.logsumexp(logits, dim=2))
+            preds_prob, preds_idx = self.reduce_logits(logits)
             return preds_prob.float().cpu().numpy(), preds_idx.cpu().numpy()
 
         logits = np.asarray(logits)

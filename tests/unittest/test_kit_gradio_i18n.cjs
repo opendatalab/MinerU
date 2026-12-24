@@ -4,7 +4,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 const messages = JSON.parse(fs.readFileSync(0, "utf8"));
 // 加载实际产品脚本，语言用独立浏览器环境提供，不复制翻译或状态算法。
-const resource = (name) => fs.readFileSync(path.join(__dirname, "../../mineru/resources/", name), "utf8");
+const resource = (name) => fs.readFileSync(path.join(__dirname, "../../webui/mineru_webui/resources/", name), "utf8");
 for (const [languages, language, expected] of [
     [["zh-CN"], "zh-CN", "zh"], [["zh-TW"], "zh-TW", "zh"], [["zh-HK"], "zh-HK", "zh"],
     [["en-US"], "en-US", "en"], [["ja-JP", "zh-CN"], "ja-JP", "en"], [[], "", "en"], [[], "zh-CN", "zh"],

@@ -12,14 +12,14 @@ from docvortex.assets import image_size as _normalize_page_size
 from docvortex.geometry import normalize_to_int_bbox
 from PIL import Image
 
-from ....types import BBox, BlockType
+from ....model.vlm.formula import recover_repeated_array
+from ....types import BlockType
 from .constants import (
     VLM_LAYOUT_LABEL_MAP,
     VLM_MODEL_LIST_FIELDS,
     VLM_VISUAL_ANNOTATION_TYPE_MAP,
 )
-from .images import get_crop_np_img
-from .model_inputs import _normalize_layout_bbox_to_unit
+from .model_inputs import _normalize_layout_bbox_to_unit, _table_crop_bbox
 
 
 def _layout_item_to_content_block(layout_item: dict[str, Any], page_size: tuple[int, int]) -> dict | None:
@@ -46,34 +46,32 @@ def _layout_item_to_content_block(layout_item: dict[str, Any], page_size: tuple[
     return content_block
 
 
-def _get_crop_table_img(
-    np_img: np.ndarray,
-    table_res_bbox: BBox,
-    scale: float = 1,
-) -> np.ndarray:
-    """按指定缩放裁剪表格图，保持 medium 表格处理只使用当前文件窗口图像。"""
-    bbox = normalize_to_int_bbox([float(v) / float(scale) for v in table_res_bbox])
-    if bbox is None:
-        return np_img[0:0, 0:0]
-    return get_crop_np_img(bbox, np_img, scale=scale)
-
-
 def _collect_table_items(
     images_layout_res: list[list[dict[str, Any]]],
     np_images: list[np.ndarray],
+    *,
+    use_ocr_crop: bool = False,
 ) -> list[dict[str, Any]]:
     """收集各页有效表格检测项及其裁图，供方向分类阶段批量处理。"""
     table_items = []
     for page_idx, (layout_res, np_img) in enumerate(zip(images_layout_res, np_images)):
+        height, width = np_img.shape[:2]
         for table_res in layout_res:
             if table_res.get("label") != "table":
                 continue
-            table_img = _get_crop_table_img(np_img=np_img, table_res_bbox=table_res["bbox"])
-            if table_img.size == 0:
+            # Basic 和 Flash 的表格块经过三位小数归一化，原始框可能相差数个像素。
+            if use_ocr_crop:
+                unit = _normalize_layout_bbox_to_unit(table_res["bbox"], (width, height))
+                bbox = _table_crop_bbox(unit, (width, height))
+            else:
+                bbox = normalize_to_int_bbox(table_res["bbox"], image_size=(height, width))
+            if bbox is None:
                 continue
+            x0, y0, x1, y1 = bbox
             table_items.append(
                 {
-                    "table_img": table_img,
+                    "table_img": np_img[y0:y1, x0:x1],
+                    "table_bbox": bbox,
                     "layout_item": table_res,
                     "page_idx": page_idx,
                 }
@@ -84,8 +82,10 @@ def _collect_table_items(
 def _build_vl_style_layout_blocks(
     images_layout_res: list[list[dict[str, Any]]],
     images_pil_list: list[Image.Image],
+    *,
+    preserve_vertical: bool = False,
 ) -> list[list[Any]]:
-    """按页构造 Hybrid high 模式传给 VLM 的外部 layout blocks。"""
+    """按页转换本地版面，仅在 Basic OCR 组行前保留竖排提示。"""
     blocks_list: list[list[Any]] = []
     for layout_res, image in zip(images_layout_res, images_pil_list):
         page_size = _normalize_page_size(image)
@@ -93,6 +93,8 @@ def _build_vl_style_layout_blocks(
         for layout_item in layout_res:
             content_block = _layout_item_to_content_block(layout_item, page_size)
             if content_block is not None:
+                if preserve_vertical and layout_item.get("label") == "vertical_text":
+                    content_block["_vertical_text"] = True
                 page_blocks.append(content_block)
         blocks_list.append(page_blocks)
     return blocks_list
@@ -102,13 +104,20 @@ def _convert_vlm_results_to_model_list(
     vlm_results: Iterable[Iterable[Mapping[str, Any]]],
 ) -> list[list[dict[str, Any]]]:
     """将 VLM 结果投影为允许进入 Analyze 的字段，丢弃未采用的外部属性。"""
-    return [
+    pages = [
         [
             {field_name: deepcopy(value) for field_name, value in dict(block).items() if field_name in VLM_MODEL_LIST_FIELDS}
             for block in page_blocks
         ]
         for page_blocks in vlm_results
     ]
+    for page in pages:
+        for block in page:
+            content = block.get("content")
+            if block.get("type") == BlockType.EQUATION and isinstance(content, str):
+                if recovered := recover_repeated_array(content):
+                    block["content"] = recovered
+    return pages
 
 
 def _normalize_xhigh_vlm_blocks(model_list: list[list[dict[str, Any]]]) -> None:

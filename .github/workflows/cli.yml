@@ -61,9 +61,9 @@ jobs:
       - name: Check product Python
         if: needs.changes.outputs.code == 'true'
         run: |
-          uv run --no-project --no-sync python -m compileall -q mineru scripts tests
+          uv run --no-project --no-sync python -m compileall -q mineru webui/mineru_webui scripts tests
           # 存量注解问题分批治理；全仓先阻止语法错误及未定义名称。
-          uv run --no-project --no-sync ruff check --select E9,F63,F7,F82 mineru scripts tests
+          uv run --no-project --no-sync ruff check --select E9,F63,F7,F82 mineru webui/mineru_webui scripts tests
       - name: Check CI helpers and issue forms
         run: |
           uv run --no-project --no-sync ruff check scripts/ci tests/ci scripts/sync_issue_template_version.py
@@ -99,7 +99,7 @@ jobs:
       - name: Install and check dependencies
         run: |
           uv venv --python "$(python -c 'import sys; print(sys.executable)')"
-          uv pip install --only-binary=docvortex '.[test]'
+          uv pip install --only-binary=docvortex '.[test,webui]' ./webui
           uv pip check
       - name: Run Linux unit tests
         if: runner.os == 'Linux'
@@ -113,7 +113,7 @@ jobs:
           coverage=()
           if [[ '${{ matrix.python }}' == '3.12' ]]; then
             export COVERAGE_CORE=sysmon
-            coverage=(--cov=mineru --cov-report=term:skip-covered --cov-report=xml:build/ci/coverage.xml --cov-precision=2 --cov-fail-under=58)
+            coverage=(--cov=mineru --cov=mineru_webui --cov-report=term:skip-covered --cov-report=xml:build/ci/coverage.xml --cov-precision=2 --cov-fail-under=58)
           fi
           uv run --no-project --no-sync python -m pytest -o addopts='' --strict-markers \
             -n 4 --dist=loadgroup -m 'not torch' --durations=30 --junitxml=build/ci/tests.xml "${coverage[@]}" tests/unittest
@@ -175,7 +175,7 @@ jobs:
           uv venv
           # 先安装 CPU wheel，宿主求解复用已安装的兼容版本，避免下载 CUDA 运行时。
           uv pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
-          uv pip install --only-binary=docvortex '.[test,torch]'
+          uv pip install --only-binary=docvortex '.[test,torch,webui]' ./webui
           uv pip check
           uv run --no-project --no-sync python -c 'import torch, torchvision, transformers; assert torch.version.cuda is None'
       - name: Run Torch regressions

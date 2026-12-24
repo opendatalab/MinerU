@@ -2,7 +2,7 @@
 
 Tiers express parsing quality and cost. Small-model backends and VLM engines are configured independently; they are not tier names.
 
-This page includes 4.1 device-selection and service-tier behavior. Existing deployments should follow the [4.1 migration guide](../reference/migration_4_1.md).
+When upgrading to 4.5, [download the small models for your backend](model_source.md#offline-models). If you are upgrading from 4.0.x, also see the [4.1 migration guide](../reference/migration_4_1.md).
 
 | Tier | Purpose | Local execution |
 | --- | --- | --- |
@@ -11,7 +11,7 @@ This page includes 4.1 device-selection and service-tier behavior. Existing depl
 | `standard` | Complex layouts and high-quality parsing | Small models + VLM |
 | `advanced` | More demanding quality requirements | Standard models and runtime, with more inference computation |
 
-Flash TXT reads a native layout confidence score per page from DocVortex. MinerU runs PP-DocLayoutV2 when the score is below 1 and strictly below `flash.layout_confidence_threshold`. The default is `0.90`. Set `MINERU_FLASH_LAYOUT_CONFIDENCE_THRESHOLD` in the parsing process to override it with a value from 0 to 1. Selected pages use PP regions, types, and reading order filled with native PDF content. Pages with failed inference keep their native layout. Documents with no selected pages and DocVortex versions without confidence scores use native layout throughout.
+Flash TXT reads a native layout confidence score per page from DocVortex. MinerU runs PP-DocLayoutV4 when the score is below 1 and strictly below `flash.layout_confidence_threshold`. The default is `0.90`. Set `MINERU_FLASH_LAYOUT_CONFIDENCE_THRESHOLD` in the parsing process to override it with a value from 0 to 1. Selected pages use PP regions, types, and reading order filled with native PDF content. Pages with failed inference keep their native layout. Documents with no selected pages and DocVortex versions without confidence scores use native layout throughout.
 
 PDF and images support all four tiers. Office, OpenDocument, RTF, EPUB, OFD, HTML/MHTML, and CSV/TSV use local Flash and whole-document parsing. Pass `tier="flash"` explicitly for these formats in the local Python SDK. MHTML web archives (`.mhtml`, `.mht`) are parsed as whole documents. Plain text is not parsed, but can be indexed and read by the document library.
 
@@ -35,7 +35,7 @@ The API startup `--tier` is a ceiling including itself and lower tiers; `--tier 
 | Environment | Automatic small models | Automatic VLM |
 | --- | --- | --- |
 | Apple Silicon / MPS | Torch / MPS | llama.cpp / Metal |
-| Windows x64, base package | ONNX / DirectML or CPU when no Torch accelerator runtime is available | llama.cpp |
+| Windows x64, base package | ONNX / GPU (DirectML, WebGPU) or CPU when no Torch accelerator runtime is available | llama.cpp |
 | Linux x86_64 or aarch64, base package | ONNX / WebGPU or CPU when no Torch accelerator runtime is available | llama.cpp |
 | Linux, accelerator and `full` | Torch | vLLM, otherwise installed LMDeploy |
 | Windows, accelerator and `full` | Torch | LMDeploy |
@@ -45,11 +45,28 @@ Automatic selection uses installed dependencies and available devices. An explic
 
 On Linux and Windows, when small models use ONNX, llama.cpp follows the ONNX CPU/GPU decision by default and selects the specific GPU through its native runtime. Explicit llama.cpp device settings take precedence.
 
-The base package installs DirectML on Windows x64 and the Vulkan-backed WebGPU plugin on Linux x86_64 and aarch64. Compatible, confirmed discrete GPUs have priority. In auto mode, integrated or unclassified GPUs undergo applicable calibration; insufficient gains or unreliable execution select CPU. Linux uses CPU for older Intel/Xe-LP and unidentified Intel architectures, even with explicit gpu selection. Other systems, unavailable GPUs, or initialization failures log CPU fallback reasons.
+The MinerU 4.5 base package installs `onnxruntime-windowsml` on Windows x64 and `onnxruntime` on other platforms. All platforms also install the `onnxruntime-ep-webgpu` plugin. Windows still uses DirectML to select the GPU. On Linux, WebGPU runs through Vulkan.
+
+In automatic mode, ONNX prefers confirmed, compatible discrete GPUs. MinerU calibrates integrated or unclassified GPUs as needed and selects the CPU if performance gains are too small or execution is unreliable. On Linux, MinerU uses the CPU for Intel GPUs with Xe-LP, older, or unrecognized architectures even when you specify `gpu`. MinerU logs the reason when it falls back to the CPU because a GPU is unavailable or fails to initialize.
 
 Valid automatic choices can be saved to configuration. Set `model.onnx_device` back to auto and restart to recalibrate. Hardware changes invalidate old performance evidence; explicit or saved cpu choices are not overwritten when a discrete GPU is later connected. First calibration may download the recognition model; `hardware info` does not trigger it.
 
-ONNX layout, OCR recognition, MFR, and UNet share device selection. Ordinary OCR detection uses CPU on Windows and may use WebGPU on Linux; seal detection, table classification, and SLANet Plus use CPU. GPU MFR handles full batches of eight, with remaining tails on CPU. The old `MINERU_TABLE_DEVICE` does not override ONNX UNet; Torch table models retain their CPU/CUDA policy. This ONNX path does not require manually replacing the runtime with `onnxruntime-gpu`.
+If an Intel DirectML session starts slowly during automatic calibration on Windows, MinerU checks which shader cache the worker is reading. If a cache of at least 100 MiB meets the recovery criteria, MinerU renames it to `<original filename>.mineru.bak` in the same directory and retries once. Both attempts share a 15-second budget. Other programs using that cache may need to recompile shaders on their next run.
+
+Both Torch and ONNX select the **body text detector** by device. They use PP-OCRv6 Tiny Det on CPU and Small Det on GPU. Table text detection always uses Small Det. Seal detection uses a dedicated PP-OCRv4 model.
+
+When ONNX selects a GPU on Windows, layout analysis and text recognition use DirectML. The body text, table text, and seal detectors first try WebGPU on the same GPU. If initialization fails, they try DirectML, then CPU. On Linux, all these models use WebGPU for GPU inference.
+
+Both Torch and ONNX use PP-FormulaNet Plus-M Lite by default for **math formula recognition (MFR)**. ONNX processes up to eight formula images per batch. When a GPU is selected, it encodes even partial batches. Decoding runs on the same GPU for NVIDIA and on the CPU for Intel and AMD.
+
+**Table structure models** always run through ONNX Runtime. With either small model backend, UNet, the LynxTSR splitter, and the merge head prefer the CUDA execution provider when the installed runtime can load it. All three CUDA sessions disable TF32. Torch is optional. Set `MINERU_TABLE_DEVICE=cpu` to skip CUDA for tables. The ONNX backend also respects `model.onnx_device=cpu`.
+
+Without CUDA, the merge head runs on the CPU. The backend determines where UNet and the LynxTSR splitter run.
+
+- ONNX keeps the existing DirectML, WebGPU, or CPU selection.
+- On Apple Silicon with Torch MPS for table OCR, `MINERU_TABLE_DEVICE=auto` prefers WebGPU and falls back to the CPU if WebGPU is unavailable. Other Torch configurations use the CPU.
+
+Grid decoding always runs on the CPU. For device selection and fallback details, see [ONNX model presets (in Chinese)](../../next/onnx-device.md#model-presets).
 
 Intel XPU is excluded from automatic LMDeploy selection. Linux prefers an installed XPU-compatible vLLM and otherwise falls back to llama.cpp; Windows uses llama.cpp.
 
@@ -76,6 +93,8 @@ Automatic API/WebUI tiers use the small-model backend’s device decision: GPU e
 
 Native text parsing needs no inference models. Basic can run on CPU. Standard / Advanced speed and memory depend on the VLM engine, input size, and concurrency. Plan for at least 16 GB of system memory for higher-throughput local deployment. NVIDIA deployments also need an engine-supported GPU, driver, and sufficient free VRAM; 8 GB is only a planning starting point, not a guarantee for every workload.
 
-For Apple Silicon, at least 16 GB of unified memory and a direct macOS installation are recommended. The 4.1 Windows/Linux ONNX path supports compatible Intel, AMD, and NVIDIA GPUs; legacy vendor-accelerator guides remain scoped to [MinerU <4](compatibility.md).
+Basic PDF OCR groups pages into windows. By default, MinerU can process two windows at once on NVIDIA or AMD GPUs on Windows or Linux, or with Torch MPS on macOS. MinerU processes one window at a time when available memory is low. MPS requires at least 16 GiB of unified memory for two windows. CPU processing does not use parallel windows. Set `MINERU_MAX_CONCURRENT_WINDOWS=1` to disable parallel windows. See the [CLI guide](cli_tools.md) for details.
+
+For Apple Silicon, at least 16 GB of unified memory and a direct macOS installation are recommended. The ONNX backend supports compatible Intel, AMD, and NVIDIA GPUs on Windows and Linux. Legacy vendor-accelerator guides apply to [MinerU <4](compatibility.md).
 
 See [extension modules](../quick_start/extension_modules.md) for installation and [Model Source](model_source.md) for downloads and configuration.

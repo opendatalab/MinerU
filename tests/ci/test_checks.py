@@ -14,7 +14,7 @@ import yaml
 from packaging.version import Version
 
 from scripts.ci.changes import changed_paths, classify_paths
-from scripts.ci.check_release import source_version, verify_wheel
+from scripts.ci.check_release import source_version, verify_wheels
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -32,8 +32,17 @@ def repository(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     git(tmp_path, "config", "user.email", "ci@example.invalid")
     (tmp_path / "mineru").mkdir()
     (tmp_path / "mineru/version.py").write_text('__version__ = "4.0.12"\n', encoding="utf-8")
-    (tmp_path / "pyproject.toml").write_text(
-        '[project]\nname="mineru"\nrequires-python=">=3.11,<3.15"\nclassifiers=["Programming Language :: Python :: 3.11"]\n',
+    project = tmp_path / "pyproject.toml"
+    metadata = (
+        '[project]\nname="mineru"\nrequires-python=">=3.11,<3.15"\nclassifiers=["Programming Language :: Python :: 3.11"]\n'
+    )
+    project.write_text(
+        metadata + '[project.optional-dependencies]\nwebui=["mineru-webui==4.0.12"]\nall=["mineru[full,webui]"]\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "webui").mkdir()
+    (tmp_path / "webui/pyproject.toml").write_text(
+        metadata.replace('name="mineru"', 'name="mineru-webui"') + 'version="4.0.12"\ndependencies=["mineru==4.0.12"]\n',
         encoding="utf-8",
     )
     git(tmp_path, "add", ".")
@@ -123,7 +132,7 @@ def test_release_rejects_mismatched_tag_without_rewriting_source(repository: Pat
     assert version_file.read_bytes() == before
 
 
-def wheel(directory: Path, *, version: str = "4.0.12", requires_python: str = ">=3.11,<3.15") -> Path:
+def wheel(directory: Path, *, version: str = "4.0.12", requires_python: str = ">=3.11,<3.15", ui_pin: str = "==4.0.12") -> Path:
     """构造最小发行包以测试实际 METADATA 和摘要，无需安装模型依赖。"""
     directory.mkdir(parents=True, exist_ok=True)
     target = directory / "mineru-4.0.12-py3-none-any.whl"
@@ -131,17 +140,35 @@ def wheel(directory: Path, *, version: str = "4.0.12", requires_python: str = ">
         archive.writestr(
             "mineru-4.0.12.dist-info/METADATA",
             f"Name: mineru\nVersion: {version}\nRequires-Python: {requires_python}\n"
-            "Classifier: Programming Language :: Python :: 3.11\n",
+            "Classifier: Programming Language :: Python :: 3.11\n"
+            'Requires-Dist: mineru-webui==4.0.12; extra == "webui"\n'
+            'Requires-Dist: mineru[full,webui]; extra == "all"\n',
+        )
+    with ZipFile(directory / "mineru_webui-4.0.12-py3-none-any.whl", "w") as archive:
+        archive.writestr(
+            "mineru_webui-4.0.12.dist-info/METADATA",
+            "Name: mineru-webui\nVersion: 4.0.12\nRequires-Python: >=3.11,<3.15\n"
+            f"Classifier: Programming Language :: Python :: 3.11\nRequires-Dist: mineru{ui_pin}\n",
         )
     return target
 
 
-@pytest.mark.parametrize("failure", ["version", "python", "multiple", "missing"])
+def test_webui_pins_and_version_match_source(repository: Path) -> None:
+    """持续检查真实项目和测试项目，不允许漏改其中一个版本。"""
+    source_version(ROOT, "")
+    ui = repository / "webui/pyproject.toml"
+    ui.write_text(ui.read_text(encoding="utf-8").replace("mineru==", "mineru>="), encoding="utf-8")
+    with pytest.raises(ValueError, match="pin"):
+        source_version(repository, "")
+
+
+@pytest.mark.parametrize("failure", ["version", "python", "multiple", "missing", "missing-ui", "ui-pin", "ui-version", "leak"])
 def test_release_rejects_wrong_or_ambiguous_wheel(repository: Path, failure: str) -> None:
     """构建内容漂移、产物缺失或多个候选不能进入发布。"""
     directory = repository / "dist"
     artifact = wheel(
         directory,
+        ui_pin=">=4.0.12" if failure == "ui-pin" else "==4.0.12",
         version="4.0.13" if failure == "version" else "4.0.12",
         requires_python=">=3.10" if failure == "python" else ">=3.11,<3.15",
     )
@@ -149,8 +176,15 @@ def test_release_rejects_wrong_or_ambiguous_wheel(repository: Path, failure: str
         (directory / "another.whl").write_bytes(artifact.read_bytes())
     elif failure == "missing":
         artifact.unlink()
+    elif failure == "missing-ui":
+        next(directory.glob("mineru_webui-*.whl")).unlink()
+    elif failure == "ui-version":
+        next(directory.glob("mineru_webui-*.whl")).rename(directory / "mineru_webui-4.0.11-py3-none-any.whl")
+    elif failure == "leak":
+        with ZipFile(artifact, "a") as archive:
+            archive.writestr("mineru/resources/pdf_preview/viewer.html", "")
     with pytest.raises(ValueError):
-        verify_wheel(repository, directory, Version("4.0.12"))
+        verify_wheels(repository, directory, Version("4.0.12"))
 
 
 def test_release_cli_records_exact_commit_and_rejects_dirty_source(repository: Path) -> None:
@@ -173,6 +207,7 @@ def test_release_cli_records_exact_commit_and_rejects_dirty_source(repository: P
     record = json.loads((repository / "release.json").read_text())
     assert record["source_commit"] == head and record["version"] == "4.0.12"
     assert record["wheel"] == artifact.name and len(record["wheel_sha256"]) == 64
+    assert record["webui_wheel"].startswith("mineru_webui-") and len(record["webui_wheel_sha256"]) == 64
     (repository / "mineru/version.py").write_text('__version__ = "4.0.13"\n', encoding="utf-8")
     assert subprocess.run(command, capture_output=True).returncode != 0
     assert json.loads((repository / "release.json").read_text()) == record
@@ -276,6 +311,13 @@ def test_template_checks_have_no_product_dependency_installation() -> None:
     assert "PyYAML" in lightweight and "'.[test]'" not in lightweight and "compileall" not in lightweight
 
 
+@pytest.mark.parametrize("region", ["china", "global"])
+def test_docker_preinstalls_webui(region: str) -> None:
+    """通用镜像预装 WebUI 和 Torch，沿用基础镜像已有的 vLLM。"""
+    dockerfile = (ROOT / "docker" / region / "Dockerfile").read_text(encoding="utf-8")
+    assert "mineru[torch,webui]" in dockerfile
+
+
 def test_release_build_and_tests_share_source_gate() -> None:
     """构建与测试可并行，发布仍等待全部验证，模板同步只获取分支顶端。"""
     jobs = yaml.safe_load((ROOT / ".github/workflows/python-package.yml").read_text(encoding="utf-8"))["jobs"]
@@ -307,7 +349,9 @@ def test_release_install_matrix_keeps_equivalent_wheel_smokes() -> None:
     assert "uv venv --python \"$(python -c 'import sys; print(sys.executable)')\"" in uv["run"].splitlines()
     for step, installer, runner in [(pip, "python -m pip", ""), (uv, "uv pip", "uv run --no-project --no-sync ")]:
         commands = step["run"].splitlines()
-        assert f"{installer} install --only-binary=docvortex dist/*.whl" in commands
+        assert f'{installer} install --only-binary=docvortex "$core"' in commands
+        assert f'{installer} install --only-binary=docvortex --find-links dist "$core[webui]"' in commands
+        assert f"{runner}mineru-webui --help" in commands
         assert f"{installer} check" in commands
         assert f"{runner}mineru version --json" in commands
         assert f"{runner}mineru-kit --version" in commands
@@ -334,6 +378,7 @@ uv() { printf '%s\\n' "${COVERAGE_CORE-unset}" "$@"; }
     assert core == ("sysmon" if python == "3.12" else "unset")
     expected = {
         "--cov=mineru",
+        "--cov=mineru_webui",
         "--cov-report=term:skip-covered",
         "--cov-report=xml:build/ci/coverage.xml",
         "--cov-precision=2",

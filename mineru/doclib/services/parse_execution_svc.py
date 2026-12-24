@@ -267,8 +267,7 @@ class ParseExecutionService:
             md_text = render_fts_text(result.middle_json, latex_delimiters=self.latex_delimiters)
 
             # 原文件属性不受推理档位限制，先更新数据库和已有索引，再处理正文索引。
-            await self._update_source_metadata(sha256, result, update_page_count=False)
-            refreshed_doc = await self.db.fetchone("SELECT title, author FROM docs WHERE sha256=?", (sha256,))
+            refreshed_doc = await self._update_source_metadata(sha256, result, update_page_count=False)
             if refreshed_doc:
                 file_row = cast(FileRow, {**file_row, **refreshed_doc})
 
@@ -700,30 +699,51 @@ class ParseExecutionService:
         await self._record_count("parse_task.write.count", dimensions=dimensions)
         await self._record_duration("parse_task.write_duration_bucket.count", start_ms, dimensions=dimensions)
 
-    async def _update_source_metadata(self, sha256: str, result: ParseResult, *, update_page_count: bool = True) -> None:
-        """使用原文档属性补齐数据库与已有索引，空字段不清除旧值。"""
+    async def _update_source_metadata(
+        self, sha256: str, result: ParseResult, *, update_page_count: bool = True
+    ) -> dict[str, str | None] | None:
+        """补齐源属性，已有索引和新发布的正文共用合并后的标题与作者。"""
         values = metadata_to_doclib(result.middle_json.metadata)
-        await self.db.execute(
-            "UPDATE docs SET title=COALESCE(?,title), author=COALESCE(?,author), "
-            "subject=COALESCE(?,subject), keywords=COALESCE(?,keywords), language=COALESCE(?,language), "
-            "updated_at=? WHERE sha256=?",
-            (values["title"], values["author"], values["subject"], values["keywords"], values["language"], _now_ms(), sha256),
-        )
-        await self.db.execute(
-            "UPDATE fts_contents SET title=COALESCE((SELECT title FROM docs WHERE sha256=?),''), "
-            "author=COALESCE((SELECT author FROM docs WHERE sha256=?),'') WHERE sha256=?",
-            (sha256, sha256, sha256),
-        )
-        if (
-            update_page_count
-            and result.derived_pdf_bytes is None
-            and result.middle_json.metadata.file_suffix == "pdf"
-            and values["page_count"] is not None
-        ):
-            await self.db.execute(
-                "UPDATE docs SET page_count=? WHERE sha256=? AND (page_count IS NULL OR page_count < ?)",
-                (values["page_count"], sha256, values["page_count"]),
+        doc: dict[str, str | None] | None = None
+
+        async def update(conn: aiosqlite.Connection) -> None:
+            """在同一写事务内读取合并值，避免并发解析用旧快照覆盖索引。"""
+            nonlocal doc
+            await conn.execute(
+                "UPDATE docs SET title=COALESCE(?,title), author=COALESCE(?,author), "
+                "subject=COALESCE(?,subject), keywords=COALESCE(?,keywords), language=COALESCE(?,language), "
+                "updated_at=? WHERE sha256=?",
+                (
+                    values["title"],
+                    values["author"],
+                    values["subject"],
+                    values["keywords"],
+                    values["language"],
+                    _now_ms(),
+                    sha256,
+                ),
             )
+            cursor = await conn.execute("SELECT title, author FROM docs WHERE sha256=?", (sha256,))
+            row = await cursor.fetchone()
+            doc = dict(row) if row else None
+            if doc is None:
+                return
+            await conn.execute(
+                *self.fts.metadata_update_statement(sha256, title=doc["title"] or "", author=doc["author"] or "")
+            )
+            if (
+                update_page_count
+                and result.derived_pdf_bytes is None
+                and result.middle_json.metadata.file_suffix == "pdf"
+                and values["page_count"] is not None
+            ):
+                await conn.execute(
+                    "UPDATE docs SET page_count=? WHERE sha256=? AND (page_count IS NULL OR page_count < ?)",
+                    (values["page_count"], sha256, values["page_count"]),
+                )
+
+        await self.db.execute_atomic([], before=update)
+        return doc
 
     async def _maybe_update_docs_meta(self, sha256: str, tier: Tier) -> None:
         """按档位更新文档元数据标记并清理已恢复的错误。"""
@@ -830,23 +850,28 @@ def _remap_api_result_pages_to_page_range(result: ParseResult, page_range: str) 
         )
     from docvortex.document.pdf.layout import LAYOUT_EXTENSION, remap_layout_geometry
 
+    from ...backend.postprocess.inline_images import remap_inline_image_anchors
+    from ...integrations.source_geometry import SOURCE_TRANSFORMS, remap_source_transforms
+
     page_index_map = [page_no - 1 for page_no in requested_page_numbers]
     extensions = result.middle_json.extensions
-    geometry = None
-    if LAYOUT_EXTENSION in extensions:
-        try:
-            geometry = remap_layout_geometry(extensions[LAYOUT_EXTENSION], page_index_map)
-        except (ValueError, TypeError, KeyError) as exc:
-            raise ParseFailure(
-                "parse_page_remap_failed",
-                f"Cannot remap PDF layout geometry for page_range={page_range}: {exc}",
-            ) from exc
+    updates = {}
+    try:
+        if LAYOUT_EXTENSION in extensions:
+            updates[LAYOUT_EXTENSION] = remap_layout_geometry(extensions[LAYOUT_EXTENSION], page_index_map)
+        if SOURCE_TRANSFORMS in extensions:
+            updates[SOURCE_TRANSFORMS] = remap_source_transforms(extensions[SOURCE_TRANSFORMS], page_index_map)
+    except (ValueError, TypeError, KeyError) as exc:
+        raise ParseFailure(
+            "parse_page_remap_failed",
+            f"Cannot remap PDF layout geometry for page_range={page_range}: {exc}",
+        ) from exc
 
     # 所有可能失败的映射先完成，避免异常时正文与几何只更新一部分。
     for page, page_idx in zip(result.pages, page_index_map, strict=True):
+        remap_inline_image_anchors(page, page_idx)
         page.page_idx = page_idx
-    if geometry is not None:
-        extensions[LAYOUT_EXTENSION] = geometry
+    extensions.update(updates)
 
 
 def _local_parse_server_url(mode: str, health: object) -> str | None:

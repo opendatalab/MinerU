@@ -2,7 +2,8 @@
 
 from docvortex.image import gray_image, resize_image
 from PIL import Image
-from ....ocr.image import resize_text_recognition_image
+from ....ocr.batching import prepare_batches
+from ....ocr.image import recognition_batches, resize_text_recognition_batch, resize_text_recognition_image
 import numpy as np
 import math
 import time
@@ -13,6 +14,7 @@ from ..base_ocr_v20 import BaseOCRV20
 from . import pytorchocr_utility as utility
 from ..modeling.backbones.rec_hgnet import ConvBNAct
 from ..postprocess import build_post_process
+from ..postprocess.rec_postprocess import CTCLabelDecode
 
 
 class TextRecognizer(BaseOCRV20):
@@ -284,18 +286,38 @@ class TextRecognizer(BaseOCRV20):
 
         return img
 
-    def __call__(self, img_list, tqdm_enable=False, tqdm_desc="OCR-rec Predict", tqdm_progress_bar=None):
+    def __call__(
+        self,
+        img_list: list[np.ndarray],
+        tqdm_enable: bool = False,
+        tqdm_desc: str = "OCR-rec Predict",
+        tqdm_progress_bar: tqdm | None = None,
+        *,
+        split_wide_batches: bool = False,
+    ) -> tuple[list[tuple[str, float]], float]:
+        """按批推理并恢复输入顺序，正文识别可独立拆出补零过多的短行。"""
         img_num = len(img_list)
-        # Calculate the aspect ratio of all text bars
-        width_list = []
-        for img in img_list:
-            width_list.append(img.shape[1] / float(img.shape[0]))
-        # Sorting can speed up the recognition process
-        indices = np.argsort(np.array(width_list))
-
-        # rec_res = []
-        rec_res = [['', 0.0]] * img_num
-        batch_num = self.rec_batch_num
+        width_list = [img.shape[1] / float(img.shape[0]) for img in img_list]
+        batches = recognition_batches(
+            width_list,
+            self.rec_batch_num,
+            split_wide_batches=split_wide_batches,
+            image_shape=tuple(self.rec_image_shape),
+            min_width=self.limited_min_width,
+            max_width=self.limited_max_width,
+        )
+        rec_res = [("", 0.0)] * img_num
+        # 只在 v6 的原始 CTC 输出路径延迟回读。
+        head = getattr(self.net, "head", None)
+        device_type = str(self.device).partition(":")[0]
+        defer_ctc = (
+            self.rec_algorithm == "CRNN"
+            and device_type in {"cuda", "mps"}
+            and isinstance(self.postprocess_op, CTCLabelDecode)
+            and getattr(head, "use_light_svtr_head", False)
+            and not head.training
+        )
+        pending = []
         elapse = 0
         # tqdm_progress_bar 由上层复用时，不再创建内部 OCR-rec 进度条。
         pbar = tqdm_progress_bar
@@ -304,57 +326,69 @@ class TextRecognizer(BaseOCRV20):
             pbar = tqdm(total=img_num, desc=tqdm_desc, disable=not tqdm_enable)
             should_close_pbar = True
 
-        try:
-            index = 0
-            for beg_img_no in range(0, img_num, batch_num):
-                end_img_no = min(img_num, beg_img_no + batch_num)
-                norm_img_batch = []
-                max_wh_ratio = width_list[indices[end_img_no - 1]]
-                for ino in range(beg_img_no, end_img_no):
-                    if self.rec_algorithm == "SAR":
-                        norm_img, _, _, valid_ratio = self.resize_norm_img_sar(
-                            img_list[indices[ino]], self.rec_image_shape)
-                        norm_img = norm_img[np.newaxis, :]
-                        valid_ratio = np.expand_dims(valid_ratio, axis=0)
-                        valid_ratios = []
-                        valid_ratios.append(valid_ratio)
-                        norm_img_batch.append(norm_img)
+        def prepare(rows: np.ndarray) -> np.ndarray:
+            """标准 CTC 行图共享批缓冲，特殊识别器仍按各自的变换处理。"""
+            return resize_text_recognition_batch(
+                [img_list[i] for i in rows],
+                width_list[rows[-1]],
+                tuple(self.rec_image_shape),
+                self.limited_min_width,
+                self.limited_max_width,
+            )
 
-                    elif self.rec_algorithm == "SVTR":
-                        norm_img = self.resize_norm_img_svtr(img_list[indices[ino]],
-                                                             self.rec_image_shape)
-                        norm_img = norm_img[np.newaxis, :]
-                        norm_img_batch.append(norm_img)
-                    elif self.rec_algorithm == "SRN":
-                        norm_img = self.process_image_srn(img_list[indices[ino]],
-                                                          self.rec_image_shape, 8,
-                                                          self.max_text_length)
-                        encoder_word_pos_list = []
-                        gsrm_word_pos_list = []
-                        gsrm_slf_attn_bias1_list = []
-                        gsrm_slf_attn_bias2_list = []
-                        encoder_word_pos_list.append(norm_img[1])
-                        gsrm_word_pos_list.append(norm_img[2])
-                        gsrm_slf_attn_bias1_list.append(norm_img[3])
-                        gsrm_slf_attn_bias2_list.append(norm_img[4])
-                        norm_img_batch.append(norm_img[0])
-                    elif self.rec_algorithm == "CAN":
-                        norm_img = self.norm_img_can(img_list[indices[ino]],
-                                                     max_wh_ratio)
-                        norm_img = norm_img[np.newaxis, :]
-                        norm_img_batch.append(norm_img)
-                        norm_image_mask = np.ones(norm_img.shape, dtype='float32')
-                        word_label = np.ones([1, 36], dtype='int64')
-                        norm_img_mask_batch = []
-                        word_label_list = []
-                        norm_img_mask_batch.append(norm_image_mask)
-                        word_label_list.append(word_label)
-                    else:
-                        norm_img = self.resize_norm_img(img_list[indices[ino]],
-                                                        max_wh_ratio)
-                        norm_img = norm_img[np.newaxis, :]
-                        norm_img_batch.append(norm_img)
-                norm_img_batch = np.ascontiguousarray(np.concatenate(norm_img_batch))
+        prepared = prepare_batches(batches, prepare, prefetch=defer_ctc)
+        try:
+            for batch_no, batch_indices in enumerate(batches, 1):
+                max_wh_ratio = width_list[batch_indices[-1]]
+                if self.rec_algorithm == "CRNN":
+                    norm_img_batch = next(prepared)
+                else:
+                    norm_img_batch = []
+                    for ino in batch_indices:
+                        if self.rec_algorithm == "SAR":
+                            norm_img, _, _, valid_ratio = self.resize_norm_img_sar(
+                                img_list[ino], self.rec_image_shape)
+                            norm_img = norm_img[np.newaxis, :]
+                            valid_ratio = np.expand_dims(valid_ratio, axis=0)
+                            valid_ratios = []
+                            valid_ratios.append(valid_ratio)
+                            norm_img_batch.append(norm_img)
+
+                        elif self.rec_algorithm == "SVTR":
+                            norm_img = self.resize_norm_img_svtr(img_list[ino],
+                                                                 self.rec_image_shape)
+                            norm_img = norm_img[np.newaxis, :]
+                            norm_img_batch.append(norm_img)
+                        elif self.rec_algorithm == "SRN":
+                            norm_img = self.process_image_srn(img_list[ino],
+                                                              self.rec_image_shape, 8,
+                                                              self.max_text_length)
+                            encoder_word_pos_list = []
+                            gsrm_word_pos_list = []
+                            gsrm_slf_attn_bias1_list = []
+                            gsrm_slf_attn_bias2_list = []
+                            encoder_word_pos_list.append(norm_img[1])
+                            gsrm_word_pos_list.append(norm_img[2])
+                            gsrm_slf_attn_bias1_list.append(norm_img[3])
+                            gsrm_slf_attn_bias2_list.append(norm_img[4])
+                            norm_img_batch.append(norm_img[0])
+                        elif self.rec_algorithm == "CAN":
+                            norm_img = self.norm_img_can(img_list[ino],
+                                                         max_wh_ratio)
+                            norm_img = norm_img[np.newaxis, :]
+                            norm_img_batch.append(norm_img)
+                            norm_image_mask = np.ones(norm_img.shape, dtype='float32')
+                            word_label = np.ones([1, 36], dtype='int64')
+                            norm_img_mask_batch = []
+                            word_label_list = []
+                            norm_img_mask_batch.append(norm_image_mask)
+                            word_label_list.append(word_label)
+                        else:
+                            norm_img = self.resize_norm_img(img_list[ino],
+                                                            max_wh_ratio)
+                            norm_img = norm_img[np.newaxis, :]
+                            norm_img_batch.append(norm_img)
+                    norm_img_batch = np.ascontiguousarray(np.concatenate(norm_img_batch))
 
                 if self.rec_algorithm == "SRN":
                     starttime = time.time()
@@ -422,22 +456,29 @@ class TextRecognizer(BaseOCRV20):
 
                     with torch.inference_mode():
                         inp = torch.from_numpy(norm_img_batch)
-                        inp = inp.to(self.device)
+                        inp = inp.to(self.device, non_blocking=defer_ctc)
                         inp = self._to_inference_dtype(inp)
                         preds = self.net(inp)
 
                 with torch.inference_mode():
-                    rec_result = self.postprocess_op(preds)
-
-                for rno in range(len(rec_result)):
-                    rec_res[indices[beg_img_no + rno]] = rec_result[rno]
+                    if defer_ctc:
+                        pending.append((batch_indices, *self.postprocess_op.reduce_logits(preds["ctc_logits"])))
+                        del preds
+                        if len(pending) == 4 or batch_no == len(batches):
+                            for rows, probs, ids in pending:
+                                scores = probs.float().cpu().numpy()
+                                results = self.postprocess_op.decode(ids.cpu().numpy(), scores, is_remove_duplicate=True)
+                                for row, result in zip(rows, results, strict=True):
+                                    rec_res[row] = result
+                                pbar.update(len(rows))
+                            pending.clear()
+                    else:
+                        for row, result in zip(batch_indices, self.postprocess_op(preds)):
+                            rec_res[row] = result
+                        pbar.update(len(batch_indices))
                 elapse += time.time() - starttime
-
-                # 更新进度条，每次增加batch_size，但要注意最后一个batch可能不足batch_size
-                current_batch_size = min(batch_num, img_num - index * batch_num)
-                index += 1
-                pbar.update(current_batch_size)
         finally:
+            prepared.close()
             if should_close_pbar:
                 pbar.close()
 

@@ -14,9 +14,9 @@ global.document = {
 // 使用产品词典和真实语言解析器；默认中文以保留既有行为断言。
 Object.defineProperty(globalThis, "navigator", { value: { languages: ["zh-CN"] }, configurable: true });
 global.window = { __mineruI18n: vm.runInThisContext(fs.readFileSync(
-    path.join(__dirname, "../../mineru/resources/gradio_i18n.js"), "utf8"
+    path.join(__dirname, "../../webui/mineru_webui/resources/gradio_i18n.js"), "utf8"
 ))(JSON.parse(fs.readFileSync(0, "utf8"))) };
-const reduce = vm.runInThisContext(fs.readFileSync(path.join(__dirname, "../../mineru/resources/gradio_download.js"), "utf8"));
+const reduce = vm.runInThisContext(fs.readFileSync(path.join(__dirname, "../../webui/mineru_webui/resources/gradio_download.js"), "utf8"));
 const formats = [["markdown", "Markdown"], ["json", "JSON"], ["html", "HTML"], ["docx", "DOCX"], ["latex", "LaTeX"], ["epub", "EPUB"], ["pdf", "PDF"]];
 // 调用实际产品脚本，保持 DOM 替身只负责记录下载行为。
 const step = (action, format = "", ...args) => reduce(action, formats, format, formats.find(([name]) => name === format)?.[1], ...args);

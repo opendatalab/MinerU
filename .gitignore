@@ -1,6 +1,7 @@
 *.tar
 *.tar.gz
 *.zip
+!mineru/model/data/plus_m.zip
 venv*/
 envs/
 slurm_logs/
@@ -20,10 +21,10 @@ debug/
 *.egg-info/
 build/
 # PDF.js 的浏览器发行资源必须随源码提交。
-!mineru/resources/pdf_preview/vendor/pdfjs/legacy/build/
-mineru/resources/pdf_preview/vendor/pdfjs/legacy/build/*
-!mineru/resources/pdf_preview/vendor/pdfjs/legacy/build/pdf.min.mjs
-!mineru/resources/pdf_preview/vendor/pdfjs/legacy/build/pdf.worker.min.mjs
+!webui/mineru_webui/resources/pdf_preview/vendor/pdfjs/legacy/build/
+webui/mineru_webui/resources/pdf_preview/vendor/pdfjs/legacy/build/*
+!webui/mineru_webui/resources/pdf_preview/vendor/pdfjs/legacy/build/pdf.min.mjs
+!webui/mineru_webui/resources/pdf_preview/vendor/pdfjs/legacy/build/pdf.worker.min.mjs
 dist/
 *.egg
 
@@ -72,3 +73,6 @@ htmlcov/
 
 # Playwright 浏览器验证产生的临时快照与日志
 .playwright-cli/
+
+# MathJax 的输出组件不是构建缓存。
+!webui/mineru_webui/resources/render/mathjax/output/

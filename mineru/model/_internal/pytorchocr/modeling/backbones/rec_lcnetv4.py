@@ -132,6 +132,11 @@ class PPLCNetV4ConvLayer(nn.Module):
         return hidden_states
 
 
+def _column_mask(x: torch.Tensor, valid_width: int) -> torch.Tensor:
+    """为同一分辨率的卷积共享一行掩码，隔离右侧为对齐而增加的列。"""
+    return (torch.arange(x.shape[-1], device=x.device) < valid_width).to(x.dtype)
+
+
 class PPLCNetV4SqueezeExcitationModule(nn.Module):
     """PP-LCNetV4 的 SE 模块，保留 `convolutions.0/2` 权重命名。"""
 
@@ -148,9 +153,12 @@ class PPLCNetV4SqueezeExcitationModule(nn.Module):
             ]
         )
 
-    def forward(self, hidden_states):
+    def forward(self, hidden_states: torch.Tensor, valid_width: int | None = None) -> torch.Tensor:
         """根据通道注意力缩放输入特征。"""
         residual = hidden_states
+        if valid_width is not None:
+            # SE 的均值分母必须是原图特征面积，补零仍会改变通道权重。
+            hidden_states = hidden_states[..., :valid_width].contiguous()
         hidden_states = self.avg_pool(hidden_states)
         for layer in self.convolutions:
             hidden_states = layer(hidden_states)
@@ -171,15 +179,22 @@ class PPLCNetV4LargeStem(nn.Module):
         self.pad = nn.ZeroPad2d((0, 1, 0, 1))
         self.pool = nn.MaxPool2d(kernel_size=2, stride=1, ceil_mode=True)
 
-    def forward(self, pixel_values):
+    def forward(self, pixel_values: torch.Tensor, valid_width: int | None = None) -> torch.Tensor:
         """执行分支 stem 的 pad、pool 和 concat 流程。"""
         embedding = self.stem1(pixel_values)
+        if valid_width is not None:
+            mask = _column_mask(embedding, (valid_width + 1) // 2)
+            embedding = embedding * mask
         embedding = self.pad(embedding)
         emb_stem_2a = self.stem2a(embedding)
+        if valid_width is not None:
+            emb_stem_2a = emb_stem_2a * mask
         emb_stem_2a = self.pad(emb_stem_2a)
         emb_stem_2a = self.stem2b(emb_stem_2a)
         pooled_emb = self.pool(embedding)
         embedding = torch.cat([pooled_emb, emb_stem_2a], dim=1)
+        if valid_width is not None:
+            embedding = embedding * mask
         embedding = self.stem3(embedding)
         embedding = self.stem4(embedding)
         return embedding
@@ -239,10 +254,18 @@ class PPLCNetV4DepthwiseSeparableConvLayer(nn.Module):
             activation=None,
         )
 
-    def forward(self, hidden_states):
+    def forward(
+        self, hidden_states: torch.Tensor, mask: torch.Tensor | None = None, valid_width: int | None = None
+    ) -> torch.Tensor:
         """执行 token mixing、channel mixing 和可选残差连接。"""
+        if mask is not None:
+            # 上一层的偏置可使补零区非零，每次空间卷积前都要重新隔离。
+            hidden_states = hidden_states * mask
         hidden_states = self.token_conv(hidden_states)
-        hidden_states = self.token_squeeze_excitation(hidden_states)
+        if valid_width is not None and isinstance(self.token_squeeze_excitation, PPLCNetV4SqueezeExcitationModule):
+            hidden_states = self.token_squeeze_excitation(hidden_states, valid_width)
+        else:
+            hidden_states = self.token_squeeze_excitation(hidden_states)
         residual = hidden_states
         hidden_states = self.channel_conv1(hidden_states)
         hidden_states = self.channel_act_fn(hidden_states)
@@ -270,10 +293,12 @@ class PPLCNetV4Block(nn.Module):
                 )
             )
 
-    def forward(self, hidden_states):
+    def forward(
+        self, hidden_states: torch.Tensor, mask: torch.Tensor | None = None, valid_width: int | None = None
+    ) -> torch.Tensor:
         """顺序执行当前 stage 的所有 block。"""
         for block in self.blocks:
-            hidden_states = block(hidden_states)
+            hidden_states = block(hidden_states, mask, valid_width)
         return hidden_states
 
 
@@ -286,13 +311,22 @@ class PPLCNetV4Encoder(nn.Module):
         self.convolution = PPLCNetV4LargeStem(stem_channels)
         self.blocks = nn.ModuleList([PPLCNetV4Block(stage_configs) for stage_configs in block_configs])
 
-    def forward(self, pixel_values):
+    def forward(self, pixel_values: torch.Tensor, valid_width: int | None = None) -> list[torch.Tensor]:
         """返回四个 stage 的输出特征，供 det/rec 上层按需使用。"""
-        hidden_states = self.convolution(pixel_values)
+        if valid_width is None:
+            hidden_states = self.convolution(pixel_values)
+            mask = None
+        else:
+            hidden_states = self.convolution(pixel_values, valid_width)
+            # Rec 的两次横向下采样均在 stem，后续四级保持相同宽度。
+            valid_width = (valid_width + 3) // 4
+            mask = _column_mask(hidden_states, valid_width)
         feature_maps = []
         for block in self.blocks:
-            hidden_states = block(hidden_states)
+            hidden_states = block(hidden_states, mask, valid_width)
             feature_maps.append(hidden_states)
+        if valid_width is not None:
+            feature_maps[-1] = hidden_states[..., :valid_width].contiguous()
         return feature_maps
 
 
@@ -303,6 +337,7 @@ class PPLCNetV4(nn.Module):
         """按 det/rec 模式选择 v6 的固定网络配置。"""
         super().__init__()
         self.det = det
+        self.is_small_rec = not det and model_size == "small"
         if in_channels != 3:
             raise ValueError(f"PPLCNetV4 only supports 3 input channels, got {in_channels}.")
         config_dict = NET_CONFIG_DET if det else NET_CONFIG_REC
@@ -316,7 +351,15 @@ class PPLCNetV4(nn.Module):
 
     def forward(self, x):
         """det 返回四级特征列表，rec 返回高度池化后的识别特征。"""
-        feature_maps = self.encoder(x)
+        # 仅对 MPS 半精度 Small Rec 合并卷积形状，池化和识别头仍使用原始宽度。
+        if (
+            self.is_small_rec and not self.training and x.device.type == "mps" and x.dtype == torch.float16
+            and x.shape[2] == 48 and x.shape[3] % 64
+        ):
+            width = x.shape[3]
+            feature_maps = self.encoder(F.pad(x, (0, -width % 64)), width)
+        else:
+            feature_maps = self.encoder(x)
         if self.det:
             return feature_maps
         x = feature_maps[-1]

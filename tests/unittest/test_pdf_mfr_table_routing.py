@@ -29,6 +29,54 @@ def _formula(bbox: list[float], label: str = "inline_formula") -> dict[str, Any]
 
 
 @pytest.mark.parametrize("angle", [0, 90, 180, 270])
+def test_basic_table_small_formula_boundaries(angle: int) -> None:
+    """按页短边判断长边上限，保护高分小符号、长公式、行间公式和表外框。"""
+    table = {"type": "table", "bbox": [0.1, 0.1, 0.9, 0.9], "angle": angle}
+    small = {**_formula([300, 300, 335, 320]), "score": 0.899}
+    retained = [
+        _formula([300, 300, 323, 328]),
+        {**small, "bbox": [300, 300, 336, 320]},
+        {**small, "bbox": [300, 300, 320, 336]},
+        {**small, "label": "display_formula"},
+        {**small, "bbox": [80, 300, 110, 320]},
+    ]
+    formulas = [small, {**small, "bbox": [300, 300, 320, 335]}, *retained]
+    original = deepcopy(formulas)
+    assert stage_tables._filter_small_table_formulas(formulas, [table], (1000, 1600)) == retained
+    assert stage_tables._filter_small_table_formulas(formulas, [table], (1600, 1000)) == retained
+    assert formulas == original
+
+
+@pytest.mark.parametrize("parse_mode", ["txt", "ocr"])
+def test_small_table_formula_goes_to_ocr_without_mask_or_mfr(monkeypatch: pytest.MonkeyPatch, parse_mode: str) -> None:
+    """全部被过滤时不加载 MFR，表格 OCR 可读取原图，正文也不再收到遮罩或公式。"""
+    from mineru.model.table import selection
+
+    layout = [[{**_formula([40, 40, 47, 45]), "score": 0.8}]]
+    blocks = [[{"type": "table", "bbox": [0.1, 0.1, 0.9, 0.9]}]]
+    box = [[20, 20], [27, 20], [27, 25], [20, 25]]
+    table_ocr = MagicMock(return_value=[[[box, ("P,T", 0.99)]]])
+    context = SimpleNamespace(table_ocr_model=SimpleNamespace(ocr=table_ocr))
+    recognize = MagicMock(return_value="<table><tr><td>P,T</td></tr></table>")
+    det = MagicMock(return_value=[[]])
+    fill = MagicMock(return_value=blocks)
+    monkeypatch.setattr(selection, "recognize_table", recognize)
+    monkeypatch.setattr(stage_ocr, "_ocr_det", det)
+    monkeypatch.setattr(stage_ocr, "_apply_ocr_rec_results", MagicMock())
+    monkeypatch.setattr(stage_text_content, "_fill_window_block_content_and_lines", fill)
+    with Image.new("RGB", (200, 200), "white") as image:
+        image.paste("black", (40, 40, 47, 45))
+        window._process_text_and_formulas(
+            [{"img_pil": image, "scale": 1.0}], [MagicMock()], blocks, parse_mode, "medium", context, layout
+        )
+    assert not table_ocr.call_args.args[0][20:25, 20:27].any()
+    assert [token[1] for token in recognize.call_args.args[2]] == ["P,T"]
+    assert not recognize.call_args.args[3]
+    assert det.call_args.args[3] == fill.call_args.args[3] == [[]]
+    assert layout[0][0]["bbox"] == [40, 40, 47, 45]
+
+
+@pytest.mark.parametrize("angle", [0, 90, 180, 270])
 @pytest.mark.parametrize("table_bbox", [[0.1, 0.2, 0.9, 0.8], [10, 40, 90, 160]])
 def test_final_table_geometry_preserves_external_formulas_and_inputs(angle: int, table_bbox: list[float]) -> None:
     """旋转不改变页面坐标；保留正文、表题、表注及中心位于表外的交叠框。"""
@@ -81,8 +129,9 @@ def test_window_mfr_routing_and_original_ocr_masks(
     parse_mode: str,
     content: str,
 ) -> None:
-    """验证档位路由、空 VLM 结果与原始 OCR 遮罩；Basic 规则清理由已有测试覆盖。"""
-    layout = [[_formula([20, 20, 30, 30]), _formula([1, 1, 5, 5]), _formula([40, 40, 50, 50], "display_formula")]]
+    """仅 Basic 待识别表内的小框退出 MFR 和 OCR 遮罩，其他路径保留原始遮罩。"""
+    small = {**_formula([12, 12, 15, 15]), "score": 0.8}
+    layout = [[_formula([20, 20, 30, 30]), _formula([1, 1, 5, 5]), _formula([40, 40, 50, 50], "display_formula"), small]]
     blocks = [[{"type": "table", "bbox": [0.1, 0.1, 0.9, 0.9], "content": content}]]
     original = deepcopy(layout)
     mfr = MagicMock(side_effect=lambda inputs, *_args, **_kwargs: deepcopy(inputs))
@@ -110,14 +159,19 @@ def test_window_mfr_routing_and_original_ocr_masks(
             layout,
             recognized_inline_formulas=[[layout[0][1]]] if effort != "medium" and parse_mode == "txt" else None,
         )
+    expected = _build_formula_inputs(layout)
+    if enabled and not content:
+        expected[0].pop()
     if enabled:
-        assert mfr.call_args.args[0] == _build_formula_inputs(layout)
+        assert mfr.call_args.args[0] == expected
         assert mfr.call_args.kwargs["interline_enable"] is (effort == "medium")
     else:
         mfr.assert_not_called()
-    assert det.call_args.args[3] == _build_formula_inputs(layout)
+    assert det.call_args.args[3] == expected
     assert layout == original
-    expected_inline = [layout[0][:2]] if effort == "medium" or parse_mode == "ocr" else [[layout[0][1]]]
+    expected_inline = [[f for f in expected[0] if f["label"] == "inline_formula"]]
+    if not enabled and parse_mode == "txt":
+        expected_inline = [[layout[0][1]]]
     assert fill.call_args.args[3] == expected_inline
 
 

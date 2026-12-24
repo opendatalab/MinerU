@@ -61,9 +61,9 @@ def local_models(monkeypatch: pytest.MonkeyPatch) -> list[_Atom]:
     def create(model_name: str, **options: Any) -> _Atom:
         """表格模型像生产构造器一样借用不同配置的 OCR，形成真实二级依赖。"""
         dependency = None
-        if model_name == "wireless_table":
+        if model_name in ("lynxtsr", "wired_table", "table_ori_cls"):
             dependency = hybrid.AtomModelSingleton().get_atom_model(
-                "ocr", small_backend=options["small_backend"], device=options["device"], det_db_unclip_ratio=1.6
+                "table_ocr", small_backend=options["small_backend"], device=options["device"], lang="ch"
             )
         model = _Atom(model_name, dependency)
         created.append(model)
@@ -80,15 +80,17 @@ def test_shared_context_keeps_cached_properties_until_last_owner(local_models: l
     with _owned(first):
         context = manager.get_model()
         formula = context.mfr_model
-        table = context.wireless_table_model
+        table = context.lynx_table_model
+        assert context.table_ocr_model is table.dependency
+        assert context.table_ocr_model is not context.ocr_model
     with _owned(second):
         shared = manager.get_model()
         assert shared is context
         assert shared.mfr_model is formula
-        assert shared.wireless_table_model is table
+        assert shared.lynx_table_model is table
     release_runtime_owner(first)
     assert shared.mfr_model is formula
-    assert shared.wireless_table_model.dependency is table.dependency
+    assert shared.lynx_table_model.dependency is table.dependency
     assert len(local_models) == 5
     assert len(hybrid.AtomModelSingleton._models) == 5
     release_runtime_owner(second)
@@ -105,15 +107,15 @@ def test_config_writeback_reuses_context_and_preserves_dependencies(
     monkeypatch.setattr(get_config().model, "onnx_device", "auto")
     with _owned(first):
         left = manager.get_model()
-        table = left.wireless_table_model
+        table = left.lynx_table_model
     monkeypatch.setattr(get_config().model, "onnx_device", "cpu")
     with _owned(second):
         right = manager.get_model()
         assert right is left
         assert right.ocr_model is left.ocr_model
-        assert right.wireless_table_model is table
+        assert right.lynx_table_model is table
     release_runtime_owner(first)
-    assert right.wireless_table_model.dependency is table.dependency
+    assert right.lynx_table_model.dependency is table.dependency
     assert len(local_models) == 4
     assert len(hybrid.AtomModelSingleton._models) == 4
     release_runtime_owner(second)
@@ -121,9 +123,7 @@ def test_config_writeback_reuses_context_and_preserves_dependencies(
     assert not hybrid.AtomModelSingleton._models
 
 
-def test_explicit_model_override_releases_only_its_owner(
-    local_models: list[_Atom], monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_explicit_model_override_releases_only_its_owner(local_models: list[_Atom], monkeypatch: pytest.MonkeyPatch) -> None:
     """显式 Torch 模型与默认 ONNX 上下文各自按所有权释放，配置变化不切换默认上下文。"""
     first, second = RuntimeOwner(), RuntimeOwner()
     manager = hybrid.HybridLocalModelContextSingleton()

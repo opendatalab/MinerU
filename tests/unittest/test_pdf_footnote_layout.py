@@ -19,7 +19,7 @@ from mineru.backend.analysis.pdf import ocr, window
 from mineru.backend.analysis.pdf.layout import _build_vl_style_layout_blocks
 from mineru.backend.analysis.pdf.normalization import _normalize_pdf_model_list
 from mineru.backend.postprocess.document import build_middle_json
-from mineru.model.layout.pp_doclayout_v2_base import PPDocLayoutV2PostProcessor
+from mineru.model.layout.pp_doclayout_v4_base import PPDocLayoutV4PostProcessor
 from mineru.parser.base import ParseResult
 from mineru.types import ModelJson
 
@@ -48,7 +48,7 @@ def test_real_footnote_survives_recognition_and_native_fill(
         """在真实渲染页面上复放原始检测框，其余窗口阶段继续使用生产实现。"""
         image = document.render_page(0, scale=fixture["scale"]).pil_image
         assert list(image.size) == fixture["render_size"]
-        layout = PPDocLayoutV2PostProcessor._apply_layout_post_process(
+        layout = PPDocLayoutV4PostProcessor._apply_layout_post_process(
             fixture["raw_layout"]["torch"],
             image_size=image.size[::-1],
         )
@@ -101,8 +101,11 @@ def test_real_footnote_survives_recognition_and_native_fill(
         formulas: list[list[dict[str, Any]]],
         need_rec_img: bool,
         types: set[str],
+        *,
+        rescore_empty: bool,
     ) -> list[list[dict[str, Any]]]:
         """复放公式遮罩后的 OCR 框，确保改标修复也保留 OCR 所用公式位置。"""
+        assert not rescore_empty
         assert [item["bbox"] for item in formulas[0]] == [formula_bbox]
         assert len(blocks[0]) == 1 and blocks[0][0]["type"] == "page_footnote"
         return deepcopy(fixture["ocr_detection"])

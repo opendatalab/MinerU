@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import sys
 import time
@@ -39,6 +40,7 @@ from .parse_server_state import ParseServerHealth, ProbeResult
 from .base import AsyncDoclibInterface
 from .config_schema import validate_config_value
 from .core.db import DatabaseManager
+from .core.fts import FTS_SEP
 from .core.parse_artifacts import parse_batch_is_readable, parse_batch_json_path, parse_coverage, read_batch_plan
 from .remote_api import REMOTE_API_KEY_CONFIG, resolve_remote_api_key
 from .rows import (
@@ -656,6 +658,7 @@ class DoclibServer(AsyncDoclibInterface):
     ) -> SearchResponse:
         start_ms = _now_ms()
         await _record_telemetry_count(self.state, "search.request.count")
+        query = query.replace(FTS_SEP, " ")
         try:
             results, total = await self.state.search_svc.search(
                 query=query,
@@ -684,6 +687,7 @@ class DoclibServer(AsyncDoclibInterface):
         """返回完整有效匹配数，并按调用方指定的偏移量分页。"""
         start_ms = _now_ms()
         await _record_telemetry_count(self.state, "find.request.count")
+        query = query.replace(FTS_SEP, " ")
         try:
             results, total = await self.state.search_svc.search_filenames(
                 query=query,
@@ -833,15 +837,16 @@ class DoclibServer(AsyncDoclibInterface):
 
     async def _validate_config_set(self, key: str, value: str) -> None:
         validate_config_value(key, value)
+        # 校验大文件和等待下载锁可能耗时，避免阻塞其他请求和健康检查。
         if key == "parse_server.local.mode":
             if value == "managed":
                 tier = await get_managed_parse_server_tier(self.state.config_svc)
-                _ensure_managed_parse_server_tier_available(tier, key)
+                await asyncio.to_thread(_ensure_managed_parse_server_tier_available, tier, key)
             return
 
         if key == "parse_server.local.managed_tier":
             tier = _validate_managed_parse_server_tier(value, key)
-            _ensure_managed_parse_server_tier_available(tier, key)
+            await asyncio.to_thread(_ensure_managed_parse_server_tier_available, tier, key)
 
     @route("DELETE", "/configs/{key}", tags=("config",))
     async def unset_config(self, key: str) -> ConfigUnsetResponse:

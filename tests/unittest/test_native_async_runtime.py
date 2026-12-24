@@ -75,7 +75,7 @@ def compatible_vllm_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
 
     from mineru.model.vlm import engine_utils
 
-    versions = {"vllm": "0.29.0", "transformers": "5.23.0"}
+    versions = {"vllm": "0.35.0", "transformers": "5.25.1"}
     monkeypatch.setattr(
         engine_utils, "metadata", SimpleNamespace(version=versions.__getitem__, PackageNotFoundError=PackageNotFoundError)
     )

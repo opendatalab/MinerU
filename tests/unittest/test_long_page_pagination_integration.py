@@ -35,12 +35,13 @@ from mineru.doclib.services.cleanup_svc import CleanupService
 from mineru.doclib.services.config_svc import ConfigService
 from mineru.errors import InvalidRequestError, MineruError
 from mineru.integrations.docvortex import MinerUMetadata, with_mineru_metadata
-from mineru.kit.gradio.conversion import ConversionFailure, ConversionInput, ConversionRun, ConversionSuccess
-from mineru.kit.gradio.conversion_service import ConversionService
-from mineru.kit.gradio.sources import PreparedSource, prepare_source
+from mineru_webui.conversion import ConversionFailure, ConversionInput, ConversionRun, ConversionSuccess
+from mineru_webui.conversion_service import ConversionService
+from mineru_webui.sources import PreparedSource, prepare_source
 from mineru.parser import MinerUParser, ParseResult
 from mineru.parser.api_client import _V1APIError, _parse_result_from_zip_bytes
 from mineru.parser.pagination import (
+    PaginationPlan,
     disable_pdf_pagination,
     get_pagination_options,
     prepare_image_for_mineru,
@@ -64,6 +65,61 @@ def _image(height: int = 960) -> bytes:
             draw.text((10, y), f"Text row {y}", fill="blue")
         image.save(buffer, format="PNG")
         return buffer.getvalue()
+
+
+def _folded_image() -> bytes:
+    """不同底色标识四个窄折面，拆分后的每一面都超过纵向分页比例。"""
+    with Image.new("RGB", (1160, 640), "white") as image, BytesIO() as buffer:
+        draw = ImageDraw.Draw(image)
+        for i in range(4):
+            x = i * 290
+            draw.rectangle((x, 0, x + 289, 639), fill=(255, 255 - 8 * i, 255))
+            if i:
+                draw.line((x, 0, x, 639), fill="black", width=2)
+            for y in range(14, 620, 20):
+                draw.text((x + 20, y), f"Panel {i + 1} row {y}", fill="navy")
+        image.save(buffer, format="PNG")
+        return buffer.getvalue()
+
+
+def test_fold_plan_validation() -> None:
+    """远程横向计划按图宽校验，旧版计划始终按图高校验。"""
+    plan = {
+        "schema_version": 2,
+        "axis": "x",
+        "width_px": 1160,
+        "height_px": 640,
+        "cuts": [0, 290, 580, 870, 1160],
+        "source_sha256": "a" * 64,
+    }
+    assert PaginationPlan.from_json(json.dumps(plan)).translate("1") == "1-4"
+    for key, value in (("width_px", 640), ("axis", "y"), ("schema_version", 1)):
+        with pytest.raises(ValueError):
+            PaginationPlan.from_json(json.dumps({**plan, key: value}))
+
+
+def test_folded_image_preview_range_and_task(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """WebUI、SDK、API 压缩包使用相同横向计划，选页后不再次纵切。"""
+    path = tmp_path / "panels.png"
+    path.write_bytes(_folded_image())
+    preview = prepare_source(path, source_id="d" * 32, output_root=tmp_path)
+    assert preview.parse_path == preview.preview_pdf_path and preview.output_page_count == 4
+    parser = MinerUParser(tier="flash", parse_mode="txt")
+    result = parser.parse(path)
+    assert result.derived_pdf_bytes == preview.parse_path.read_bytes()
+    assert result.pagination_plan_json == (preview.root / "panels.pagination.json").read_text()
+    plan = json.loads(result.pagination_plan_json)
+    assert plan["axis"] == "x" and plan["cuts"][-1] == 1160
+    assert PaginationPlan.from_json(result.pagination_plan_json).translate("1") == "1-4"
+    selected = parser.parse(preview.parse_path, page_range="2-3")
+    assert [page.page_idx for page in selected.pages] == [1, 2]
+    assert selected.derived_pdf_bytes is None
+    archive = build_task_output(result, ["default"], tmp_path / "task")
+    received = _parse_result_from_zip_bytes(archive, include_images=False)
+    assert received.pagination_plan_json == result.pagination_plan_json
+    assert received.derived_pdf_bytes == result.derived_pdf_bytes
+    monkeypatch.setenv("MINERU_LONG_PAGE_PAGINATION", "off")
+    assert prepare_image_for_mineru(path.read_bytes()).output_page_count == 1
 
 
 def _pdf(*, mixed: bool = False, height: int = 960) -> bytes:
@@ -468,7 +524,7 @@ def test_gradio_caps_the_previewed_document(tmp_path: Path, ext: str) -> None:
 @pytest.mark.parametrize("selection", ["", "2"])
 def test_gradio_preview_uses_server_pagination(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, selection: str) -> None:
     """WebUI 关闭分页、V1 开启分页时，整本和局部选区都预览服务端实际解析的切片。"""
-    from mineru.kit.gradio.conversion_ui import build_conversion_receipt
+    from mineru_webui.conversion_ui import build_conversion_receipt
 
     path = tmp_path / "server-split.pdf"
     path.write_bytes(_pdf(mixed=bool(selection)))
@@ -553,13 +609,13 @@ def native_doclib(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("mineru.parser.parse", parse_native)
 
 
-@pytest.mark.parametrize("ext", ["png", "pdf"])
+@pytest.mark.parametrize("ext", ["png", "pdf", "fold.png"])
 def test_doclib_screenshots_stay_bound_to_batch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ext: str, native_doclib: None
 ) -> None:
     """通过真实队列和 SQLite 写出整本；模拟切点变化后逐字节核对第 2 页与块裁图。"""
     path = tmp_path / f"long.{ext}"
-    path.write_bytes(_image() if ext == "png" else _pdf())
+    path.write_bytes(_folded_image() if ext == "fold.png" else _image() if ext == "png" else _pdf())
 
     async def scenario() -> None:
         """保留旧批次并移走源文件，逐页核验真实定位器和清理结果。"""
@@ -958,7 +1014,7 @@ def _failed_image_browser_state(path: Path, receipt_json: str, *, node: str) -> 
     """
     result = subprocess.run(
         [node, "-e", script, str(path)],
-        cwd=Path(__file__).resolve().parents[2] / "mineru" / "resources",
+        cwd=Path(__file__).resolve().parents[2] / "webui" / "mineru_webui" / "resources",
         input=receipt_json,
         text=True,
         encoding="utf-8",
@@ -975,7 +1031,7 @@ def test_gradio_browser_page_metadata_uses_prepared_source(
     tmp_path: Path, name: str, pages: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """就绪回执绑定原上传身份，优先复用已知页数并传递准备错误。"""
-    from mineru.kit.gradio.document_io import LocalGradioDocumentIO
+    from mineru_webui.document_io import LocalGradioDocumentIO
     from test_kit_gradio_conversion import _application, _callback
 
     path = tmp_path / name
