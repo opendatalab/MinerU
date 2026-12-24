@@ -45,7 +45,8 @@ def test_docvortex_excludes_legacy_windows_runtime() -> None:
     assert docvortex.marker is None
     assert "0.8.13" not in docvortex.specifier
     assert "0.9.0" not in docvortex.specifier
-    assert "0.9.1" in docvortex.specifier
+    assert "0.9.1" not in docvortex.specifier
+    assert "0.9.2" in docvortex.specifier
 
 
 def test_webgpu_dependency_is_shared_by_all_platforms() -> None:

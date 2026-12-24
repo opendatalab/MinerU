@@ -65,6 +65,9 @@ class _MPSConv(nn.Module):
         self.kernel = conv.kernel_size[0]
         self.stride = conv.stride[0]
         self.padding = conv.padding[0]
+        self.pointwise = (
+            not self.depthwise and self.kernel == self.stride == 1 and self.padding == 0 and self.out_channels % 4 == 0
+        )
         weight = conv.weight.detach()
         bias = conv.bias.detach() if conv.bias is not None else weight.new_zeros(self.out_channels)
         if self.upsample:
@@ -93,7 +96,15 @@ class _MPSConv(nn.Module):
         scale = 2 if self.upsample else 1
         output = x.new_empty((batch, self.out_channels, rows * scale, cols * scale))
         groups = self.out_channels if self.depthwise or self.upsample else (self.out_channels + 3) // 4
-        kernel = _kernels().depthwise if self.depthwise else _kernels().convolution
+        # 通道平面和起始地址都能按 float4 对齐时才走向量内核。
+        if self.pointwise and rows * cols % 4 == 0 and x.storage_offset() % 4 == 0:
+            kernel = _kernels().pointwise
+            threads = (rows * cols // 4, batch * groups)
+            group_size = (32, 4)
+        else:
+            kernel = _kernels().depthwise if self.depthwise else _kernels().convolution
+            threads = (cols, rows, batch * groups)
+            group_size = (16, 4, 2)
         kernel(
             x.contiguous(),
             self.weight,
@@ -101,8 +112,8 @@ class _MPSConv(nn.Module):
             output,
             (height, width, channels, self.out_channels, k, stride, pad, int(self.upsample)),
             arg_casts="int32",
-            threads=(cols, rows, batch * groups),
-            group_size=(16, 4, 2),
+            threads=threads,
+            group_size=group_size,
         )
         return output
 

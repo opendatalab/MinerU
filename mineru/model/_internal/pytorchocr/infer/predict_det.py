@@ -1,6 +1,6 @@
 # Copyright (c) Opendatalab. All rights reserved.
 import sys
-from collections import defaultdict
+from contextlib import closing
 
 import numpy as np
 import time
@@ -9,7 +9,8 @@ from packaging.version import Version
 from tqdm import tqdm
 from ..base_ocr_v20 import BaseOCRV20
 from . import pytorchocr_utility as utility
-from ..data import create_operators, transform
+from ..data import create_operators
+from ....ocr.batching import detection_batches, prepare_batches
 from ..postprocess import build_post_process
 
 _DetItem = tuple[int, np.ndarray, np.ndarray, tuple[int, ...]]
@@ -33,12 +34,6 @@ class TextDetector(BaseOCRV20):
                 'mean': [0.485, 0.456, 0.406],
                 'scale': '1./255.',
                 'order': 'hwc'
-            }
-        }, {
-            'ToCHWImage': None
-        }, {
-            'KeepKeys': {
-                'keep_keys': ['image', 'shape']
             }
         }]
         postprocess_params = {}
@@ -116,7 +111,7 @@ class TextDetector(BaseOCRV20):
             print("unknown det_algorithm:{}".format(self.det_algorithm))
             sys.exit(0)
 
-        self.preprocess_op = create_operators(pre_process_list)
+        self.resize_op, self.normalize_op = create_operators(pre_process_list)
         self.postprocess_op = build_post_process(postprocess_params)
 
         self.weights_path = args.det_model_path
@@ -145,16 +140,10 @@ class TextDetector(BaseOCRV20):
 
     def _preprocess_det_image(self, img):
         """执行 OCR-det 单图预处理，并保留后处理需要的原始尺寸信息。"""
-        data = {'image': img}
-        data = transform(data, self.preprocess_op)
-        if data is None:
+        data = self.resize_op({"image": img})
+        if data is None or data["image"] is None:
             return None
-
-        img_processed, shape_list = data
-        if img_processed is None:
-            return None
-
-        return np.ascontiguousarray(img_processed), shape_list, img.shape
+        return self.normalize_op.to_chw(data["image"]), data["shape"], img.shape
 
     def _should_only_clip_det_res(self):
         if self.det_algorithm == "SAST" and getattr(self, "det_sast_polygon", False):
@@ -310,27 +299,25 @@ class TextDetector(BaseOCRV20):
 
         max_batch_size = max(1, int(max_batch_size))
         batch_results = [(None, 0)] * len(img_list)
-        grouped_items = defaultdict(list)
+
+        def prepare(indices: list[int]) -> list[_DetItem]:
+            """仅在 CPU 线程做缩放与归一化，原图索引用于回填和补检。"""
+            items = []
+            for index in indices:
+                data = self._preprocess_det_image(img_list[index])
+                if data is not None:
+                    items.append((index, *data))
+            return items
 
         try:
-            for index, img in enumerate(img_list):
-                preprocessed = self._preprocess_det_image(img)
-                if preprocessed is None:
-                    progress_bar.update(1)
-                    continue
-                img_processed, shape_list, ori_shape = preprocessed
-                grouped_items[img_processed.shape].append(
-                    (index, img_processed, shape_list, ori_shape)
-                )
-
-            for group_items in grouped_items.values():
-                for i in range(0, len(group_items), max_batch_size):
-                    batch_items = group_items[i:i + max_batch_size]
-                    group_results, _batch_elapse = self._batch_process_preprocessed(batch_items, recovered_boxes)
-                    for batch_item, batch_result in zip(batch_items, group_results):
-                        original_index = batch_item[0]
-                        batch_results[original_index] = batch_result
-                    progress_bar.update(len(batch_items))
+            groups = detection_batches(img_list, max_batch_size, self.resize_op.output_size)
+            prefetch = str(self.device).partition(":")[0] in {"cuda", "mps"}
+            with closing(prepare_batches(groups, prepare, prefetch=prefetch)) as prepared:
+                for indices, items in zip(groups, prepared, strict=True):
+                    results, _ = self._batch_process_preprocessed(items, recovered_boxes)
+                    for item, result in zip(items, results, strict=True):
+                        batch_results[item[0]] = result
+                    progress_bar.update(len(indices))
         finally:
             if should_close_progress:
                 progress_bar.close()
