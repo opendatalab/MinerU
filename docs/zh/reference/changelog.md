@@ -2,6 +2,52 @@
 
 本文档记录 MinerU 项目的版本更新历史、主要能力演进和重要兼容性变动。
 
+## 4.5.0
+
+### 扫描件、拍照文档和宽幅折页
+
+- **自动矫正页面。** OCR 默认校正页面旋转、倾斜和透视变形。对已经对齐的页面，MinerU 会检查边缘和版面特征，减少多余的矫正。WebUI 定位和 Doclib 截图会将识别区域映射回原页。
+- **按折面拆分宽图。** 自动分页识别出至少三个独立折面时，从左到右逐面解析。只有栏间留白或单条中缝时保留整页。对符合条件、未经矫正的单页宽图，Standard OCR 会从原图重新裁取小字区域，保留整页的阅读顺序。
+- **升级版面检测。** Torch 和 ONNX 均使用 PP-DocLayoutV4。Flash 处理原生 PDF 时，低置信度页面也使用新模型辅助判断版面和阅读顺序。Advanced 改进连续标题和列表识别，减少把列表误识别为表格的情况。
+
+### Basic 表格、公式与速度
+
+- **改善复杂表格识别。** 根据表格线和文字分布选择 UNet 或 LynxTSR，改进单元格文本、图片和公式的归属，减少外框干扰和换行处多余的软连字符。
+- **缩小模型包。** 默认公式模型换为 PP-FormulaNet Plus-M Lite。与 4.4 相比，Basic 小模型包缩小约一半，ONNX 约 433 MB，Torch 约 412 MB。新版按设备优化公式解码，并改进 CUDA Graph 的显存复用。
+- **加快多页解析。** OCR 提前准备下一批文字，表格结构识别可与文字识别并行。支持的 GPU 在内存和显存充足时可以同时处理两个页面窗口。Windows 优化了 AMD、NVIDIA 和 Intel 显卡上的任务分配，Apple 芯片优化了 MPS 文字检测。
+
+### WebUI、检索与导出
+
+- **离线核对办公文档。** WebUI 可直接预览 DOC/DOCX、PPT/PPTX、XLS/XLSX、ODT/ODS/ODP 和 RTF，支持切换工作表。公式、代码高亮和流程图所需资源随包安装。MHTML 预览限制了样式表递归展开的大小。
+- **按正文、标题和作者搜索。** Doclib 改进中文分词、西文重音匹配和多语种检索，升级时自动迁移已有索引。目录监控会跳过 `.trash` 等隐藏目录。
+- **保留段内小图的位置。** 能确定插入位置时，正文中的 `[IMG-1]` 等链接会指向同页小图。PDF 切图和 Basic 表格内切图默认使用无损 WebP。Tasks 和 WebUI 的 LaTeX 压缩包会自动提供 PNG 并更新引用。
+
+### 解析与服务修复
+
+- 改善 OCR 漏行和原生 PDF 隐藏字符过滤，保留文本片段边缘的单引号与反引号。解析 `.tsv` 时优先使用制表符分列。
+- 减少长公式重复生成，修复部分公式定界符、特殊符号和换行在 LaTeX 导出时的显示问题。
+- API Server 省略 `--upload-dir` 或传入空值时，使用独立的系统临时目录，在退出或启动失败时清理该目录。
+
+### 从 4.4 升级
+
+- **安装。** 按用途选择下方一条命令。`mineru[full]` 只扩展推理能力。嵌入 WebUI 的应用请将导入路径从 `mineru.kit.gradio` 改为 `mineru_webui`，并挂载[预览资源路由](https://github.com/opendatalab/MinerU/blob/mineru-4.5.0-released/webui/README.md#browser-assets)。
+- **离线部署。** 4.5 使用独立的小模型目录，旧目录保持原样。联网时运行 `mineru-kit models download --tier basic`。使用 Standard 或 Advanced 时，将下载档位改为 `standard`。详见[模型下载与校验](../usage/model_source.md#offline-models)。
+- **集成。** 自定义导出程序请按实际引用读取 `.webp`。原文标框请使用 Middle JSON 的 `extensions.mineru_source_transforms`。详见[输出格式](output_files.md)。可设 `MINERU_MODEL_PAGE_RECTIFICATION=false` 关闭自动矫正，或设 `MINERU_MAX_CONCURRENT_WINDOWS=1` 让 Basic 每次处理一个窗口。
+- **运行环境。** DocVortex 要求 `>=0.9.2,<0.10`。Windows x64 改用 `onnxruntime-windowsml`。Linux 的 `full` 使用 vLLM 0.35.x。默认 Docker 镜像使用 CUDA 13.2.1，旧环境请参考 [Docker 部署指南](../quick_start/docker_deployment.md)。
+
+```bash
+# CLI、API 和文档库
+pip install -U "mineru==4.5.0"
+
+# 包含 WebUI
+pip install -U "mineru[webui]==4.5.0"
+
+# 完整推理环境与 WebUI
+pip install -U "mineru[all]==4.5.0"
+```
+
+[完整变更](https://github.com/opendatalab/MinerU/compare/mineru-4.4.6-released...mineru-4.5.0-released)
+
 ## 4.4.6
 
 - 默认 200 DPI 下，常规放大后长边仍不足 1600 像素的 PDF 小页，可根据矢量内容或整页扫描图的实际精度等比放大至长边 1600 像素。已达标页保持原分辨率，Flash 的分类与识别路径不变。
