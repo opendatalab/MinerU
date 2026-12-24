@@ -97,7 +97,7 @@ class DBPostProcess(object):
         return boxes, scores
 
     def boxes_from_bitmap(
-        self, pred: np.ndarray, _bitmap: np.ndarray, dest_width: int, dest_height: int
+        self, pred: np.ndarray, _bitmap: np.ndarray, dest_width: int, dest_height: int, *, rescore: bool = False
     ) -> tuple[np.ndarray, list[float]]:
         """从概率图恢复普通文字的四边形。"""
 
@@ -116,7 +116,7 @@ class DBPostProcess(object):
             if sside < self.min_size:
                 continue
             points = np.array(points)
-            if self.score_mode == "fast":
+            if self.score_mode == "fast" and not rescore:
                 score = self.box_score_fast(pred, points.reshape(-1, 2))
             else:
                 score = self.box_score_slow(pred, contour)
@@ -137,6 +137,19 @@ class DBPostProcess(object):
             boxes.append(box.astype(np.int16))
             scores.append(score)
         return np.array(boxes, dtype=np.int16), scores
+
+    def rescore_empty(self, pred: np.ndarray, image_shape: tuple[int, int]) -> np.ndarray | None:
+        """仅对零检出的正文裁图复用当前概率图，按轮廓重算分数，沿用原阈值和扩框规则。"""
+        if self.box_type != "quad" or self.score_mode != "fast":
+            return None
+        mask = pred > self.thresh
+        if not mask.any():
+            return None
+        if self.dilation_kernel is not None:
+            mask = morphology(mask.astype(np.uint8), self.dilation_kernel.shape[::-1])
+        height, width = image_shape
+        boxes, _ = self.boxes_from_bitmap(pred, mask, width, height, rescore=True)
+        return boxes if len(boxes) else None
 
     def unclip(self, box: np.ndarray, unclip_ratio: float) -> list[list[list[float]]]:
         """按面积与周长扩张检测轮廓。"""

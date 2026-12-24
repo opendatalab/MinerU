@@ -151,9 +151,10 @@ def formula_comparison(args: argparse.Namespace) -> dict[str, Any]:
     """使用同一批公式裁图对照 Plus-M，两种执行路径分别保留完整结果与耗时。"""
     import torch
 
-    from mineru.model.mfr.pp_formulanet.predict_formula import FormulaRecognizer
-    from mineru.model.mfr.pp_formulanet_plus_m_onnx import PPFormulaNetPlusMONNX
-    from mineru.model.registry import MINERU_4_MODELS_TORCH, MINERU_4_MODELS_ONNX
+    from mineru.model.mfr.plus_m_lite import load_plus_m_lite
+    from mineru.model.registry import small_model_repo
+    from mineru.model.runtime.device_state import model_device_scope
+    from mineru.model.runtime.device_types import OnnxSelection, RuntimeDevice
 
     torch.set_num_threads(2)
     images = [np.asarray(Image.open(path).convert("RGB")) for path in args.inputs]
@@ -162,15 +163,9 @@ def formula_comparison(args: argparse.Namespace) -> dict[str, Any]:
     results = {}
     for stack in ("torch", "onnx"):
         started = time.perf_counter()
-        if stack == "torch":
-            model = FormulaRecognizer(str(MINERU_4_MODELS_TORCH.pp_formulanet_plus_m_weights.local_path().parent), "cpu")
-        else:
-            model = PPFormulaNetPlusMONNX(
-                str(MINERU_4_MODELS_ONNX.pp_formulanet_plus_m_encoder.local_path()),
-                str(MINERU_4_MODELS_ONNX.pp_formulanet_plus_m_config.local_path()),
-                decoder_path=str(MINERU_4_MODELS_ONNX.pp_formulanet_plus_m_decoder.local_path()),
-                intra_op_num_threads=2,
-            )
+        folder = small_model_repo(stack).pp_formulanet_plus_m.local_path()
+        with model_device_scope(RuntimeDevice(OnnxSelection())):
+            model = load_plus_m_lite(folder, stack, "cpu")
         timings[f"{stack}_initialization"] = time.perf_counter() - started
         started = time.perf_counter()
         predictions = model.batch_predict(detections, images, batch_size=4)

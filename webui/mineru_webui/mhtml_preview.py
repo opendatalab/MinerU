@@ -16,7 +16,49 @@ from .source_preview import _CSP_META, _decode_html, _prepare_source_html_previe
 
 MAX_PREVIEW_BYTES = 64 * 1024 * 1024
 MAX_CSS_IMPORT_DEPTH = 32
+_CSS_DATA_URI_PREFIX = "data:text/css;charset=utf-8;base64,"
 _MHTML_CSP_META = _CSP_META.replace("style-src 'unsafe-inline' https:", "style-src 'unsafe-inline' data: https:")
+
+
+def _utf8_len(text: str) -> int:
+    """按 UTF-8 字节计量，避免为纯 ASCII 数据地址复制整份字节串。"""
+    return len(text) if text.isascii() else len(text.encode("utf-8"))
+
+
+def _encoded_data_uri_len(prefix_len: int, raw_bytes: int) -> int:
+    """在编码前计算含前缀和 Base64 填充的完整地址长度。"""
+    return prefix_len + ((raw_bytes + 2) // 3) * 4
+
+
+def _max_base64_raw_bytes(budget: int, prefix_len: int) -> int:
+    """从地址预算反推可容纳的原文字节数。"""
+    return 0 if budget < prefix_len else ((budget - prefix_len) // 4) * 3
+
+
+class _BoundedWriter:
+    """逐段限制 CSS 展开大小，避免拼接超出预算的中间结果。"""
+
+    def __init__(self, limit: int) -> None:
+        """为当前样式内容分配独立的字节预算。"""
+        self.limit = limit
+        self.size = 0
+        self._pieces: list[str] = []
+
+    @property
+    def remaining(self) -> int:
+        """返回下一个资源或嵌套样式表可用的字节数。"""
+        return min(self.limit, MAX_PREVIEW_BYTES) - self.size
+
+    def append(self, text: str) -> None:
+        """先检查累计字节数，再保留当前片段。"""
+        self.size += _utf8_len(text)
+        if self.remaining < 0:
+            raise ValueError("MHTML preview exceeds 64 MiB")
+        self._pieces.append(text)
+
+    def text(self) -> str:
+        """仅合并已通过预算检查的片段。"""
+        return "".join(self._pieces)
 
 
 def _decode_root(archive: MhtmlArchive) -> str:
@@ -41,11 +83,19 @@ class _PreviewResources:
         self.embedded: dict[ArchivePart, str] = {}
         self.stylesheets: dict[ArchivePart, str] = {}
 
-    def _charge(self, value: str) -> str:
-        """限制重复资源展开后的预览尺寸，避免 iframe 文本异常膨胀。"""
-        self.added_bytes += len(value.encode("utf-8"))
-        if self.added_bytes > MAX_PREVIEW_BYTES:
+    def _remaining_bytes(self) -> int:
+        """计算文档中尚可写入的资源字节数。"""
+        remaining = MAX_PREVIEW_BYTES - self.added_bytes
+        if remaining < 0:
             raise ValueError("MHTML preview exceeds 64 MiB")
+        return remaining
+
+    def _charge(self, value: str) -> str:
+        """只对最终写入文档的内容计费，嵌套资源已包含在父级输出中。"""
+        size = _utf8_len(value)
+        if size > self._remaining_bytes():
+            raise ValueError("MHTML preview exceeds 64 MiB")
+        self.added_bytes += size
         return value
 
     def _fallback(self, reference: str, base_uri: str) -> str:
@@ -62,14 +112,25 @@ class _PreviewResources:
         """使用 DocVortex 公开索引解析 CID、绝对或相对资源地址。"""
         return self.archive.find(reference, base_href=base_uri)
 
-    def _data_uri(self, part: ArchivePart, *, charge: bool) -> str:
-        """按 MIME 类型缓存资源字节；只对直接写入预览文档的地址计费。"""
-        if part not in self.embedded:
+    def _data_uri(self, part: ArchivePart, *, charge: bool, max_bytes: int | None = None) -> str:
+        """编码前检查地址大小，复用缓存时也要满足当前写入位置的预算。"""
+        limit = self._remaining_bytes() if charge else MAX_PREVIEW_BYTES
+        if not charge and max_bytes is not None:
+            limit = min(limit, max_bytes)
+        if part in self.embedded:
+            target = self.embedded[part]
+            if _utf8_len(target) > limit:
+                raise ValueError("MHTML preview exceeds 64 MiB")
+        else:
             payload = self.archive.decode(part)
-            self.embedded[part] = f"data:{part.media_type};base64,{base64.b64encode(payload).decode('ascii')}"
-        return self._charge(self.embedded[part]) if charge else self.embedded[part]
+            prefix = f"data:{part.media_type};base64,"
+            if _encoded_data_uri_len(_utf8_len(prefix), len(payload)) > limit:
+                raise ValueError("MHTML preview exceeds 64 MiB")
+            target = f"{prefix}{base64.b64encode(payload).decode('ascii')}"
+            self.embedded[part] = target
+        return self._charge(target) if charge else target
 
-    def resource_url(self, reference: str, base_uri: str, *, charge: bool = True) -> str:
+    def resource_url(self, reference: str, base_uri: str, *, charge: bool = True, max_bytes: int | None = None) -> str:
         """有归档资源时嵌入，缺失时交由浏览器请求正确的远端地址。"""
         part = self._part(reference, base_uri)
         if part is not None:
@@ -80,7 +141,7 @@ class _PreviewResources:
                     "application/vnd.ms-fontobject",
                     "application/octet-stream",
                 }:
-                    return self._data_uri(part, charge=charge)
+                    return self._data_uri(part, charge=charge, max_bytes=max_bytes)
             except MhtmlParseError:
                 pass
         return self._fallback(reference, base_uri)
@@ -117,12 +178,16 @@ class _PreviewResources:
                 candidates.append(" ".join([target, *descriptors]))
         return ", ".join(candidates)
 
-    def stylesheet(self, part: ArchivePart, *, active: frozenset[ArchivePart]) -> str:
-        """按源样式表地址递归还原资源，循环导入直接终止。"""
+    def stylesheet_data_uri(self, part: ArchivePart, *, active: frozenset[ArchivePart], limit: int) -> str:
+        """按父级剩余预算展开样式表，缓存编码后的地址并截断循环导入。"""
         if part in active or len(active) >= MAX_CSS_IMPORT_DEPTH:
             return ""
+        limit = min(limit, MAX_PREVIEW_BYTES)
         if part in self.stylesheets:
-            return self.stylesheets[part]
+            cached = self.stylesheets[part]
+            if cached and len(cached) > limit:
+                raise ValueError("MHTML preview exceeds 64 MiB")
+            return cached
         if part.media_type != "text/css":
             return ""
         try:
@@ -134,10 +199,15 @@ class _PreviewResources:
             css = payload.decode(encoding, errors="replace")
         except LookupError:
             css = payload.decode("utf-8-sig", errors="replace")
-        rewritten = self.rewrite_css(css, part.source_uri, active | {part})
-        self.stylesheets[part] = rewritten
-        # CSS 原文不会直接输出，调用方只对最终写入文档的数据地址计费。
-        return rewritten
+        raw_limit = _max_base64_raw_bytes(limit, len(_CSS_DATA_URI_PREFIX))
+        rewritten = self.rewrite_css(css, part.source_uri, active | {part}, limit=raw_limit)
+        if not rewritten:
+            self.stylesheets[part] = ""
+            return ""
+        rewritten_bytes = rewritten.encode("utf-8")
+        data_uri = f"{_CSS_DATA_URI_PREFIX}{base64.b64encode(rewritten_bytes).decode('ascii')}"
+        self.stylesheets[part] = data_uri
+        return data_uri
 
     def _css_reference(self, token: object) -> str | None:
         """从 CSS 词法 token 中读取 URL 或引号字符串。"""
@@ -154,33 +224,46 @@ class _PreviewResources:
         """以 CSS 可解析的引号 URL 序列化内嵌或远端资源地址。"""
         return f"url({json.dumps(value, ensure_ascii=False)})"
 
-    def _tokens(self, tokens: list[object], base_uri: str, active: frozenset[ArchivePart]) -> str:
-        """递归替换声明、函数和嵌套块中的 url()，保留其余 CSS 原序。"""
-        pieces = []
+    def _write_tokens(
+        self, tokens: list[object], base_uri: str, active: frozenset[ArchivePart], writer: _BoundedWriter
+    ) -> None:
+        """声明、函数和嵌套块共用同一写入预算，逐个替换 url()。"""
         for token in tokens:
             reference = self._css_reference(token)
             if reference is not None and getattr(token, "type", "") != "string":
                 # 片段地址引用当前 srcdoc 的 SVG 定义，不能按归档来源地址重写。
                 if reference.startswith("#"):
-                    pieces.append(token.serialize())
+                    writer.append(token.serialize())
                 else:
-                    pieces.append(self._css_url(self.resource_url(reference, base_uri, charge=False)))
+                    target = self.resource_url(reference, base_uri, charge=False, max_bytes=writer.remaining)
+                    writer.append(self._css_url(target))
             elif getattr(token, "type", "") == "function":
-                pieces.append(f"{token.name}({self._tokens(token.arguments, base_uri, active)})")
+                writer.append(f"{token.name}(")
+                self._write_tokens(token.arguments, base_uri, active, writer)
+                writer.append(")")
             elif getattr(token, "type", "") in {"() block", "[] block", "{} block"}:
                 opening, closing = {"() block": ("(", ")"), "[] block": ("[", "]"), "{} block": ("{", "}")}[token.type]
-                pieces.append(f"{opening}{self._tokens(token.content, base_uri, active)}{closing}")
+                writer.append(opening)
+                self._write_tokens(token.content, base_uri, active, writer)
+                writer.append(closing)
             else:
-                pieces.append(token.serialize())
-        return "".join(pieces)
+                writer.append(token.serialize())
 
-    def rewrite_css(self, css: str, base_uri: str, active: frozenset[ArchivePart] = frozenset()) -> str:
+    def rewrite_style(self, value: str, base_uri: str, *, limit: int | None = None) -> str:
+        """按剩余预算重写元素内联样式属性。"""
+        writer = _BoundedWriter(self._remaining_bytes() if limit is None else limit)
+        self._write_tokens(tinycss2.parse_component_value_list(value), base_uri, frozenset(), writer)
+        return writer.text()
+
+    def rewrite_css(
+        self, css: str, base_uri: str, active: frozenset[ArchivePart] = frozenset(), *, limit: int | None = None
+    ) -> str:
         """保留层叠和媒体条件，把归档中的 @import 改为内嵌样式表。"""
-        pieces = []
+        writer = _BoundedWriter(self._remaining_bytes() if limit is None else limit)
         for rule in tinycss2.parse_stylesheet(css):
             kind = rule.type
             if kind not in {"qualified-rule", "at-rule"}:
-                pieces.append(rule.serialize())
+                writer.append(rule.serialize())
                 continue
             prelude = rule.prelude
             if kind == "at-rule" and rule.lower_at_keyword == "import":
@@ -189,30 +272,27 @@ class _PreviewResources:
                 if reference is not None:
                     part = self._part(reference, base_uri)
                     if part is not None and part.media_type == "text/css":
-                        nested = self.stylesheet(part, active=active)
-                        if not nested:
-                            continue
-                        encoded = base64.b64encode(nested.encode()).decode("ascii")
-                        target = f"data:text/css;charset=utf-8;base64,{encoded}"
+                        target = self.stylesheet_data_uri(part, active=active, limit=writer.remaining)
                     else:
                         target = self._fallback(reference, base_uri)
                     if not target:
                         continue
-                    prelude_text = self._tokens(prelude[:index], base_uri, active) + self._css_url(target)
-                    prelude_text += self._tokens(prelude[index + 1 :], base_uri, active)
-                    pieces.append(f"@{rule.at_keyword}{prelude_text};")
+                    writer.append(f"@{rule.at_keyword}")
+                    self._write_tokens(prelude[:index], base_uri, active, writer)
+                    writer.append(self._css_url(target))
+                    self._write_tokens(prelude[index + 1 :], base_uri, active, writer)
+                    writer.append(";")
                     continue
-            prelude_text = self._tokens(prelude, base_uri, active)
-            content = rule.content
             if kind == "at-rule":
-                if content is None:
-                    pieces.append(f"@{rule.at_keyword}{prelude_text};")
-                else:
-                    body = self._tokens(content, base_uri, active)
-                    pieces.append(f"@{rule.at_keyword}{prelude_text}{{{body}}}")
+                writer.append(f"@{rule.at_keyword}")
+            self._write_tokens(prelude, base_uri, active, writer)
+            if rule.content is None:
+                writer.append(";")
             else:
-                pieces.append(f"{prelude_text}{{{self._tokens(content, base_uri, active)}}}")
-        return "".join(pieces)
+                writer.append("{")
+                self._write_tokens(rule.content, base_uri, active, writer)
+                writer.append("}")
+        return writer.text()
 
 
 def build_mhtml_preview(payload: bytes) -> str:
@@ -238,17 +318,16 @@ def build_mhtml_preview(payload: bytes) -> str:
         if part is None or part.media_type != "text/css":
             link["href"] = resources._fallback(str(link["href"]), base_uri)
             continue
-        stylesheet = resources.stylesheet(part, active=frozenset())
         # 保留 link 的 title、alternate、disabled 与 media 语义，只替换归档样式的地址。
-        encoded = base64.b64encode(stylesheet.encode("utf-8")).decode("ascii")
-        link["href"] = resources._charge(f"data:text/css;charset=utf-8;base64,{encoded}")
+        target = resources.stylesheet_data_uri(part, active=frozenset(), limit=resources._remaining_bytes())
+        link["href"] = resources._charge(target or _CSS_DATA_URI_PREFIX)
 
     for style in document.find_all("style"):
         if style.string:
-            rewritten = resources.rewrite_css(str(style.string), base_uri).replace("</style", "<\\/style")
-            style.string = resources._charge(rewritten)
+            rewritten = resources.rewrite_css(str(style.string), base_uri, limit=resources._remaining_bytes())
+            style.string = resources._charge(rewritten.replace("</style", "<\\/style"))
     for tag in document.find_all(style=True):
-        rewritten = resources._tokens(tinycss2.parse_component_value_list(str(tag["style"])), base_uri, frozenset())
+        rewritten = resources.rewrite_style(str(tag["style"]), base_uri, limit=resources._remaining_bytes())
         tag["style"] = resources._charge(rewritten)
     for tag in document.find_all(["img", "source"]):
         if tag.get("src"):
@@ -257,7 +336,7 @@ def build_mhtml_preview(payload: bytes) -> str:
             tag["srcset"] = resources.rewrite_srcset(str(tag["srcset"]), base_uri)
 
     prepared, width_hint = _prepare_source_html_preview(str(document), source_base_url=base_uri, csp_meta=_MHTML_CSP_META)
-    if len(prepared.encode("utf-8")) > MAX_PREVIEW_BYTES:
+    if _utf8_len(prepared) > MAX_PREVIEW_BYTES:
         raise ValueError("MHTML preview exceeds 64 MiB")
     width_attribute = f' data-mineru-source-content-width="{width_hint}"' if width_hint else ""
     frame = (
@@ -265,7 +344,7 @@ def build_mhtml_preview(payload: bytes) -> str:
         'sandbox="allow-scripts allow-popups" referrerpolicy="no-referrer" '
         f'srcdoc="{html.escape(prepared, quote=True)}"></iframe>'
     )
-    if len(frame.encode("utf-8")) > MAX_PREVIEW_BYTES:
+    if _utf8_len(frame) > MAX_PREVIEW_BYTES:
         raise ValueError("MHTML preview exceeds 64 MiB")
     return f'<div class="mineru-source-viewport"><div class="mineru-source-stage">{frame}</div></div>'
 

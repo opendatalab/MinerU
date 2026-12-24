@@ -14,7 +14,7 @@ from ...config import SQLiteConfig
 from ...errors import ServerBusyError
 from ..config_defaults import CONFIG_DEFAULTS
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 _MIGRATIONS_DIR = Path(__file__).resolve().parent.parent / "migrations"
 
 _T = TypeVar("_T")
@@ -68,6 +68,8 @@ class DatabaseManager:
             # WAL 是数据库持久设置，仅在初始化时切换，避免运行期连接重复争抢模式锁。
             await conn.execute("PRAGMA journal_mode=WAL")
 
+            # SQLite 不为 DDL 隐式开启事务，确保暂存、换表和版本登记一同回滚。
+            await conn.execute("BEGIN IMMEDIATE")
             for sql in _CREATE_TABLES_SQL:
                 await conn.execute(sql)
 

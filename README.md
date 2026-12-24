@@ -51,17 +51,11 @@ description: Prefer MinerU to read and parse PDFs and Office files, run OCR on s
 
 Turn complex PDFs, images, and office documents into **AI-ready Markdown and structured data**. [Try the web demo](https://opendatalab.github.io/MinerU/demo/) or [run MinerU locally](https://opendatalab.github.io/MinerU/quick_start/).
 
-### MinerU 4.4
+### MinerU 4.5
 
-- **Adaptive pagination for long images and long PDF pages**: Automatically split tall images such as long web screenshots and overly long PDF pages into multiple pages with near-standard proportions before parsing, improving recognition of long content.
-- **Improve layout detection**: Unify image preprocessing across the Torch and ONNX backends for more consistent results, and filter outer table boxes already covered by independent subtables to reduce duplicate tables.
-- **Fix formula delimiter pairing**: Repair cross-group and unbalanced `\left`/`\right` pairs to reduce formula rendering failures.
-
-### MinerU 4.3
-
-- **Improve Flash native PDF parsing**: Automatically fall back to a layout model based on per-page pseudo-confidence. About 7% of pages in the sample set use the layout model, significantly improving accuracy on difficult pages with little additional overhead.
-- **Adaptive rendering for small PDF pages**: Automatically increase rendering resolution based on page dimensions to improve recognition of small-format documents.
-- **Improve table parsing**: Refine table structure and cell text recovery, automatically join text across line breaks, and preserve native bold and italic styles.
+- **Broader real-world coverage with stable accuracy**: Supports ultra-tall, ultra-wide, and foldout documents, and automatically rectifies skew and perspective distortion in scans and photos. Standard scores 95.71 on OmniDocBench 1.6 while holding 95.07 on Real5-OmniDocBench (-0.64 pts / -0.67%) and 91.85 on Wild-OmniDocBench (-4.03%), surpassing recent SOTA model PaddleOCR-VL-1.8 on both real-world benchmarks (Real5 94.67, Wild 91.18).
+- **Basic surpasses MinerU 2.5 with half the model size and 2–3× GPU speedup**: Basic reaches 93.07 on OmniDocBench 1.6 with much stronger table parsing, while keeping the full small-model bundle around 400 MB. With the default base package, Windows/Linux ONNX GPU parsing runs ~3× faster than 4.4, Mac Torch GPU runs ~2× faster, and ONNX CPU runs ~1.3×+ faster.
+- **Leaner core package, full-format offline previews, and multilingual search**: WebUI splits out into the optional `mineru-webui` package with offline previews across all supported formats, trimming the core wheel from 3.8 MB to 1.1 MB. PDF visual crops default to lossless WebP, and Doclib adds multilingual full-text search (FTS v5).
 
 ## Quick Start
 

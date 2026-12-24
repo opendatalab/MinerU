@@ -34,6 +34,7 @@ def post_process_formula(text: str) -> str:
     3. 修复 LaTeX 格式
     """
     text = remove_chinese_text_wrapping(text)
-    text = fix_text(text)
+    # 保留弯引号，避免转成 ASCII 双引号后被下一轮 remove_chinese_text_wrapping 删除，破坏幂等性。
+    text = fix_text(text, uncurl_quotes=False)
     text = fix_pp_formulanet_latex(text)
     return text

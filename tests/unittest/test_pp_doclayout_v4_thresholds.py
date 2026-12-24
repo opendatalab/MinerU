@@ -347,3 +347,59 @@ def test_formula_recovery_preserves_other_confident_labels(other: int, score: fl
         dtype=np.float32,
     )
     assert _onnx_predictions(rows, [3])[0]["labels"].tolist() == [14, other]
+
+
+@pytest.mark.parametrize("backend", ["torch", "onnx"])
+def test_rectification_reselects_same_query_formula(backend: str) -> None:
+    """真实解码两种后端的同查询候选，直角投影后才能判定长公式。"""
+    from mineru.backend.analysis.pdf.rectify import project_raw_layout_prediction
+
+    if backend == "onnx":
+        rows = np.array([[14, 0.6, 0, 0, 100, 500, 0], [5, 0.25, 0, 0, 100, 500, 0]], dtype=np.float32)
+        prediction = _onnx_predictions(rows, [2])[0]
+    else:
+        torch = pytest.importorskip("torch")
+        pytest.importorskip("transformers", minversion="5.25.1")
+        from mineru.model.layout.pp_doclayout_v4 import PPDocLayoutV4LayoutModel
+
+        probabilities = torch.zeros((1, 2, 25))
+        probabilities[0, 0, 14], probabilities[0, 0, 5] = 0.6, 0.25
+        outputs = SimpleNamespace(
+            logits=torch.logit(probabilities),
+            pred_boxes=torch.tensor([0.5, 0.5, 0, 0, 1, 0, 1, 1, 0, 1]).repeat(1, 2, 1),
+            relative_order_logits=torch.zeros(1, 2, 2),
+            successor_order_logits=torch.zeros(1, 2, 2),
+            warp_params=torch.tensor([[90, 1, 0, 0, 0]]),
+        )
+        prediction = PPDocLayoutV4LayoutModel._post_process_object_detection(outputs, [(500, 100)])[0]
+    assert prediction["labels"].tolist() == [14]
+    projected = project_raw_layout_prediction(prediction, np.array([[0, -1, 500], [1, 0, 0], [0, 0, 1]]))
+    assert projected["labels"].tolist() == [5]
+    assert projected["scores"].tolist() == pytest.approx([0.25])
+    assert projected["boxes"].tolist() == [[0, 0, 500, 100]]
+    assert prediction["quads"].shape == (1, 4, 2)
+
+
+def test_projected_embedded_diagram_uses_corrected_overlap() -> None:
+    """原图相交的倾斜子图在剪切矫正后分开，此时才应恢复第三幅弱图。"""
+    from mineru.backend.analysis.pdf.rectify import project_raw_layout_prediction
+    from mineru.model.layout.reading_order import decode_layout
+
+    corners = np.array([[[0, 0], [40, 0], [40, 20], [0, 20]]] * 4)
+    corners[1:] = np.array([[0, 0], [8, 0], [8, 8], [0, 8]]) + np.array([[[2, 5]], [[13, 5]], [[24, 5]]])
+    corners[:, :, 0] += corners[:, :, 1]
+    order = np.zeros((4, 4))
+    raw = decode_layout(
+        np.array([22, 14, 14, 14]),
+        np.array([0.9, 0.8, 0.75, 0.22]),
+        corners,
+        np.arange(4),
+        order,
+        order,
+        DEFAULT_CLASS_THRESHOLDS,
+        retain_candidates=True,
+    )
+    assert raw["labels"].tolist() == [22, 14, 14]
+    fixed = project_raw_layout_prediction(raw, np.array([[1, -1, 0], [0, 1, 0], [0, 0, 1]]))
+    assert fixed["labels"].tolist() == [22, 14, 14, 14]
+    assert fixed["order_seq"].tolist() == [0, 1, 2, 3]

@@ -1,4 +1,4 @@
-"""表格 CUDA provider 的自动选择、显式覆盖、回退与 CPU 模型边界。"""
+"""表格推理后端的自动选择、显式覆盖、回退与 CPU 模型边界。"""
 
 from pathlib import Path
 from types import SimpleNamespace
@@ -274,6 +274,76 @@ def test_table_threads_follow_model_device(
             with pytest.raises(RuntimeError):
                 option.get_session_config_entry("session.intra_op.allow_spinning")
     assert device_state.current_model_device() is default
+
+
+@pytest.mark.parametrize(
+    ("device", "arm", "override", "version", "enabled"),
+    [
+        ("mps", True, "auto", "1.30.0", True),
+        ("mps:0", True, "auto", "1.29.0", True),
+        ("mps", True, "cpu", "1.30.0", False),
+        ("mps", True, "cuda", "1.30.0", False),
+        ("mps", True, "auto", "1.31.1", True),
+        ("mps", True, "auto", "1.32.0", True),
+        ("mps", False, "auto", "1.30.0", False),
+        ("cpu", True, "auto", "1.30.0", False),
+    ],
+)
+def test_mps_table_webgpu_selection(
+    monkeypatch: pytest.MonkeyPatch, device: str, arm: bool, override: str, version: str, enabled: bool
+) -> None:
+    """按实际 MPS 路由两个结构模型，线程覆盖和低核数不禁用 GPU，合并头始终留在 CPU。"""
+    monkeypatch.setenv("MINERU_TABLE_DEVICE", override)
+    monkeypatch.setenv("MINERU_INTRA_OP_NUM_THREADS", "2")
+    monkeypatch.setattr(onnx, "effective_cpu_count", lambda: 8)
+    monkeypatch.setattr(onnx, "is_mac_environment", lambda: True)
+    monkeypatch.setattr(onnx, "is_apple_silicon_cpu", lambda: arm)
+    monkeypatch.setattr(onnx.ort, "__version__", version)
+    monkeypatch.setattr(onnx.ort, "get_available_providers", lambda: ["CPUExecutionProvider"])
+    adapter = onnx.WebGPUDevice(0x106B, 0)
+    discover = Mock(return_value=(adapter,))
+    monkeypatch.setattr(onnx, "discover_webgpu_devices", discover)
+    monkeypatch.setattr(onnx, "select_webgpu_device", lambda devices: devices[0])
+    resolve = Mock()
+    monkeypatch.setattr(onnx, "resolve_model_device", resolve)
+    factory = Mock()
+    monkeypatch.setattr(onnx, "create_ort_session", factory)
+    with device_state.model_device_scope(RuntimeDevice(TorchDeviceSelection(device))):
+        for kind in ("lynxtsr_head", "unet", "lynxtsr_splitter"):
+            onnx.table_ort_session("table.onnx", model_kind=kind, small_backend="torch")
+    calls = factory.call_args_list
+    assert [call.kwargs["adapter"] for call in calls] == ([None, adapter, adapter] if enabled else [None] * 3)
+    assert all(call.kwargs["sess_options"].intra_op_num_threads == 2 for call in calls)
+    assert discover.call_count == (2 if enabled else 0)
+    resolve.assert_not_called()
+
+
+@pytest.mark.parametrize("failure", ["missing", "empty", "init"])
+def test_mps_webgpu_failure_preserves_cpu_settings(monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
+    """插件或会话不可用时保留 MPS 的 CPU 等待策略，隔离插件绑定。"""
+    monkeypatch.setattr(onnx, "effective_cpu_count", lambda: 12)
+    monkeypatch.setattr(onnx, "is_mac_environment", lambda: True)
+    monkeypatch.setattr(onnx, "is_apple_silicon_cpu", lambda: True)
+    monkeypatch.setattr(onnx.ort, "get_available_providers", lambda: ["CPUExecutionProvider"])
+    adapter = onnx.WebGPUDevice(0x106B, 0)
+    discover = Mock(
+        side_effect=ImportError("missing") if failure == "missing" else None,
+        return_value=() if failure == "empty" else (adapter,),
+    )
+    monkeypatch.setattr(onnx, "discover_webgpu_devices", discover)
+    monkeypatch.setattr(onnx, "select_webgpu_device", lambda devices: next(iter(devices), None))
+    cpu = SimpleNamespace(get_providers=lambda: ["CPUExecutionProvider"])
+    create = Mock(side_effect=[RuntimeError("WebGPU init"), cpu] if failure == "init" else [cpu])
+    monkeypatch.setattr(onnx, "create_ort_session", create)
+    opts = onnx.ort.SessionOptions()
+    opts.enable_cpu_mem_arena = False
+    with device_state.model_device_scope(RuntimeDevice(TorchDeviceSelection("mps"))):
+        assert onnx.table_ort_session("table.onnx", model_kind="unet", sess_options=opts) is cpu
+    assert [call.kwargs.get("adapter") for call in create.call_args_list] == ([adapter, None] if failure == "init" else [None])
+    fallback = create.call_args.kwargs["sess_options"]
+    assert (fallback is opts) == (failure != "init")
+    assert fallback.intra_op_num_threads == 8 and not fallback.enable_cpu_mem_arena
+    assert fallback.get_session_config_entry("session.intra_op.allow_spinning") == "0"
 
 
 def test_mps_table_threads_respect_overrides_and_onnx_backend(monkeypatch: pytest.MonkeyPatch) -> None:

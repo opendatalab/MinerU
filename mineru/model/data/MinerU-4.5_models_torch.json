@@ -22,14 +22,24 @@
       "sha256": "48755e11ce7ce77d0a9438cc85d1f2350ec3d37d2fbacff82f38e0150d747f29"
     },
     {
-      "path": "MFR/pp_formulanet_plus_m/PP-FormulaNet_plus-M.pth",
-      "size": 617465525,
-      "sha256": "bd9d40fd9c7759805e93cb54f14f5e91448a80b14aadc2bfb25c4c948b2974e8"
+      "path": "MFR/pp_formulanet_plus_m_lite/PP-FormulaNet_plus-M.safetensors",
+      "size": 166586082,
+      "sha256": "dab6f2b433a6288a8961f4e51b5a4c9eca75ce761727cd5d1556081d89b7ccf8"
     },
     {
-      "path": "MFR/pp_formulanet_plus_m/PP-FormulaNet_plus-M_inference.yml",
-      "size": 2243888,
-      "sha256": "e57ba132b657d08d52d6c19bee94f1eefe12190fddc23e9b1f6a54b8f31e051f"
+      "path": "MFR/pp_formulanet_plus_m_lite/PP-FormulaNet_plus-M_inference.json",
+      "size": 1392609,
+      "sha256": "abbfa10f81f12305dda7c51a84e618571347043ef926586e38fcc4703b05cfdb"
+    },
+    {
+      "path": "MFR/pp_formulanet_plus_m_lite/original_ids.npy",
+      "size": 102528,
+      "sha256": "2876bd8e458e778dd5a789a650e3a20ea5bdaadb1568ef062ed9a9ca3d25b7fc"
+    },
+    {
+      "path": "MFR/pp_formulanet_plus_m_lite/plus_m_draft.safetensors",
+      "size": 2190968,
+      "sha256": "10999d4642e9fd36bbfd0e285b82f52c54085a94533fa8f6f5164cc1c7f1be4c"
     },
     {
       "path": "OCR/paddleocr/ch_PP-OCRv6_small_det_infer.safetensors",
@@ -47,9 +57,9 @@
       "sha256": "cae3c88d2a9902fd0293e6b17990428f54bfa7ec98f800a4368e95423a754d16"
     },
     {
-      "path": "OCR/paddleocr/seal_PP-OCRv4_det_infer.pth",
-      "size": 14506268,
-      "sha256": "a7777ca66448ab90948ce5a3257e4c959d6eacf0489fbadd5133dbe8f89662ae"
+      "path": "OCR/paddleocr/seal_PP-OCRv4_det_infer.safetensors",
+      "size": 14402056,
+      "sha256": "cf82892e710ecc8d6093f13478a72a41605c861e594ec6a49f7fefa9215236f2"
     },
     {
       "path": "Table/LynxTSR/eyes_splitter.onnx",

@@ -70,7 +70,7 @@ def join_cell_lines(lines: Iterable[str]) -> str:
             if processed != context and last_text is not None:
                 raw = output[last_text]
                 # 源字符可能写成 HTML 实体，截掉原来的断词符，保留周围的转义拼写。
-                entity = raw.rfind("&") if raw.endswith(";") else -1
+                entity = raw.rfind("&")
                 end = entity if entity >= 0 and html.unescape(raw[entity:]) == context[-1] else -1
                 output[last_text] = raw[:end]
             if separator:

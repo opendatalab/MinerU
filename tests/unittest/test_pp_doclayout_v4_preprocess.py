@@ -8,6 +8,7 @@ import pytest
 from PIL import Image
 
 from mineru.model.layout import pp_doclayout_v4_onnx
+from mineru.model.layout.pp_doclayout_v4_base import preprocess_layout_image
 
 
 @pytest.fixture
@@ -66,3 +67,56 @@ def test_onnx_lanczos_preserves_array_precision(
     )
     assert original_size == (20, 40)
     np.testing.assert_array_equal(pixels, expected.astype(np.float32) * np.float32(1 / 255))
+
+
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16, np.float32])
+def test_layout_preprocess_reuses_out(dtype: type) -> None:
+    """非方形目标下，直接写入预分配数组的结果与默认分配路径逐元素一致。"""
+    image = np.arange(20 * 40 * 3).reshape(20, 40, 3).astype(dtype)
+    expected, _ = preprocess_layout_image(image, (27, 13), 1 / 255)
+    out = np.empty((3, 13, 27), dtype=np.float32)
+    pixels, original_size = preprocess_layout_image(image, (27, 13), 1 / 255, out=out)
+
+    assert pixels is out
+    assert pixels.dtype == np.float32 and pixels.flags.c_contiguous
+    assert original_size == (20, 40)
+    np.testing.assert_array_equal(pixels, expected)
+
+
+def test_layout_preprocess_rejects_invalid_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    """在缩放和写入前拒绝类型、精度、内存布局、形状或写权限不符的缓冲区。"""
+    image = Image.new("RGB", (40, 20))
+    resize = Mock(wraps=image.resize)
+    monkeypatch.setattr(image, "resize", resize)
+    with pytest.raises(TypeError, match="Unsupported out buffer type"):
+        preprocess_layout_image(image, (27, 13), 1 / 255, out=[])
+
+    shape = (3, 13, 27)
+    readonly = np.ones(shape, dtype=np.float32)
+    readonly.flags.writeable = False
+    for out in (
+        np.ones(shape, dtype=np.float64),
+        np.ones(shape, dtype=np.float32, order="F"),
+        np.ones((3, 27, 13), dtype=np.float32),
+        readonly,
+    ):
+        with pytest.raises(ValueError, match="out must be a writeable C-contiguous float32 ndarray"):
+            preprocess_layout_image(image, (27, 13), 1 / 255, out=out)
+        np.testing.assert_array_equal(out, 1)
+    resize.assert_not_called()
+
+
+def test_onnx_batch_copies_separately_returned_pixels(
+    onnx_layout: pp_doclayout_v4_onnx.PPDocLayoutV4LayoutModelONNX, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """预处理忽略 out 并返回新数组时，推理仍应收到各页实际返回的像素。"""
+    pages = [np.full((3, 13, 27), value, dtype=np.float32) for value in (1, 2)]
+    preprocess = Mock(side_effect=[(page, (20, 40)) for page in pages])
+    infer = Mock(return_value=[{"scores": [], "labels": [], "boxes": []} for _ in pages])
+    monkeypatch.setattr(onnx_layout, "_preprocess_single_image", preprocess)
+    monkeypatch.setattr(onnx_layout, "_run_session", infer)
+
+    onnx_layout.batch_predict([Image.new("RGB", (40, 20)) for _ in pages], batch_size=2)
+
+    infer.assert_called_once()
+    np.testing.assert_array_equal(infer.call_args.args[0], np.stack(pages))

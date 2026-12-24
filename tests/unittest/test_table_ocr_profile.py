@@ -10,9 +10,13 @@ from mineru.model import download, registry
 from mineru.model.ocr import pp_ocr_v6_onnx
 from mineru.model.runtime import hybrid
 from mineru.model.runtime.contracts import AtomicModelName
+from mineru.model.runtime.device_state import model_device_scope
+from mineru.model.runtime.device_types import OnnxSelection, RuntimeDevice
+from mineru.model.runtime.webgpu import WebGPUDevice
 
 
-def test_orientation_and_structure_share_small_det(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+@pytest.mark.parametrize("accelerated", [False, True])
+def test_orientation_and_structure_share_small_det(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, accelerated: bool) -> None:
     """走真实原子模型创建与缓存，仅替换需读取权重的底层会话。"""
     from mineru.model.table.rec.lynxtsr import main as lynx
     from mineru.model.table.rec.unet_table import main as wired
@@ -27,10 +31,15 @@ def test_orientation_and_structure_share_small_det(monkeypatch: pytest.MonkeyPat
     detector = Mock(side_effect=[object(), object(), object()])
     monkeypatch.setattr(pp_ocr_v6_onnx, "TextDetectorONNX", detector)
     monkeypatch.setattr(pp_ocr_v6_onnx, "TextRecognizerONNX", Mock())
-    ctx = hybrid.HybridLocalModelContext(small_backend="onnx", device="cpu")
+    selection = OnnxSelection("gpu", WebGPUDevice(0x8086, 0x7D51), backend="webgpu") if accelerated else OnnxSelection()
+    with model_device_scope(RuntimeDevice(selection)):
+        ctx = hybrid.HybridLocalModelContext(small_backend="onnx", device="cpu")
+    body_path = repo.table_det.local_path() if accelerated else repo.ocr_det.local_path()
     assert detector.call_count == 1
-    assert detector.call_args.kwargs["model_path"] == str(repo.ocr_det.local_path())
+    assert detector.call_args.kwargs["model_path"] == str(body_path)
     assert detector.call_args.kwargs["model_kind"] == "ocr_det"
+    assert detector.call_args.kwargs["unclip_ratio"] == 1.5
+    assert ctx.ocr_model.enable_merge_det_boxes
     orientation = ctx.table_orientation_cls_model
     assert orientation.ocr_engine is ctx.table_ocr_model
     assert ctx.wired_table_model.ocr_engine is ctx.lynx_table_model.ocr_engine is ctx.table_ocr_model
@@ -44,7 +53,7 @@ def test_orientation_and_structure_share_small_det(monkeypatch: pytest.MonkeyPat
     # 即使正文调用者传入相同 DB 参数，缓存也不能跨用途复用检测器。
     text = ctx.get_ocr_model(det_db_box_thresh=0.5, det_db_unclip_ratio=1.6, enable_merge_det_boxes=False)
     assert text is not ctx.table_ocr_model
-    assert detector.call_args.kwargs["model_path"] == str(repo.ocr_det.local_path())
+    assert detector.call_args.kwargs["model_path"] == str(body_path)
     assert detector.call_args.kwargs["model_kind"] == "ocr_det"
 
 
@@ -75,9 +84,15 @@ def test_torch_table_ocr_weight_selection(monkeypatch: pytest.MonkeyPatch, tmp_p
     args = build.call_args.args[0]
     assert args.det_model_path == str(repo.table_det.local_path())
     assert (args.det_db_box_thresh, args.det_db_unclip_ratio) == (0.5, 1.6)
-    for lang, detector in (("ch", "ocr_det"), ("seal", "seal_det")):
+    for device, lang, detector in (
+        ("cpu", "ch", "ocr_det"),
+        ("cuda:0", "ch", "table_det"),
+        ("mps", "ch", "table_det"),
+        ("cpu", "seal", "seal_det"),
+        ("cuda:0", "seal", "seal_det"),
+    ):
         names.clear()
-        hybrid.atom_model_init(AtomicModelName.OCR, small_backend="torch", device="cpu", lang=lang)
+        hybrid.atom_model_init(AtomicModelName.OCR, small_backend="torch", device=device, lang=lang)
         assert names == [detector, "ocr_rec"]
 
 

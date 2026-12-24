@@ -50,6 +50,7 @@ def detector_model(monkeypatch: pytest.MonkeyPatch) -> tuple[TextDetectorONNX, l
     """以输入标记模拟概率图，记录真实送入 ORT 的同尺寸批次。"""
     model = object.__new__(TextDetectorONNX)
     model.input_name = "image"
+    model.resize_op = SimpleNamespace(output_size=lambda h, w: (h, w))
     calls = []
 
     def preprocess(img: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:

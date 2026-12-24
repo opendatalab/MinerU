@@ -34,3 +34,4 @@ class AnalysisResult:
     elapsed: float
     layout_geometry: dict[str, Any] | None = None
     inline_images: dict[tuple[int, int], InlineImageGroup] = field(default_factory=dict)
+    source_transforms: dict[str, list[list[float]]] = field(default_factory=dict)

@@ -53,6 +53,9 @@ if TYPE_CHECKING:
     from .....model.runtime.hybrid import HybridLocalModelContext
 
 
+__all__ = ["_fill_window_block_content_and_lines", "_validate_text_formula_window_inputs"]
+
+
 def _validate_text_formula_window_inputs(
     images_list: list[dict[str, Any]],
     pdf_pages: list[PDFPage],
@@ -275,6 +278,7 @@ def _group_page_spans_by_block(
     span_matcher = SpanBlockMatcher(page_spans)
     block_lines: dict[int, list[_AnalyzeLine]] = {}
     for block_idx, block_item in enumerate(page_model_list):
+        vertical_hint = block_item.pop("_vertical_text", False)
         block_type = str(block_item.get("type") or block_item.get("label") or "")
         if block_type not in target_block_types:
             continue
@@ -283,7 +287,9 @@ def _group_page_spans_by_block(
             block_lines[block_idx] = []
             continue
 
-        block_lines[block_idx] = group_spans_to_lines(span_matcher.collect_for_block(block_bbox))
+        block_lines[block_idx] = group_spans_to_lines(
+            span_matcher.collect_for_block(block_bbox), vertical_bbox=block_bbox if vertical_hint else None
+        )
     return block_lines
 
 
@@ -618,7 +624,12 @@ def _fill_window_block_content_and_lines(
     ):
         page_pil_image = image_dict["img_pil"]
         render_scale = float(image_dict["scale"])
-        page_size = (float(pdf_page.size[0]), float(pdf_page.size[1]))
+        logical_page_size = image_dict.get("logical_page_size")
+        page_size = (
+            (float(logical_page_size[0]), float(logical_page_size[1]))
+            if logical_page_size is not None
+            else (float(pdf_page.size[0]), float(pdf_page.size[1]))
+        )
         if effort == "medium":
             page_inline_formula_list = [_normalize_basic_inline_formula(formula) for formula in page_inline_formula_list]
         page_spans = _build_page_text_formula_spans(

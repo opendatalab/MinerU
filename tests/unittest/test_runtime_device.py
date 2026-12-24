@@ -77,3 +77,17 @@ def test_get_vram_reads_xpu_total_memory(monkeypatch: pytest.MonkeyPatch) -> Non
     )
     _install_fake_torch(monkeypatch, fake_torch)
     assert get_vram("xpu") == 12
+
+
+def test_mps_aliases_share_document_cleanup(monkeypatch: pytest.MonkeyPatch) -> None:
+    """默认设备与显式设备的文档交错时，在最后一份文档退出时同步清理一次。"""
+    from mineru.model.runtime import execution
+
+    monkeypatch.setattr(execution, "_devices", {})
+    cleanup = Mock()
+    execution.acquire_document("mps")
+    execution.acquire_document("mps:0")
+    execution.release_document("mps", cleanup)
+    cleanup.assert_not_called()
+    execution.release_document("mps:0", cleanup)
+    cleanup.assert_called_once_with("mps:0")

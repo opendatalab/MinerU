@@ -29,12 +29,20 @@ Page indices refer to the original document and start at zero. Inline ordinals s
 within each body, counting every `<img src=...>`, including external images whose URLs remain unchanged.
 
 Identical bytes at the same path are reused; different bytes receive `_duplicate_n` suffixes.
-Different semantic names remain separate even when their bytes match. Extensions are lowercase;
-image bytes are not re-encoded. All document references are updated together with image paths.
+Different semantic names remain separate even when their bytes match. The default bundle uses lowercase extensions and preserves the original image bytes.
+Document references are updated together with image paths.
 
 Historical ZIPs retain their stored references, with no automatic migration or old-name aliases.
 Consumers should follow actual document references instead of constructing `*_body_*` filenames.
 The WebUI reads assets from the saved result bundle.
+
+### PDF crops and inline images
+
+Starting in 4.5, PDF crops and images cropped from Basic table cells default to lossless WebP, for example `images/page_0_image_1.webp`. Read the actual paths from Markdown or JSON. Existing results and images from other sources may still use PNG, JPEG, or other formats.
+
+When Tasks or the WebUI exports a LaTeX archive, it converts referenced WebP images to PNG and updates the paths in the `.tex` file. If a request includes both the default output and LaTeX, the archive may contain both files. Markdown and Middle JSON keep the WebP reference. LaTeX uses the PNG file.
+
+Inline links such as `[IMG-1]` point to images on the same page. Numbering restarts on each page. When combining pages or batches, match the link’s `url` to the target’s `anchor`. For example, the first inline image on `page_idx=4` has the link `#mineru-inline-p5-img-1`.
 
 ## Nine rendering targets
 
@@ -152,6 +160,12 @@ The following example is serialized from the current public types. `4.0.0` is an
 ```
 
 Round-trip current results with `ParseResult.from_json(result.to_json())`. Legacy `_backend`, `pdf_info`, and `_version_name` are not part of this contract. See [migration](migration_4.md) for historical data; changing a version number alone does not migrate a payload.
+
+### Map corrected regions back to the source page
+
+When OCR rotates or rectifies a page, block `bbox` values use normalized coordinates on the corrected page. The WebUI and Doclib screenshots handle the mapping automatically. To draw your own overlays, read the optional `extensions.mineru_source_transforms` field in Middle JSON. Each key is a zero-based `page_idx` written as a string, such as `"4"` for page 5. If the page has no matrix, use the existing coordinates.
+
+Apply the page’s 3 × 3 inverse transform to all four corners of the box. Multiply the matrix by the column vector `[x, y, 1]ᵀ` to get `[u, v, w]ᵀ`. The normalized point on the source page is `(u/w, v/w)`. Enclose the four projected points in a rectangle, clip it to the page, and scale it to the displayed width and height. The mapping already accounts for PDF page rotation.
 
 ## Structured Content
 

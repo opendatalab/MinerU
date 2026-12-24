@@ -119,7 +119,7 @@ def _fingerprint(
             {
                 "adapter": identity,
                 "backend": backend,
-                "runtime": _runtime_version("onnxruntime" if backend == "webgpu" else "onnxruntime-directml"),
+                "runtime": _runtime_version("onnxruntime" if backend == "webgpu" else "onnxruntime-windowsml"),
                 "ep": _runtime_version("onnxruntime-ep-webgpu") if backend == "webgpu" else None,
                 "system": platform.system(),
                 "release": platform.release(),

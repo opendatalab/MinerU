@@ -33,6 +33,7 @@ PACKAGE_NAMES = (
     "onnxruntime",
     "onnxruntime-gpu",
     "onnxruntime-directml",
+    "onnxruntime-windowsml",
     "onnxruntime-ep-webgpu",
     "vllm",
     "lmdeploy",

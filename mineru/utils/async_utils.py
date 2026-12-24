@@ -4,11 +4,19 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from collections.abc import Callable
+from contextvars import ContextVar
 from typing import ParamSpec, TypeVar
 
 P = ParamSpec("P")
 T = TypeVar("T")
+_stop: ContextVar[threading.Event | None] = ContextVar("mineru_sync_stop", default=None)
+
+
+def sync_stop_event() -> threading.Event:
+    """同步工作可在派发下一批前检查取消信号，直接同步调用时独立持有信号。"""
+    return _stop.get() or threading.Event()
 
 
 async def drain_future(future: asyncio.Future[T]) -> T:
@@ -26,12 +34,18 @@ async def drain_future(future: asyncio.Future[T]) -> T:
 
 async def run_sync(function: Callable[P, T], *args: P.args, **kwargs: P.kwargs) -> T:
     """在线程中执行同步阶段，取消后等待线程完成再允许调用方释放资源。"""
-    work = asyncio.create_task(asyncio.to_thread(function, *args, **kwargs))
+    stop = threading.Event()
+    token = _stop.set(stop)
+    try:
+        work = asyncio.create_task(asyncio.to_thread(function, *args, **kwargs))
+    finally:
+        _stop.reset(token)
     try:
         # 工作线程必须自行结束；异常只由当前等待者收集，避免 Python 3.14 重复报告。
         await asyncio.wait((work,))
         return work.result()
     except asyncio.CancelledError:
+        stop.set()
         try:
             await drain_future(work)
         except BaseException:
@@ -39,4 +53,4 @@ async def run_sync(function: Callable[P, T], *args: P.args, **kwargs: P.kwargs) 
         raise
 
 
-__all__ = ["drain_future", "run_sync"]
+__all__ = ["drain_future", "run_sync", "sync_stop_event"]

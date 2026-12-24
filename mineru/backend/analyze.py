@@ -61,7 +61,7 @@ def doc_analyze(
     elif file_suffix in ("csv", "tsv"):
         from .analysis.csv import analyze_csv
 
-        result = analyze_csv(file_bytes)
+        result = analyze_csv(file_bytes, prefer_tab=file_suffix == "tsv")
     elif file_suffix == "epub":
         from .analysis.epub import analyze_epub
 
@@ -167,6 +167,10 @@ def _build_model_json(
         from docvortex.document.pdf.layout import LAYOUT_EXTENSION, remap_layout_geometry
 
         extensions[LAYOUT_EXTENSION] = remap_layout_geometry(result.layout_geometry, page_index_map)
+        if result.source_transforms:
+            from ..integrations.source_geometry import SOURCE_TRANSFORMS, remap_source_transforms
+
+            extensions[SOURCE_TRANSFORMS] = remap_source_transforms(result.source_transforms, page_index_map)
     return ModelJson(
         pages=result.model_list,
         page_index_map=page_index_map or [],

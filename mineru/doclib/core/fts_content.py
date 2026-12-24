@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from typing import cast
 
+import aiosqlite
 from docvortex.options import LatexDelimitersConfig
 
 from ...errors import MineruError
@@ -13,7 +14,7 @@ from ...types import TIER_ORDER, BlockBase, MiddleJson, Tier
 from ..rows import ParseRow
 from ..types import PARSE_STATUS_DONE
 from .db import DatabaseManager
-from .fts import FTSManager, truncate_head_tail
+from .fts import FTSManager, strip_sep, tokenize_for_index, truncate_head_tail
 from .middle_json import read_cached_middle_json
 from .parse_artifacts import load_pages_from_done_batches, parse_batch_is_readable, parse_batch_json_path
 
@@ -80,10 +81,72 @@ async def rebuild_fts_from_cache(
     await fts.delete(sha256)
 
 
+async def _drain_tokenizer_v5(db: DatabaseManager, fts: FTSManager) -> None:
+    """在同一写事务内领取、恢复并清除一批记录，允许多个进程并行启动。"""
+
+    async def drain_table(table: str, key: str, limit: int) -> None:
+        """仅扫描一次已有索引，后续按行号增量读取批次间新发布的记录。"""
+        staging = f"{table}_migration_v5"
+        existing_keys: set[str | int] = set()
+        last_rowid: int | None = None
+        finished = False
+
+        async def drain_batch(conn: aiosqlite.Connection) -> None:
+            """持有写锁后再检查暂存表，避免其他进程已取走同一批或已清表。"""
+            nonlocal finished, last_rowid
+            cursor = await conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (staging,))
+            if await cursor.fetchone() is None:
+                finished = True
+                return
+            rows = await conn.execute_fetchall(f"SELECT * FROM {staging} ORDER BY {key} LIMIT ?", (limit,))
+            if not rows:
+                await conn.execute(f"DROP TABLE IF EXISTS {staging}")
+                finished = True
+                return
+
+            # FTS 的业务键没有索引。只缓存事务开始时已提交的键，回滚重试时不能跳过未提交的行。
+            where = "" if last_rowid is None else " WHERE rowid > ?"
+            params = () if last_rowid is None else (last_rowid,)
+            async with conn.execute(f"SELECT rowid, {key} FROM {table}{where} ORDER BY rowid", params) as cursor:
+                async for row in cursor:
+                    existing_keys.add(row[key])
+                    last_rowid = row["rowid"]
+
+            pending = [row for row in rows if row[key] not in existing_keys]
+            if table == "fts_contents":
+                # v4 只给正文插入分隔符，标题和作者保留原文。
+                await conn.executemany(
+                    "INSERT INTO fts_contents (sha256, tier, text, title, author) VALUES (?, ?, ?, ?, ?)",
+                    [
+                        (
+                            row["sha256"],
+                            row["tier"],
+                            tokenize_for_index(strip_sep(row["text"])),
+                            tokenize_for_index(row["title"]),
+                            tokenize_for_index(row["author"]),
+                        )
+                        for row in pending
+                    ],
+                )
+            else:
+                await conn.executemany(
+                    "INSERT INTO fts_filenames (file_id, filename, ext) VALUES (?, ?, ?)",
+                    [(row["file_id"], tokenize_for_index(strip_sep(row["filename"])), row["ext"]) for row in pending],
+                )
+            await conn.executemany(f"DELETE FROM {staging} WHERE {key}=?", [(row[key],) for row in rows])
+
+        while not finished:
+            await db.execute_atomic([], before=drain_batch)
+
+    await drain_table("fts_contents", "sha256", 100)
+    await drain_table("fts_filenames", "file_id", 500)
+
+
 async def migrate_fts_contents(
     db: DatabaseManager, fts: FTSManager, *, data_dir: str, latex_delimiters: LatexDelimitersConfig
 ) -> None:
     """启动接单前分批迁移旧索引；成功记录随替换原子清除，失败保留原因供下次重试。"""
+    await _drain_tokenizer_v5(db, fts)
     cursor = ""
     while rows := await db.fetchall("SELECT sha256 FROM fts_rebuild_queue WHERE sha256>? ORDER BY sha256 LIMIT 100", (cursor,)):
         for row in rows:

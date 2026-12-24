@@ -169,7 +169,8 @@ def _normalize_pdf_model_list(model_list: list[list[dict[str, Any]]]) -> None:
             normalized_blocks.append(block)
         page_model_list[:] = normalized_blocks
         if bbox_fallback_count or dropped_count:
-            logger.warning(
+            log = logger.warning if dropped_count else logger.debug
+            log(
                 "PDF text block normalization: page_idx={}, bbox_fallback={}, dropped={}",
                 page_idx,
                 bbox_fallback_count,

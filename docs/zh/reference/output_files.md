@@ -31,10 +31,18 @@ DocVortex 图片物化与命名规则。ZIP 文件名和正文成员组织仍由
 页号是从 0 开始的原始 `page_idx`，块号取所属视觉父块 index；正文内序号从 1 开始，
 按所有 `<img src=...>` 的顺序计数，外链图片保留原地址但也占序号。
 同名同字节复用，同名不同字节追加 `_duplicate_n`；不同语义位置不按内容合并名称。
-扩展名转小写，图片字节不重新编码。命名与 Markdown、JSON、HTML/LaTeX 引用同步更新。
+默认结果包将扩展名转为小写，保留原有图片字节，并同步更新正文中的引用。
 
 历史 ZIP 按已有引用读取，不自动改名或生成旧名称别名。下游应读取实际图片引用，避免拼接旧的
 `image_body` / `table_body` 文件名。WebUI 从已保存的结果包读取素材。
+
+### PDF 切图与段内小图
+
+从 4.5 起，PDF 切图和 Basic 表格内的切图默认使用无损 WebP，例如 `images/page_0_image_1.webp`。读取素材时请使用 Markdown 或 JSON 中的实际路径。已有结果和其他来源的图片仍可能使用 PNG、JPEG 等格式。
+
+Tasks 和 WebUI 导出 LaTeX 压缩包时，会把引用的 WebP 转成 PNG 并更新 `.tex` 中的路径。一次请求同时导出默认结果和 LaTeX 时，同一张图可能有两份文件。Markdown 和 Middle JSON 仍引用 WebP，LaTeX 引用 PNG。
+
+正文中的 `[IMG-1]` 链接指向同页的小图。每页重新编号，跨页或分批汇总时请用链接的 `url` 匹配目标的 `anchor`。例如，`page_idx=4` 的首个段内小图链接为 `#mineru-inline-p5-img-1`。
 
 ## 九种渲染目标
 
@@ -138,6 +146,12 @@ full_markdown = render_markdown(result.middle_json, mode=RenderMode.FULL)
 ```
 
 可以通过 `ParseResult.from_json(result.to_json())` 往返读取当前结果。旧版 `_backend`、`pdf_info`、`_version_name` 不属于此协议；历史数据兼容见[迁移指南](migration_4.md)，不要手工改一个版本号就当作格式已迁移。
+
+### 把矫正后的区域标回原文
+
+OCR 旋转或矫正整页后，块的 `bbox` 使用矫正页的归一化坐标。WebUI 和 Doclib 截图会自动映射回原文。自行绘制标框时，请读取 Middle JSON 的可选字段 `extensions.mineru_source_transforms`。键是从 0 开始的 `page_idx` 转成的字符串，例如第 5 页使用 `"4"`。若该页没有矩阵，沿用原坐标。
+
+对矩形的四个角点分别应用该页的 3 × 3 逆变换矩阵。将矩阵左乘列向量 `[x, y, 1]ᵀ` 得到 `[u, v, w]ᵀ`，用 `(u/w, v/w)` 作为原页上的归一化点。取四个投影点的外接框，裁到页内后再按显示宽高换算成像素。原 PDF 的页面旋转已计入映射。
 
 ## Structured Content
 

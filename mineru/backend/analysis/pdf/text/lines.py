@@ -3,8 +3,8 @@
 
 from __future__ import annotations
 
-from .....types import ContentType
 from .....model.ocr.geometry import _is_overlaps_x_exceeds_threshold, _is_overlaps_y_exceeds_threshold
+from .....types import BBox, ContentType
 from .models import _AnalyzeLine, _AnalyzeSpan
 
 VERTICAL_SPAN_HEIGHT_TO_WIDTH_RATIO_THRESHOLD = 2
@@ -31,13 +31,28 @@ def is_vertical_text_block_by_spans(spans: list[_AnalyzeSpan]) -> bool:
     return vertical_span_count / valid_span_count > VERTICAL_SPAN_IN_BLOCK_THRESHOLD
 
 
-def group_spans_to_lines(spans: list[_AnalyzeSpan]) -> list[_AnalyzeLine]:
+def _is_single_vertical_column(spans: list[_AnalyzeSpan], bbox: BBox) -> bool:
+    """仅当竖排版面内的短文本框沿同一列排列时，补足单框高宽比不足的证据。"""
+    x0, y0, x1, y1 = bbox
+    if len(spans) < 2 or y1 - y0 <= VERTICAL_SPAN_HEIGHT_TO_WIDTH_RATIO_THRESHOLD * (x1 - x0):
+        return False
+    for span in spans:
+        left, top, right, bottom = span.bbox
+        if span.type != ContentType.TEXT or bottom - top < right - left:
+            return False
+        x0, x1 = max(x0, left), min(x1, right)
+    return x0 < x1
+
+
+def group_spans_to_lines(spans: list[_AnalyzeSpan], *, vertical_bbox: BBox | None = None) -> list[_AnalyzeLine]:
     """直接把私有 span 分组成有序行，不再构造带临时字段的公开 Block。"""
     for span in spans:
         if span.type == ContentType.INTERLINE_EQUATION:
             span.type = ContentType.INLINE_EQUATION
 
-    if is_vertical_text_block_by_spans(spans):
+    if is_vertical_text_block_by_spans(spans) or (
+        vertical_bbox is not None and _is_single_vertical_column(spans, vertical_bbox)
+    ):
         return vertical_line_sort_spans_from_top_to_bottom(merge_spans_to_vertical_line(spans))
     return line_sort_spans_by_left_to_right(merge_spans_to_line(spans))
 

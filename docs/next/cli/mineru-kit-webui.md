@@ -153,7 +153,9 @@ Gradio 转换事件在原有输出末尾追加 Structured Content JSON 文本，
 
 下载按钮位于右侧结果栏的标签行最右端，图标右侧按界面语言显示“下载”或“Download”，鼠标悬停或键盘聚焦即可展开菜单。菜单包含 Markdown、JSON、HTML、DOCX、LaTeX、EPUB 和 PDF。下载文件由 Gradio 从本次保存的结果按需生成，不新增 API job 输出格式。Markdown 和 JSON 分别下载独立 ZIP，根目录放置同名 `.md` 或 `.json`，图片放在 `images/`，正文及 JSON 图片字段使用相对路径。JSON 内容使用 Structured Content，不包含 Middle JSON。LaTeX 下载包包含 `.tex` 与 `images/`，可交给 XeLaTeX 使用；Gradio 不自动执行 TeX 编译。预览和下载的单个 HTML 均使用当前 Gradio 服务的图片 HTTP 链接，不嵌入 base64；链接可用性取决于当前服务和任务文件。
 
-图片名称使用原始零基页索引和所属父块的 `type/index`，例如 `images/page_1_image_3.jpg` 表示原第 2 页、索引为 3 的图片块。整表截图使用 `page_1_table_3.jpg`，表内图片按出现顺序使用 `page_1_table_image_3_1.png`、`page_1_table_image_3_2.png`。裁页不会重新编号，下载打包保持相同图片名称；代码和算法不生成截图。历史任务不迁移，重新转换后使用该命名。
+图片名称使用从 0 开始的原始页索引和所属父块的 `type/index`，选取部分页面不会重新编号。PDF 解析生成的截图和表内裁图默认使用无损 WebP。例如，`images/page_1_image_3.webp` 表示原第 2 页、索引为 3 的图片块。整表截图的文件名形如 `page_1_table_3.webp`，表内图片按出现顺序命名为 `page_1_table_image_3_1.webp`、`page_1_table_image_3_2.webp`。代码和算法不生成截图。
+
+Markdown 和 JSON 下载包保留图片原格式，已有的 JPG、PNG 等素材也可保留原扩展名。LaTeX 下载包会将 WebP 转成 PNG 并同步更新 `.tex` 中的引用。历史任务不迁移，重新转换后使用上述命名。
 
 每次选择格式后，按钮会显示“准备中”，文件就绪后自动开始下载，无需再次点击。再次下载时，HTML 根据当前访问地址重新生成，其他格式复用已有文件；生成失败时显示错误并允许重试。清除、更换文件或重新解析会使旧下载请求失效。
 
@@ -167,7 +169,7 @@ MinerU 自定义文案跟随浏览器首选语言：中文（包括 `zh-CN`、`z
 
 ## 预览与兼容边界
 
-Office 类文件（DOC/DOCX、PPT/PPTX、XLS/XLSX、RTF、ODT/ODS/ODP）上传后，浏览器从当前 WebUI 读取原文件，使用随包分发的 exav 只读预览，无需将文件链接提供给第三方服务。预览与解析互相独立。Office 公式由 MathJax 以 STIX2 渲染成 SVG，Markdown 结果使用 NewCM 和 CHTML。特殊符号、图表和嵌入图片可能与原文有差异。
+Office 类文件（DOC/DOCX、PPT/PPTX、XLS/XLSX、RTF、ODT/ODS/ODP）上传后，浏览器从当前 WebUI 读取原文件，使用随包分发的 exav 只读预览，无需将文件链接提供给第三方服务。预览与解析互相独立。Office 原文预览和 Markdown 结果预览均使用 MathJax，以 NewCM 字体将公式渲染为 SVG。特殊符号、图表和嵌入图片可能与原文有差异。
 
 公式引擎、字体、Prism 和 Mermaid 由站点下的 `/_mineru/render/` 路由提供。只有随包分发的公开静态资源允许跨域读取，结果页保留独立沙箱。下载 HTML 保留 DocVortex 的原有外链，上传 HTML/MHTML 的原文也可能引用外部资源。
 

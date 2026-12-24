@@ -127,7 +127,10 @@ def test_vlm_block_unescapes_only_text_dollars(effort: str, kind: str) -> None:
         {"type": "page_footnote", "content": r"Total \[\text{\$2}\]", "bbox": [0, 0.9, 1, 1]},
     ]
     with Image.new("RGB", (100, 100)) as image:
-        state = SimpleNamespace(images_layout_res=[[]], images_pil_list=[image])
+        # 当前窗口只有一页，未做联合矫正，Advanced 应沿用整页 VLM 版面。
+        state = SimpleNamespace(
+            images_layout_res=[[]], vl_style_layout_blocks=[[]], images_pil_list=[image], vlm_layout_pages=lambda: [0]
+        )
         blocks = _prepare_window_result(state, [source], effort=effort, parse_mode="ocr")
         _fill_window_block_content_and_lines(
             [{"img_pil": image, "scale": 1.0}],

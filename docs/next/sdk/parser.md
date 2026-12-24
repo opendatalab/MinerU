@@ -35,7 +35,14 @@ with MinerUParser(tier="flash", parse_mode="txt") as parser:
 ## 路由与执行
 
 本地路径读取后按文件类型进入 `doc_analyze()` / `aio_doc_analyze()`。
-图片先转为 PDF；PDF 支持 [页范围](../page-ranges.md)，非 PDF 输入的非空页范围报错。
+图片先转为 PDF。PDF 支持 [页范围](../page-ranges.md)，非 PDF 输入的非空页范围报错。
+启用自动分页时，支持横向分页的 DocVortex 会检查宽幅图片中的重复竖线、虚线和分色边界。
+识别出至少三个独立折面后，按画面从左到右生成页面。仅有栏间留白或一条中缝时保持整页。
+折页计划采用 `axis="x"`，切点对应转正后的图片横坐标。设置 `MINERU_LONG_PAGE_PAGINATION=off` 可关闭自动分页。
+
+Standard OCR 对明显缩小的宽幅单图，优先从验证过的整页图像中裁取小正文框，保留版面和页码。
+已经纠偏、无法确认原图坐标或超过像素预算时，继续使用页面渲染图。
+
 原生 Office、HTML/MHTML、CSV/TSV、EPUB、OFD 由 DocVortex 解析并记录实际 Flash/txt 元数据。
 直接 Python parser 的有效 tier 参数不改变这些原生路径；CLI 单文件对显式质量档位另有校验，见 [档位边界](tiers-errors.md)。
 

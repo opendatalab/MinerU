@@ -13,9 +13,10 @@ import hashlib
 import json
 import math
 import os
+from dataclasses import dataclass
 from itertools import combinations
 from statistics import median
-from typing import Dict, List, Optional, Sequence, Tuple, Union
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 from docvortex.geometry import normalize_to_int_bbox
@@ -95,9 +96,20 @@ def load_preprocess_config(model_dir: str) -> Dict:
 
 
 def preprocess_layout_image(
-    image: Image.Image | np.ndarray, size: tuple[int, int], rescale_factor: float
+    image: Image.Image | np.ndarray, size: tuple[int, int], rescale_factor: float, *, out: np.ndarray | None = None
 ) -> tuple[np.ndarray, tuple[int, int]]:
-    """按目标宽高用 Pillow Lanczos 缩放 RGB 页图，返回 CHW float32 像素及原图高宽。"""
+    """按目标宽高用 Pillow Lanczos 缩放 RGB 页图，返回 CHW float32 像素及原图高宽。
+
+    若传入 out，它必须是可写且 C 连续的 float32 ndarray，形状为 (3, size[1], size[0])，即 (3, 高, 宽)。
+    归一化结果直接写入 out。
+    """
+    if out is not None:
+        if not isinstance(out, np.ndarray):
+            raise TypeError(f"Unsupported out buffer type for PP-DocLayoutV4: {type(out)}")
+        expected_shape = (3, size[1], size[0])
+        if out.shape != expected_shape or out.dtype != np.float32 or not out.flags.c_contiguous or not out.flags.writeable:
+            raise ValueError(f"out must be a writeable C-contiguous float32 ndarray with shape {expected_shape}")
+
     if isinstance(image, np.ndarray) and image.ndim == 3 and image.shape[2] == 3 and image.dtype in (np.uint16, np.float32):
         # Pillow 仅对单通道支持这些位深，逐通道缩放以保留原有数值范围。
         original_size = image.shape[:2]
@@ -118,7 +130,7 @@ def preprocess_layout_image(
         if image.mode != "RGB":
             image = image.convert("RGB")
         resized = np.asarray(image.resize(size, Image.Resampling.LANCZOS)).transpose(2, 0, 1)
-    return np.multiply(resized, rescale_factor, dtype=np.float32, order="C"), original_size
+    return np.multiply(resized, rescale_factor, dtype=np.float32, order="C", out=out), original_size
 
 
 def label_to_color(label: str) -> Tuple[int, int, int]:
@@ -129,6 +141,16 @@ def label_to_color(label: str) -> Tuple[int, int, int]:
     value = 0.85 + (digest[2] / 255.0) * 0.1
     r, g, b = colorsys.hsv_to_rgb(hue, saturation, value)
     return int(r * 255), int(g * 255), int(b * 255)
+
+
+@dataclass(frozen=True)
+class LayoutPagePrediction:
+    """保留原图高宽、解码后的四角点和页级几何，以便在新坐标系中重新后处理。"""
+
+    boxes: list[dict[str, Any]]
+    raw_prediction: dict[str, np.ndarray]
+    warp_params: tuple[float, float, float, float, float] | None
+    image_size: tuple[int, int]  # (height, width)
 
 
 class PPDocLayoutV4PostProcessor:
@@ -252,6 +274,35 @@ class PPDocLayoutV4PostProcessor:
         if label not in {"inline_formula", "display_formula"}:
             raise ValueError(f"Unsupported formula label: {label}")
         PPDocLayoutV4PostProcessor._set_box_label(box, label)
+
+    def postprocess_prediction(
+        self,
+        prediction: dict[str, np.ndarray],
+        image_size: tuple[int, int],
+        *,
+        use_paddlex_filter_boxes: bool | None = None,
+    ) -> list[dict[str, Any]]:
+        """对原图或矫正后的检测框执行相同的裁边、去重和版面整理。"""
+        use_filter = self.use_paddlex_filter_boxes if use_paddlex_filter_boxes is None else use_paddlex_filter_boxes
+        return self._apply_layout_post_process(
+            self._parse_prediction(prediction, image_size), image_size=image_size, use_paddlex_filter_boxes=use_filter
+        )
+
+    def _build_page_prediction(
+        self,
+        prediction: dict[str, np.ndarray],
+        image_size: tuple[int, int],
+        *,
+        use_paddlex_filter_boxes: bool,
+    ) -> LayoutPagePrediction:
+        """将两种后端的单页输出统一封装，无效几何不影响原始版面。"""
+        warp = prediction.get("warp_params")
+        params = None
+        if warp is not None and warp.shape == (5,) and np.isfinite(warp).all():
+            roll, conf, shear, kx, ky = map(float, warp)
+            params = (roll, conf, shear, kx, ky)
+        boxes = self.postprocess_prediction(prediction, image_size, use_paddlex_filter_boxes=use_paddlex_filter_boxes)
+        return LayoutPagePrediction(boxes, prediction, params, image_size)
 
     def _parse_prediction(self, result: dict[str, np.ndarray], image_size: tuple[int, int]) -> list[dict]:
         """将两个后端解码后的外接框裁到页边界，输出统一的标签和阅读序号。"""
@@ -681,6 +732,26 @@ class PPDocLayoutV4PostProcessor:
         return boxes
 
     @classmethod
+    def _filter_duplicate_image_formulas(cls, boxes: List[Dict]) -> List[Dict]:
+        """独立图片与公式完全同框时只保留截图，图内小公式及可能属于正文或表格的候选照常处理。"""
+        images = {tuple(box["bbox"]) for box in boxes if box["label"] == "image"}
+        if not images:
+            return boxes
+        kept = []
+        for box in boxes:
+            if cls._is_inline_formula_box(box) and tuple(box["bbox"]) in images:
+                # 只消除孤立同框冲突，避免误删其他块要消费的公式和 OCR 遮罩。
+                if not any(
+                    other is not box
+                    and other["label"] != "image"
+                    and cls._calculate_intersection_area(box["bbox"], other["bbox"]) > 0
+                    for other in boxes
+                ):
+                    continue
+            kept.append(box)
+        return kept
+
+    @classmethod
     def _filter_formula_boxes_inside_page_marginals(
         cls,
         boxes: List[Dict],
@@ -745,6 +816,7 @@ class PPDocLayoutV4PostProcessor:
         )
         processed_boxes = cls._filter_formula_boxes_inside_page_marginals(processed_boxes, cover_threshold=0.8)
         processed_boxes = cls._relabel_formula_boxes(processed_boxes, overlap_threshold=0.7)
+        processed_boxes = cls._filter_duplicate_image_formulas(processed_boxes)
         # 只调整最终仍为 image 的主体，不把临时来源信息写入公开检测字典。
         processed_boxes.sort(
             key=lambda box: (
@@ -818,6 +890,7 @@ __all__ = [
     "DEFAULT_RESCALE_FACTOR",
     "PP_DOCLAYOUT_V4_LABEL_TO_ID",
     "PP_DOCLAYOUT_V4_LABELS",
+    "LayoutPagePrediction",
     "PPDocLayoutV4PostProcessor",
     "label_to_color",
     "load_preprocess_config",

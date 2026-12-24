@@ -18,7 +18,7 @@ import copy
 import time
 import warnings
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import AbstractContextManager, nullcontext
+from contextlib import AbstractContextManager, closing, nullcontext
 from pathlib import Path
 from typing import Any, List, Literal, Optional, Tuple, Union
 
@@ -29,11 +29,18 @@ from tqdm import tqdm
 from ..runtime.onnx import DirectMLSession, WebGPUSession, ort_session
 from ..runtime.onnx_rec import REC_IDS_OUTPUT, REC_SCORES_OUTPUT, prepare_rec_model, validate_rec_outputs
 from .._internal.pytorchocr.data.imaug.operators import DetResizeForTest, NormalizeImage
+from .batching import detection_batches, prepare_batches
 from .db_postprocess import DBPostProcess
 from .resources import PPOCRV6_DICT_PATH
 from .seal_crop import CropByPolys, SortPolyBoxes, filter_valid_seal_crops
 from .geometry import merge_det_boxes, sorted_boxes, update_det_boxes
-from .image import check_img, get_rotate_crop_image_for_text_rec, preprocess_image, resize_text_recognition_image
+from .image import (
+    check_img,
+    get_rotate_crop_image_for_text_rec,
+    preprocess_image,
+    recognition_batches,
+    resize_text_recognition_batch,
+)
 
 DetectionBoxes = np.ndarray | list[np.ndarray]
 
@@ -131,8 +138,7 @@ class TextDetectorONNX:
         if resized is None:
             return None
 
-        norm = self.normalize_op({"image": resized})["image"]
-        chw = np.ascontiguousarray(norm.transpose(2, 0, 1)[np.newaxis, ...], dtype=np.float32)
+        chw = self.normalize_op.to_chw(resized)[np.newaxis]
 
         src_h, src_w = img.shape[:2]
         ratio_h, ratio_w = ratios
@@ -179,7 +185,9 @@ class TextDetectorONNX:
         """单图复用同尺寸合批路径，保持四边形及印章多边形的返回类型。"""
         return self.batch_predict([img], max_batch_size=1)[0]
 
-    def _run_det_batch(self, items: list[tuple[int, np.ndarray, np.ndarray, float]]) -> list[tuple[int, DetectionBoxes, float]]:
+    def _run_det_batch(
+        self, items: list[tuple[int, np.ndarray, np.ndarray, float]], recovered_boxes: dict[int, np.ndarray | None] | None
+    ) -> list[tuple[int, DetectionBoxes, float]]:
         """执行同尺寸检测批次；共享推理耗时均摊到各图，后处理使用各自原图信息。"""
         pixels = np.concatenate([item[1] for item in items], axis=0)
         started = time.perf_counter()
@@ -191,6 +199,11 @@ class TextDetectorONNX:
         for position, (index, _, shape_list, preprocess_seconds) in enumerate(items):
             started = time.perf_counter()
             boxes = self._postprocess(predictions[position : position + 1], shape_list[0])
+            if recovered_boxes is not None and index in recovered_boxes and len(boxes) == 0:
+                shape = (int(shape_list[0, 0]), int(shape_list[0, 1]))
+                recovered = self.postprocess_op.rescore_empty(predictions[position, 0], shape)
+                if recovered is not None:
+                    recovered_boxes[index] = self._filter_det_res(recovered, shape)
             results.append((index, boxes, preprocess_seconds + elapsed + time.perf_counter() - started))
         return results
 
@@ -201,8 +214,10 @@ class TextDetectorONNX:
         tqdm_enable: bool = False,
         tqdm_desc: str = "OCR-det Predict",
         tqdm_progress_bar: Optional[Any] = None,
+        *,
+        recovered_boxes: dict[int, np.ndarray | None] | None = None,
     ) -> list[tuple[DetectionBoxes | None, float]]:
-        """按预处理后尺寸分桶，桶满即真批处理，最后恢复输入顺序。"""
+        """按尺寸分桶并恢复输入顺序，仅为 recovered_boxes 指定的原图索引单独回填补检框。"""
         if max_batch_size < 1:
             raise ValueError("max_batch_size must be positive")
         if not img_list:
@@ -215,30 +230,26 @@ class TextDetectorONNX:
             should_close = True
 
         results: list[tuple[DetectionBoxes | None, float]] = [(None, 0.0)] * len(img_list)
-        buckets: dict[tuple[int, ...], list[tuple[int, np.ndarray, np.ndarray, float]]] = {}
 
-        def flush(items: list[tuple[int, np.ndarray, np.ndarray, float]]) -> None:
-            """回填已完成批次并更新进度，释放桶内的预处理张量。"""
-            for index, boxes, elapsed in self._run_det_batch(items):
-                results[index] = (boxes, elapsed)
-            pbar.update(len(items))
-            items.clear()
+        def prepare(indices: list[int]) -> list[tuple[int, np.ndarray, np.ndarray, float]]:
+            """准备同尺寸输入，空图保留默认结果，实际会话始终在调用线程执行。"""
+            items = []
+            for index in indices:
+                started = time.perf_counter()
+                data = self._preprocess(img_list[index])
+                if data is not None:
+                    items.append((index, *data, time.perf_counter() - started))
+            return items
 
         try:
-            for i, img in enumerate(img_list):
-                started = time.perf_counter()
-                prepared = self._preprocess(img)
-                if prepared is None:
-                    pbar.update(1)
-                    continue
-                pixels, shape_list = prepared
-                key = tuple(pixels.shape[1:])
-                items = buckets.setdefault(key, [])
-                items.append((i, pixels, shape_list, time.perf_counter() - started))
-                if len(items) == max_batch_size:
-                    flush(buckets.pop(key))
-            for items in buckets.values():
-                flush(items)
+            groups = detection_batches(img_list, max_batch_size, self.resize_op.output_size, flush_full=True)
+            gpu = isinstance(self.session, (DirectMLSession, WebGPUSession))
+            with closing(prepare_batches(groups, prepare, prefetch=gpu)) as prepared:
+                for indices, items in zip(groups, prepared, strict=True):
+                    if items:
+                        for index, boxes, elapsed in self._run_det_batch(items, recovered_boxes):
+                            results[index] = (boxes, elapsed)
+                    pbar.update(len(indices))
         finally:
             if should_close:
                 pbar.close()
@@ -281,10 +292,6 @@ class TextRecognizerONNX:
         if compact.num_classes != len(self.character):
             raise ValueError(f"OCR CTC output has {compact.num_classes} classes but dictionary requires {len(self.character)}")
 
-    def _resize_norm_img(self, img: np.ndarray, max_wh_ratio: float) -> np.ndarray:
-        """复用标准识别输入处理，包含最小宽度与超长文字宽度上限。"""
-        return resize_text_recognition_image(img, max_wh_ratio, (self.img_c, self.img_h, self.img_w))
-
     def _decode(self, idx: np.ndarray, prob: np.ndarray) -> Tuple[str, float]:
         """解码已在 ONNX 图内归约的 ID/置信度，保留 CTC 和空行语义。"""
         # collapse consecutive duplicates
@@ -303,6 +310,8 @@ class TextRecognizerONNX:
         tqdm_enable: bool = False,
         tqdm_desc: str = "OCR-rec Predict",
         tqdm_progress_bar: Optional[Any] = None,
+        *,
+        split_wide_batches: bool = False,
     ) -> Tuple[List[Tuple[str, float]], float]:
         if not img_list:
             return [], 0.0
@@ -312,7 +321,12 @@ class TextRecognizerONNX:
 
         # 按宽高比排序（加速 batch 内 padding 效率）
         width_list = [img.shape[1] / float(img.shape[0]) for img in img_list]
-        indices = np.argsort(np.array(width_list))
+        batches = recognition_batches(
+            width_list,
+            self.rec_batch_num,
+            split_wide_batches=split_wide_batches,
+            image_shape=(self.img_c, self.img_h, self.img_w),
+        )
 
         rec_res: List[Tuple[str, float]] = [("", 0.0)] * img_num
 
@@ -322,14 +336,15 @@ class TextRecognizerONNX:
             pbar = tqdm(total=img_num, desc=tqdm_desc, disable=not tqdm_enable)
             should_close = True
 
-        batch_num = self.rec_batch_num
         names = [REC_IDS_OUTPUT, REC_SCORES_OUTPUT]
 
         def prepare_batch(rows: np.ndarray) -> dict[str, np.ndarray]:
             """按当前批最宽的行准备输入，保留原有排序和缩放规则。"""
             ratio = width_list[rows[-1]]
-            images = [self._resize_norm_img(img_list[i], ratio) for i in rows]
-            return {self.input_name: np.stack(images)}
+            pixels = resize_text_recognition_batch(
+                [img_list[i] for i in rows], ratio, (self.img_c, self.img_h, self.img_w)
+            )
+            return {self.input_name: pixels}
 
         def decode_batch(outputs: list[np.ndarray], size: int) -> list[tuple[str, float]]:
             """校验紧凑输出后按批内顺序解码。"""
@@ -350,28 +365,27 @@ class TextRecognizerONNX:
         try:
             # 以实际会话为准，GPU 初始化回退到 CPU 时也使用双线程。单批不建线程池。
             gpu = isinstance(self.session, (DirectMLSession, WebGPUSession))
-            if img_num > batch_num and (gpu or self.session.get_providers() == ["CPUExecutionProvider"]):
+            if len(batches) > 1 and (gpu or self.session.get_providers() == ["CPUExecutionProvider"]):
                 worker = ThreadPoolExecutor(max_workers=1 if gpu else 2, thread_name_prefix="ocr-rec")
 
             # 每次至多提交四批，限制在途任务和临时张量数量。
-            for start in range(0, img_num, batch_num * 4):
-                window = indices[start : start + batch_num * 4]
-                batches = [window[i : i + batch_num] for i in range(0, len(window), batch_num)]
+            for start in range(0, len(batches), 4):
+                window = batches[start : start + 4]
                 if worker is None:
-                    for rows in batches:
+                    for rows in window:
                         collect(rows, recognize_batch(rows))
                 elif gpu:
                     # DML 和 WebGPU 仅让推理与主线程的预处理重叠，保留原有会话锁。
                     pending = []
                     try:
-                        for rows in batches:
+                        for rows in window:
                             pending.append((rows, worker.submit(self.session.run, names, prepare_batch(rows))))
                     finally:
                         # 后批预处理失败时也先读取已提交的批次，按原顺序报告首个错误。
                         for rows, future in pending:
                             collect(rows, decode_batch(future.result(), len(rows)))
                 else:
-                    for rows, results in zip(batches, worker.map(recognize_batch, batches), strict=True):
+                    for rows, results in zip(window, worker.map(recognize_batch, window), strict=True):
                         collect(rows, results)
         finally:
             if worker is not None:
@@ -458,6 +472,7 @@ class PPOCRv6ONNX:
         tqdm_progress_bar: Optional[Any] = None,
         *,
         det_boxes: np.ndarray | None = None,
+        split_wide_batches: bool = False,
     ) -> List[Optional[List]]:
         """保持统一 OCR 调用协议，并按模式执行检测、裁剪和识别。"""
         assert isinstance(img, (np.ndarray, list, str, bytes))
@@ -514,6 +529,7 @@ class PPOCRv6ONNX:
                         tqdm_enable=tqdm_enable,
                         tqdm_desc=tqdm_desc,
                         tqdm_progress_bar=tqdm_progress_bar,
+                        split_wide_batches=split_wide_batches,
                     )
                     ocr_res.append(rec_res)
                 return ocr_res

@@ -40,6 +40,7 @@ from .parse_server_state import ParseServerHealth, ProbeResult
 from .base import AsyncDoclibInterface
 from .config_schema import validate_config_value
 from .core.db import DatabaseManager
+from .core.fts import FTS_SEP
 from .core.parse_artifacts import parse_batch_is_readable, parse_batch_json_path, parse_coverage, read_batch_plan
 from .remote_api import REMOTE_API_KEY_CONFIG, resolve_remote_api_key
 from .rows import (
@@ -657,6 +658,7 @@ class DoclibServer(AsyncDoclibInterface):
     ) -> SearchResponse:
         start_ms = _now_ms()
         await _record_telemetry_count(self.state, "search.request.count")
+        query = query.replace(FTS_SEP, " ")
         try:
             results, total = await self.state.search_svc.search(
                 query=query,
@@ -685,6 +687,7 @@ class DoclibServer(AsyncDoclibInterface):
         """返回完整有效匹配数，并按调用方指定的偏移量分页。"""
         start_ms = _now_ms()
         await _record_telemetry_count(self.state, "find.request.count")
+        query = query.replace(FTS_SEP, " ")
         try:
             results, total = await self.state.search_svc.search_filenames(
                 query=query,
@@ -1258,12 +1261,6 @@ def _ensure_managed_parse_server_models_ready(tier: ManagedServerTier, param: st
         result = verify_model_repo(repo)
         if result.ready:
             continue
-        if repo.legacy_name and (result.root.parent / repo.legacy_name).is_dir():
-            try:
-                repo.ensure(source="local")
-                continue
-            except FileNotFoundError:
-                result = verify_model_repo(repo)
         missing_repos.append(_format_missing_model_repo(repo, result.missing_paths))
 
     if not missing_repos:

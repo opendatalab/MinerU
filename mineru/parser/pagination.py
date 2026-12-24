@@ -73,12 +73,17 @@ class PaginationPlan:
             raise ValueError("Invalid pagination source identity")
         if image:
             cuts = plan["cuts"]
+            version, axis = plan.get("schema_version", 1), plan.get("axis", "y")
+            if type(version) is not int or (version, axis) not in ((1, "y"), (2, "x")):
+                raise ValueError("Invalid image pagination axis or schema")
+            extent = plan.get("width_px" if axis == "x" else "height_px")
             if (
                 not isinstance(cuts, list)
                 or len(cuts) < 2
+                or type(extent) is not int
                 or any(type(n) is not int for n in cuts)
                 or cuts[0] != 0
-                or cuts[-1] != plan.get("height_px")
+                or cuts[-1] != extent
                 or any(a >= b for a, b in zip(cuts, cuts[1:]))
             ):
                 raise ValueError("Invalid image pagination cuts")

@@ -10,7 +10,6 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
 
-import numpy as np
 import pytest
 from PIL import Image
 
@@ -428,16 +427,17 @@ def test_layout_batch_respects_image_absorption_filter_switch(
         model.device = "cpu"
         model.model = Mock()
         pixels = torch.zeros((3, 16, 16))
+        monkeypatch.setattr(model, "_preprocess_single_image", Mock(return_value=(pixels, (200, 200))))
         monkeypatch.setattr(model, "_post_process_object_detection", Mock(return_value=[{}]))
     else:
         pytest.importorskip("onnxruntime")
         from mineru.model.layout.pp_doclayout_v4_onnx import PPDocLayoutV4LayoutModelONNX
 
         model = object.__new__(PPDocLayoutV4LayoutModelONNX)
-        pixels = np.zeros((3, 16, 16), dtype=np.float32)
+        model.imgsz = (16, 16)
+        model.rescale_factor = 1.0 / 255
         monkeypatch.setattr(model, "_run_session", Mock(return_value=[{}]))
     model.use_paddlex_filter_boxes = True
-    monkeypatch.setattr(model, "_preprocess_single_image", Mock(return_value=(pixels, (200, 200))))
     monkeypatch.setattr(model, "_parse_prediction", Mock(return_value=deepcopy(raw)))
 
     with Image.new("RGB", (200, 200)) as image:
@@ -860,6 +860,36 @@ def test_near_duplicate_text_formula_pair_preserves_both_semantic_layers(
     result = PPDocLayoutV4PostProcessor._apply_layout_post_process([parent, formula], use_paddlex_filter_boxes=use_filter)
     assert result == [parent, dict(formula, label="inline_formula", cls_id=15)]
     assert len(_build_formula_inputs([result])[0]) == 1
+
+
+@pytest.mark.parametrize("formula_label", ["display_formula", "inline_formula"])
+@pytest.mark.parametrize("use_filter", [False, True])
+def test_identical_image_and_formula_keep_only_image(
+    processor: type[PPDocLayoutV4PostProcessor], formula_label: str, use_filter: bool
+) -> None:
+    """同框的高分公式不应挤掉图片，原图保留且不再进入公式识别。"""
+    bbox = (313, 774, 1324, 1297)
+    image = _layout_box("image", bbox, index=2, score=0.5843)
+    formula = _layout_box(formula_label, bbox, index=1, score=0.9017)
+    result = processor._apply_layout_post_process([formula, image], use_paddlex_filter_boxes=use_filter)
+    assert result == [dict(image, index=1)]
+    assert _build_formula_inputs([result]) == [[]]
+
+
+def test_keep_formula_without_an_isolated_identical_image() -> None:
+    """仅有公式、图内小公式、近似重合和其他块参与的同框都保留公式识别。"""
+    bbox = (0, 0, 100, 100)
+    image = _layout_box("image", bbox, index=1)
+    formula = _layout_box("display_formula", bbox, index=2)
+    for layout in (
+        [formula],
+        [image, dict(formula, bbox=[0, 0, 99, 100])],
+        [image, dict(formula, bbox=[20, 20, 60, 60])],
+        [image, formula, _layout_box("text", (80, 80, 120, 120), index=3)],
+        [image, formula, _layout_box("table", (80, 80, 120, 120), index=3)],
+    ):
+        result = PPDocLayoutV4PostProcessor._apply_layout_post_process(layout)
+        assert len(_build_formula_inputs([result])[0]) == 1
 
 
 def test_formula_number_is_not_suppressed_by_formula_or_text() -> None:
