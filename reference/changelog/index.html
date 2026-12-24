@@ -1433,17 +1433,6 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#parsing-and-service-fixes" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Parsing and service fixes
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
   <a href="#upgrading-from-44" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2557,17 +2546,6 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#parsing-and-service-fixes" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Parsing and service fixes
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
   <a href="#upgrading-from-44" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3612,27 +3590,21 @@
 <h2 id="450">4.5.0<a class="headerlink" href="#450" title="Permanent link">¶</a></h2>
 <h3 id="scans-photos-and-wide-foldouts">Scans, photos, and wide foldouts<a class="headerlink" href="#scans-photos-and-wide-foldouts" title="Permanent link">¶</a></h3>
 <ul>
-<li><strong>Automatic page correction.</strong> OCR corrects rotation, skew, and perspective by default. MinerU checks page edges and layout to reduce unnecessary corrections on straight pages. The WebUI and Doclib screenshots map detected regions back to the original page.</li>
-<li><strong>Panel-by-panel parsing.</strong> Automatic pagination splits wide images from left to right when it detects at least three distinct panels. Column gaps or a single center fold alone leave the page intact. For eligible single-page wide images without geometric correction, Standard OCR crops small text from the original pixels while preserving the reading order of the full page.</li>
-<li><strong>Updated layout detection.</strong> Torch and ONNX now use PP-DocLayoutV4. Flash also uses it to help determine layout and reading order on low-confidence native PDF pages. Advanced recovers consecutive headings and reduces cases where lists turn into tables.</li>
+<li><strong>Automatic page correction.</strong> OCR corrects rotation, skew, and perspective by default. The WebUI and Doclib screenshots map detected regions back to the original page.</li>
+<li><strong>Panel-by-panel parsing.</strong> Automatic pagination splits wide images from left to right when it detects at least three distinct panels. For eligible single-page wide images without geometric correction, Standard OCR crops small text from the original pixels while preserving the reading order of the full page.</li>
+<li><strong>Updated layout detection.</strong> Torch and ONNX now use PP-DocLayoutV4. Flash also uses it to help determine layout and reading order on low-confidence native PDF pages.</li>
 </ul>
 <h3 id="basic-tables-formulas-and-speed">Basic tables, formulas, and speed<a class="headerlink" href="#basic-tables-formulas-and-speed" title="Permanent link">¶</a></h3>
 <ul>
-<li><strong>Better handling of complex tables.</strong> Basic selects UNet or LynxTSR based on ruling lines and text distribution. It improves the placement of text, images, and equations in cells, reduces interference from outer borders, and removes stray soft hyphens at line breaks.</li>
-<li><strong>Smaller model downloads.</strong> PP-FormulaNet Plus-M Lite is the new default formula model. The Basic model bundle is about half the size of the 4.4 bundle, at roughly 433 MB for ONNX or 412 MB for Torch. Formula decoding adapts to the device, with improved CUDA Graph memory reuse.</li>
-<li><strong>Faster multi-page parsing.</strong> OCR prepares the next batch in advance. Table structure recognition can overlap with text recognition. Supported GPUs can process two page windows concurrently when memory allows. Windows improves scheduling on AMD, NVIDIA, and Intel GPUs. Apple silicon Macs get faster MPS text detection.</li>
+<li><strong>Automatic table model selection.</strong> Basic uses grid lines and text layout to choose between UNet and LynxTSR. This helps match text, images, and equations to the correct cells.</li>
+<li><strong>Smaller model downloads.</strong> PP-FormulaNet Plus-M Lite is the new default formula model. The Basic model bundle is about half the size of the 4.4 bundle, at roughly 433 MB for ONNX or 412 MB for Torch.</li>
+<li><strong>Faster multi-page parsing.</strong> Table structure recognition can overlap with text recognition. Supported GPUs can process two page windows concurrently when memory allows.</li>
 </ul>
 <h3 id="webui-search-and-export">WebUI, search, and export<a class="headerlink" href="#webui-search-and-export" title="Permanent link">¶</a></h3>
 <ul>
-<li><strong>Offline document previews.</strong> Preview DOC/DOCX, PPT/PPTX, XLS/XLSX, ODT/ODS/ODP, and RTF files and switch worksheets in the WebUI. The package includes local assets for equations, syntax highlighting, and diagrams. MHTML preview limits recursive stylesheet expansion.</li>
-<li><strong>Search text, titles, and authors.</strong> Doclib improves Chinese tokenization, accent matching, and multilingual search. Existing indexes migrate automatically. Directory watchers skip hidden directories such as <code>.trash</code>.</li>
+<li><strong>Offline document previews.</strong> Preview DOC/DOCX, PPT/PPTX, XLS/XLSX, ODT/ODS/ODP, and RTF files and switch worksheets in the WebUI. The package includes local assets for equations, syntax highlighting, and diagrams.</li>
+<li><strong>Search text, titles, and authors.</strong> Doclib improves Chinese tokenization, accent matching, and multilingual search. Existing indexes migrate automatically.</li>
 <li><strong>Inline image links.</strong> When MinerU can locate an inline image in a paragraph, it adds a link such as <code>[IMG-1]</code> to the image on that page. PDF crops and Basic table-cell crops default to lossless WebP. Tasks and WebUI LaTeX archives include PNG copies and update image references.</li>
-</ul>
-<h3 id="parsing-and-service-fixes">Parsing and service fixes<a class="headerlink" href="#parsing-and-service-fixes" title="Permanent link">¶</a></h3>
-<ul>
-<li>Recover missed OCR lines, improve filtering of hidden PDF characters, and preserve single quotes and backticks at text span boundaries. Prefer tabs when parsing <code>.tsv</code> files.</li>
-<li>Reduce repetition in long formulas and fix LaTeX export issues involving delimiters, special symbols, and line breaks.</li>
-<li>When <code>--upload-dir</code> is omitted or empty, the API server creates a temporary directory and removes it on shutdown or startup failure.</li>
 </ul>
 <h3 id="upgrading-from-44">Upgrading from 4.4<a class="headerlink" href="#upgrading-from-44" title="Permanent link">¶</a></h3>
 <ul>
@@ -4505,7 +4477,7 @@ pip<span class="w"> </span>install<span class="w"> </span>-U<span class="w"> </s
       
     
   
-  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85662, "forks": 7036, "version": "mineru-4.5.0-released", "updated_at": "2026-12-24T13:35:17Z"}</script>
+  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85665, "forks": 7035, "version": "mineru-4.5.0-released", "updated_at": "2026-12-24T19:55:51Z"}</script>
   <script src="../../javascripts/repo-stats.js" defer></script>
 
   </body>
