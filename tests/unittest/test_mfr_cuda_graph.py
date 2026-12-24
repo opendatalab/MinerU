@@ -94,17 +94,28 @@ def test_concurrent_windows_exclude_graph_capture() -> None:
 
 @pytest.mark.skipif(not torch.cuda.is_available() or not torch.version.cuda, reason="需要 NVIDIA CUDA")
 @torch.inference_mode()
-def test_cuda_graph_real_capture_and_reuse() -> None:
-    """用可重复的提前结束结果核对不同批次、反复调用和私有池复用。"""
+def test_cuda_graph_real_capture_and_reuse(monkeypatch: pytest.MonkeyPatch) -> None:
+    """连续录制不同批量的图，核对提前结束结果和首图内存池的复用。"""
+    from mineru.model._internal.pytorchocr.modeling.heads.formula_cuda_graph import CudaDecodeSegment
+
     if torch.cuda.get_allocator_backend() != "native":
         pytest.skip("需要原生缓存分配器")
+    pools = []
+    capture = CudaDecodeSegment.capture
+
+    def record_pool(segment: CudaDecodeSegment) -> torch.cuda.CUDAGraph:
+        """只记录实际池编号，避免测试持有图对象而掩盖引用归零的问题。"""
+        graph = capture(segment)
+        pools.append(graph.pool())
+        return graph
+
+    monkeypatch.setattr(CudaDecodeSegment, "capture", record_pool)
     head = _model("cuda").half()
     # 固定为首步 EOS，覆盖预热阶段已完成的行在回放前重置。
     head.decoder.lm_head = torch.nn.Linear(32, 64, device="cuda", dtype=torch.float16)
     head.decoder.lm_head.weight.zero_()
     head.decoder.lm_head.bias.zero_()
     head.decoder.lm_head.bias[2] = 1
-    pool = None
     for batch in (3, 1, 3):
         inputs = _encoder(torch.randn(batch, 5, 32, device="cuda", dtype=torch.float16))
         head.use_cuda_graph = False
@@ -113,6 +124,4 @@ def test_cuda_graph_real_capture_and_reuse() -> None:
         output = head.generate_export(inputs, {})
         assert torch.equal(ref, output)
         assert output.tolist() == [[0, 2]] * batch
-        if pool is not None:
-            assert head._cuda_graph_workspace[1] is pool
-        pool = head._cuda_graph_workspace[1]
+    assert pools == [head._cuda_graph_workspace[1].pool()] * 3

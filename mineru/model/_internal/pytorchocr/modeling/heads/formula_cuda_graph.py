@@ -92,12 +92,9 @@ class StaticDecodeSegment(ABC):
         device = self.tokens.device
         with _CAPTURE_LOCK, torch.cuda.device(device):
             caller = torch.cuda.current_stream()
-            # 只在相同调用流上共享暂存空间，回放次序与捕获次序相同。模型卸载时一并释放。
+            # 只在同一调用流上按捕获顺序复用内存池，跨流仍使用独立池。
             workspace = getattr(self.head, "_cuda_graph_workspace", None)
-            if workspace is None:
-                workspace = (caller, torch.cuda.MemPool())
-                self.head._cuda_graph_workspace = workspace
-            pool = workspace[1].id if workspace[0] == caller else None
+            pool = workspace[1].pool() if workspace is not None and workspace[0] == caller else None
             side = _warmup_stream(device)
             side.wait_stream(caller)
             with torch.cuda.stream(side):
@@ -111,6 +108,9 @@ class StaticDecodeSegment(ABC):
                         self.step()
                     finally:
                         graph.capture_end()
+                    # 首张图随模型保活，避免相邻两段录图之间主机池引用归零。
+                    if workspace is None:
+                        self.head._cuda_graph_workspace = (caller, graph)
                 finally:
                     caller.wait_stream(side)
         self.position.fill_(self.start)
