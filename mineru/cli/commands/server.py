@@ -13,7 +13,6 @@ from typing import Any
 
 import typer
 from rich.panel import Panel
-from rich.table import Table
 from rich.text import Text
 
 from ...config import get_config
@@ -24,6 +23,7 @@ from ...errors import MineruError
 from ...utils.i18n import t
 from ...utils.stdio import utf8_subprocess_env
 from ...version import __version__
+from .. import output
 from ..contracts import CliContext, RenderableObject
 from ..runtime import run_cli
 
@@ -356,9 +356,9 @@ def _render_server_status(data: ServerStatusResponse | _ServerStartingStatus) ->
         yield t("Server is not running.")
         return
 
-    table = Table(title=t("MinerU Server"))
-    table.add_column(t("Field"), style="cyan")
-    table.add_column(t("Current"), style="green")
+    table = output.create_kv_table(title=t("MinerU Server"))
+    table.add_column(t("Field"), style="cyan", no_wrap=True)
+    table.add_column(t("Current"), style="green", overflow="fold")
     table.add_row(t("PID"), str(_get(data, "pid", "?")))
     table.add_row(t("Uptime"), f"{_get(data, 'uptime_seconds', 0):.0f}s")
     table.add_row(t("Home"), _get(data, "mineru_home", ""))
@@ -389,10 +389,10 @@ def _render_server_status(data: ServerStatusResponse | _ServerStartingStatus) ->
 
     workers = _get(data, "workers")
     if workers:
-        worker_table = Table(title=t("Workers"))
-        worker_table.add_column(t("Component"), style="cyan")
-        worker_table.add_column(t("Running"), style="green")
-        worker_table.add_column(t("Workers"), justify="right")
+        worker_table = output.create_table(title=t("Workers"))
+        worker_table.add_column(t("Component"), style="cyan", no_wrap=True)
+        worker_table.add_column(t("Running"), style="green", no_wrap=True)
+        worker_table.add_column(t("Workers"), justify="right", no_wrap=True)
         worker_table.add_row(t("Watch"), t("yes") if _get(workers, "watch_running", False) else t("no"), "-")
         worker_table.add_row(
             t("Scan"),
@@ -424,12 +424,12 @@ def _render_server_status(data: ServerStatusResponse | _ServerStartingStatus) ->
             t("yes") if _get(workers, "health_check_running", False) else t("no"),
             "-",
         )
+        yield ""
         yield worker_table
 
     watch_stats = _get(data, "watch_stats", [])
     if watch_stats:
-        watch_table = Table(title=t("Watch Stats"))
-        watch_table.add_column(t("Path"), style="cyan", no_wrap=True)
+        watch_table = output.create_table(title=t("Watch Stats"))
         watch_table.add_column(t("Status"), style="green")
         watch_table.add_column(t("Files"), justify="right")
         watch_table.add_column(t("Active"), justify="right")
@@ -439,6 +439,7 @@ def _render_server_status(data: ServerStatusResponse | _ServerStartingStatus) ->
         watch_table.add_column(t("Errors"), justify="right")
         watch_table.add_column(t("Docs"), justify="right")
         watch_table.add_column(t("Parses done/pending/parsing/failed"), justify="right")
+        watch_table.add_column(t("Path"), style="cyan", overflow="fold")
         for item in watch_stats:
             parse_counts = (
                 f"{_get(item, 'parse_done_count', 0)}/"
@@ -447,7 +448,6 @@ def _render_server_status(data: ServerStatusResponse | _ServerStartingStatus) ->
                 f"{_get(item, 'parse_failed_count', 0)}"
             )
             watch_table.add_row(
-                _get(item, "path", ""),
                 _get(item, "status", ""),
                 str(_get(item, "total_files", 0)),
                 str(_get(item, "active_files", 0)),
@@ -457,61 +457,65 @@ def _render_server_status(data: ServerStatusResponse | _ServerStartingStatus) ->
                 str(_get(item, "file_error_count", 0)),
                 str(_get(item, "doc_count", 0)),
                 parse_counts,
+                _get(item, "path", ""),
             )
+        yield ""
         yield watch_table
 
     error_rows = _error_summary_rows(_get(data, "error_summary"))
     if error_rows:
-        error_table = Table(title=t("Error Summary"))
-        error_table.add_column(t("Scope"), style="cyan")
-        error_table.add_column(t("Code"), style="red")
-        error_table.add_column(t("Count"), justify="right")
+        error_table = output.create_table(title=t("Error Summary"))
+        error_table.add_column(t("Scope"), style="cyan", no_wrap=True)
+        error_table.add_column(t("Code"), style="red", no_wrap=True)
+        error_table.add_column(t("Count"), justify="right", no_wrap=True)
         for scope, code, count in error_rows:
             error_table.add_row(scope, code, str(count))
+        yield ""
         yield error_table
 
     recent_scans = _get(data, "recent_scans", [])
     if recent_scans:
-        scan_table = Table(title=t("Recent Scans"))
-        scan_table.add_column(t("ID"), justify="right")
+        scan_table = output.create_table(title=t("Recent Scans"))
+        scan_table.add_column(t("ID"), justify="right", no_wrap=True)
         scan_table.add_column(t("Kind"), style="cyan")
         scan_table.add_column(t("Source"))
         scan_table.add_column(t("Status"), style="green")
-        scan_table.add_column(t("Path"), no_wrap=True)
         scan_table.add_column(t("Seen"), justify="right")
         scan_table.add_column(t("New"), justify="right")
         scan_table.add_column(t("Changed"), justify="right")
         scan_table.add_column(t("Deleted"), justify="right")
         scan_table.add_column(t("Errors"), justify="right")
         scan_table.add_column(t("Error code"), style="red")
+        scan_table.add_column(t("Path"))
         for item in recent_scans:
             scan_table.add_row(
                 str(_get(item, "id", "")),
                 _get(item, "kind", ""),
                 _get(item, "source", ""),
                 _get(item, "status", ""),
-                _get(item, "path", ""),
                 str(_get(item, "files_seen", 0)),
                 str(_get(item, "files_new", 0)),
                 str(_get(item, "files_changed", 0)),
                 str(_get(item, "files_deleted", 0)),
                 str(_get(item, "files_error", 0)),
                 _get(item, "error_code", "") or "",
+                output.CompactPath(_get(item, "path", "")),
             )
+        yield ""
         yield scan_table
 
     ps_data = _get(data, "parse_server")
     if ps_data:
-        ps_table = Table(title=t("Parse Server"))
+        ps_table = output.create_table(title=t("Parse Server"))
         ps_table.add_column(t("Target"), style="cyan")
-        ps_table.add_column(t("Healthy"), style="green")
-        ps_table.add_column(t("Endpoint"), style="dim")
+        ps_table.add_column(t("Healthy"), style="green", no_wrap=True)
+        ps_table.add_column(t("Endpoint"), style="dim", overflow="fold")
         ps_table.add_column(t("Managed"), style="dim")
-        ps_table.add_column(t("Restart"), justify="right")
+        ps_table.add_column(t("Restart"), justify="right", no_wrap=True)
         ps_table.add_column(t("Last probe"), style="dim")
         ps_table.add_column(t("Last ok"), style="dim")
         ps_table.add_column(t("Last fail"), style="dim")
-        ps_table.add_column(t("Tiers"), style="green")
+        ps_table.add_column(t("Tiers"), style="green", overflow="fold")
         for label, key in [(t("Local"), "local"), (t("Remote"), "remote")]:
             ps = _get(ps_data, key, {})
             if _get(ps, "starting"):
@@ -547,6 +551,7 @@ def _render_server_status(data: ServerStatusResponse | _ServerStartingStatus) ->
                 _format_age_ms(_get(ps, "last_failure_at")),
                 tiers_str,
             )
+        yield ""
         yield ps_table
 
     for title, key in (
@@ -561,6 +566,7 @@ def _render_server_status(data: ServerStatusResponse | _ServerStartingStatus) ->
         if logs:
             log_text = "".join(logs)
             panel = Panel(Text(log_text.strip() or t("(empty)")), title=title, border_style="dim")
+            yield ""
             yield panel
 
 

@@ -24,6 +24,7 @@ from ...doclib.types import (
 from ...parser.page_range import normalize_page_range_input
 from ...types import Tier
 from ...utils.i18n import t
+from .. import output
 from ..contracts import CliContext
 from ..runtime import run_cli
 
@@ -146,14 +147,14 @@ def _client() -> DoclibClient:
 
 
 def _render_config(data: ConfigResponse) -> Table:
-    table = Table(title=t("Config"))
-    table.add_column(t("Key"), style="cyan")
-    table.add_column(t("Value"), style="green")
-    table.add_column(t("Source"))
+    table = output.create_table(title=t("Config"))
+    table.add_column(t("Key"), style="cyan", no_wrap=True)
+    table.add_column(t("Source"), no_wrap=True)
+    table.add_column(t("Value"), style="green", overflow="fold")
     for key in sorted(data.config):
         value = data.config[key]
         source = data.sources.get(key, t("default"))
-        table.add_row(key, value, source)
+        table.add_row(key, source, value)
     return table
 
 
@@ -177,12 +178,12 @@ def _render_exclude_rule_added(data: ExcludeRuleInfo) -> str:
 def _render_exclude_rules(data: ExcludeRuleListResponse) -> Table | str:
     if not data.rules:
         return t("No exclude rules configured.")
-    table = Table(title=t("Exclude Rules"))
-    table.add_column(t("ID"), justify="right")
-    table.add_column(t("Pattern"), style="cyan")
-    table.add_column(t("Priority"), justify="right")
+    table = output.create_table(title=t("Exclude Rules"))
+    table.add_column(t("ID"), justify="right", no_wrap=True)
+    table.add_column(t("Priority"), justify="right", no_wrap=True)
+    table.add_column(t("Pattern"), style="cyan", overflow="fold")
     for rule in data.rules:
-        table.add_row(str(rule.id), rule.pattern, str(rule.priority))
+        table.add_row(str(rule.id), str(rule.priority), rule.pattern)
     return table
 
 
@@ -199,21 +200,21 @@ def _render_parsing_rule_added(data: ParsingRuleInfo) -> str:
 def _render_parsing_rules(data: ParsingRuleListResponse) -> Table | str:
     if not data.rules:
         return t("No parsing rules configured.")
-    table = Table(title=t("Parsing Rules"))
-    table.add_column(t("ID"), justify="right")
-    table.add_column(t("Pattern"), style="cyan")
-    table.add_column(t("Tier"))
+    table = output.create_table(title=t("Parsing Rules"))
+    table.add_column(t("ID"), justify="right", no_wrap=True)
+    table.add_column(t("Tier"), no_wrap=True)
     table.add_column(t("Pages"))
-    table.add_column(t("Remote"))
+    table.add_column(t("Remote"), no_wrap=True)
     table.add_column(t("Name"))
+    table.add_column(t("Pattern"), style="cyan", overflow="fold")
     for rule in data.rules:
         table.add_row(
             str(rule.id),
-            rule.pattern,
             rule.tier or "-",
             rule.page_range or "-",
             t("yes") if rule.remote else t("no"),
             rule.name or "-",
+            rule.pattern,
         )
     return table
 
