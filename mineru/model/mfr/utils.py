@@ -378,9 +378,9 @@ def is_escaped(text: str, pos: int) -> bool:
 # 常见的在KaTeX/MathJax中可用的数学环境
 ENV_TYPES = ['array', 'matrix', 'pmatrix', 'bmatrix', 'vmatrix',
              'Bmatrix', 'Vmatrix', 'cases', 'aligned', 'gathered', 'align', 'align*']
-ENV_BEGIN_PATTERNS = {env: re.compile(r'\\begin\{' + env + r'\}') for env in ENV_TYPES}
-ENV_END_PATTERNS = {env: re.compile(r'\\end\{' + env + r'\}') for env in ENV_TYPES}
-ENV_FORMAT_PATTERNS = {env: re.compile(r'\\begin\{' + env + r'\}\{([^}]*)\}') for env in ENV_TYPES}
+ENV_BEGIN_PATTERNS = {env: re.compile(r'\\begin\{' + re.escape(env) + r'\}') for env in ENV_TYPES}
+ENV_END_PATTERNS = {env: re.compile(r'\\end\{' + re.escape(env) + r'\}') for env in ENV_TYPES}
+ENV_FORMAT_PATTERNS = {env: re.compile(r'\\begin\{' + re.escape(env) + r'\}\{([^}]*)\}') for env in ENV_TYPES}
 MATHRING_FONT_ARGUMENT_PATTERN = re.compile(
     r"\\mathring(?!\s*\{)\s*(?P<argument>\\mathrm\s*\{[^{}]*\})"
 )
@@ -389,7 +389,7 @@ def fix_latex_environments(s: str) -> str:
     """
     检测LaTeX中环境（如array）的\\begin和\\end是否匹配
     1. 如果缺少\\begin标签则在开头添加
-    2. 如果缺少\\end标签则在末尾添加
+    2. 如果缺少\\end标签则在末尾由内到外添加，避免嵌套环境交叉闭合
     """
     # 误用内层环境名称闭合外层 aligned 时，先校正末尾，避免首尾各补一个多余环境。
     if s.startswith(r"\begin{aligned}") and r"\end{aligned}" not in s:
@@ -398,6 +398,7 @@ def fix_latex_environments(s: str) -> str:
             inner = s[len(r"\begin{aligned}") : end.start()]
             if Counter(re.findall(r"\\begin\{([^{}]+)\}", inner)) == Counter(re.findall(r"\\end\{([^{}]+)\}", inner)):
                 s = s[: end.start()] + r"\end{aligned}" + s[end.end() :]
+    missing_ends: Counter[str] = Counter()
     for env in ENV_TYPES:
         begin_count = len(ENV_BEGIN_PATTERNS[env].findall(s))
         end_count = len(ENV_END_PATTERNS[env].findall(s))
@@ -412,8 +413,20 @@ def fix_latex_environments(s: str) -> str:
                 begin_command = '\\begin{' + env + '}' + format_str + ' '
                 s = begin_command * missing_count + s
             else:
-                missing_count = begin_count - end_count
-                s = s + (' \\end{' + env + '}') * missing_count
+                missing_ends[env] = begin_count - end_count
+
+    if missing_ends:
+        # 列表首位始终是最内层尚未闭合的环境。
+        open_envs: list[str] = []
+        for kind, env in re.findall(r"\\(begin|end)\{([a-zA-Z*]+)\}", s):
+            if kind == "begin":
+                open_envs.insert(0, env)
+            elif env in open_envs:
+                open_envs.remove(env)
+        for env in open_envs:
+            if missing_ends[env] > 0:
+                missing_ends[env] -= 1
+                s += r" \end{" + env + "}"
 
     return s
 

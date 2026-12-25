@@ -60,6 +60,32 @@ def test_pp_formulanet_latex_repairs_preserve_current_output(source: str, expect
     assert mfr_utils.fix_pp_formulanet_latex(source) == expected
 
 
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            r"\begin{array}{l} f = \begin{cases} 1 & x \\ 0",
+            r"\begin{array}{l} f = \begin{cases} 1 & x \\ 0 \end{cases} \end{array}",
+        ),
+        (
+            r"\begin{array}{c} \begin{pmatrix} a \end{pmatrix} \begin{aligned} b &= c",
+            r"\begin{array}{c} \begin{pmatrix} a \end{pmatrix} \begin{aligned} b &= c \end{aligned} \end{array}",
+        ),
+        (
+            r"\begin{aligned} a &= \begin{array}{c} b",
+            r"\begin{aligned} a &= \begin{array}{c} b \end{array} \end{aligned}",
+        ),
+        (r"\begin{align*} a &= b", r"\begin{align*} a &= b \end{align*}"),
+        (r"a &= b \end{align*}", r"\begin{align*} a &= b \end{align*}"),
+        (r"\begin{align} a &= b", r"\begin{align} a &= b \end{align}"),
+    ],
+)
+def test_truncated_environments_are_closed_from_the_inside_out(source: str, expected: str) -> None:
+    """验证公式中途截断时按嵌套顺序补齐环境，且 align* 与 align 分别计数。"""
+    assert mfr_utils.fix_pp_formulanet_latex(source) == expected
+    assert mfr_utils.fix_pp_formulanet_latex(expected) == expected
+
+
 def test_pp_formulanet_fix_latex_uses_shared_mathring_repair() -> None:
     """验证 PP-FormulaNet 的真实 processor 入口应用共享修复。"""
     source = r"R , { \mathring \mathrm { A } }"
