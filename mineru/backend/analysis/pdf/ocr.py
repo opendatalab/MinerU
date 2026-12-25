@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
-from docvortex.geometry import normalize_to_int_bbox
+from docvortex.geometry import calculate_overlap_area_2_minbox_area_ratio, normalize_to_int_bbox
 from tqdm import tqdm
 
 from ....model.ocr.geometry import merge_det_boxes, sorted_boxes, update_det_boxes
@@ -26,6 +26,7 @@ from .constants import (
 )
 from .images import crop_img
 from .model_inputs import _bbox_to_pixel_bbox, _normalize_medium_content
+from .seals import is_red_seal
 
 if TYPE_CHECKING:
     from ....model.runtime.hybrid import HybridLocalModelContext
@@ -321,26 +322,47 @@ def _recognize_ocr_batch(
             page_ocr_res_list.remove(need_ocr_res)
 
 
+def _prepare_table_seal_ocr_image(bgr: np.ndarray) -> np.ndarray:
+    """只对明显压着灰黑文字的红章去灰，保留浅色章、灰度章和无底字的原图。"""
+    if not is_red_seal(bgr[:, :, ::-1]):
+        return bgr
+    brightest = bgr.max(axis=2)
+    dark = (brightest < 160) & (brightest - bgr.min(axis=2) < 24)
+    # 字的笔画在横纵两个方向都有多次明暗交替，单根表线不应触发处理。
+    for axis in (0, 1):
+        transitions = np.count_nonzero(np.diff(dark, axis=axis), axis=axis)
+        if np.mean(transitions >= 6) < 0.04:
+            return bgr
+    # 把每个像素最亮的通道提升到白色，保留通道差，灰黑底字随之变白。
+    return 255 - (brightest[:, :, None] - bgr)
+
+
 def _apply_seal_ocr(
     local_model_context: HybridLocalModelContext,
     model_list: list[list[dict[str, Any]]],
     np_images: list[np.ndarray],
 ) -> None:
-    """对 medium/high 最终 seal block 逐张执行专用 OCR，并将多段文本按行写回 content。"""
+    """对本地版面的独立印章逐张执行专用 OCR，并将多段文本按行写回 content。"""
     if len(model_list) != len(np_images):
         raise ValueError(f"Hybrid seal OCR page count mismatch: model_list={len(model_list)}, images={len(np_images)}")
 
     seal_tasks: list[tuple[dict[str, Any], np.ndarray]] = []
     for page_model_list, np_img in zip(model_list, np_images):
+        seals = [b for b in page_model_list if b.get("type") == BlockType.IMAGE and b.get("sub_type") == "seal"]
+        if not seals:
+            continue
         image_h, image_w = np_img.shape[:2]
-        for block_item in page_model_list:
-            if block_item.get("type") != BlockType.IMAGE or block_item.get("sub_type") != "seal":
+        table_boxes = [
+            box
+            for block in page_model_list
+            if block.get("type") == BlockType.TABLE
+            and (box := _bbox_to_pixel_bbox(block.get("bbox"), (image_w, image_h))) is not None
+        ]
+        for block_item in seals:
+            box = _bbox_to_pixel_bbox(block_item.get("bbox"), (image_w, image_h))
+            if box is None:
                 continue
-
-            seal_bbox = normalize_to_int_bbox(
-                _bbox_to_pixel_bbox(block_item.get("bbox"), (image_w, image_h)),
-                image_size=(image_h, image_w),
-            )
+            seal_bbox = normalize_to_int_bbox(box, image_size=(image_h, image_w))
             if seal_bbox is None:
                 continue
 
@@ -350,6 +372,9 @@ def _apply_seal_ocr(
                 continue
 
             seal_crop_bgr = rgb_to_bgr(seal_crop_rgb)
+            # 用未取整的框判断压边，识别始终使用整枚印章的副本。
+            if any(calculate_overlap_area_2_minbox_area_ratio(box, table) > 0 for table in table_boxes):
+                seal_crop_bgr = _prepare_table_seal_ocr_image(seal_crop_bgr)
             seal_tasks.append((block_item, seal_crop_bgr))
 
     if not seal_tasks:

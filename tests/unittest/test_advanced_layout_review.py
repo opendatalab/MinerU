@@ -80,7 +80,7 @@ def test_only_advanced_vlm_pages_are_reclassified(mode: str) -> None:
             images_layout_res=[[], []],
             vl_style_layout_blocks=local,
             high_vlm_blocks=local,
-            accepted_native_tables=[[], []],
+            retained_local_blocks=[[], []],
             page_text_geometries=None,
             joint_pages=frozenset({1}),
         )

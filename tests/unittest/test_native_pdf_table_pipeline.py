@@ -232,7 +232,7 @@ def test_high_native_table_priority_ignores_layout_formula_and_removes_duplicate
         removed_formula_blocks=1,
         removed_formula_layout_items=1,
     )
-    vlm_blocks, accepted_tables = pdf_tables._split_native_high_table_blocks([page_blocks])
+    vlm_blocks, accepted_tables = pdf_tables._split_vlm_input_blocks([page_blocks])
     assert vlm_blocks == [[]]
     assert accepted_tables == [[table_block]]
     recover.assert_called_once()
@@ -406,7 +406,7 @@ def test_rejected_native_structure_keeps_table_members_for_model_fallback(
     assert accepted_table["content"] == html
     assert "content" not in rejected_table
     if effort == "high":
-        vlm_blocks, accepted_tables = pdf_tables._split_native_high_table_blocks(blocks)
+        vlm_blocks, accepted_tables = pdf_tables._split_vlm_input_blocks(blocks)
         assert vlm_blocks == [[rejected_table, internal_text, internal_formula]]
         assert accepted_tables == [[accepted_table]]
     else:
@@ -472,7 +472,7 @@ def test_high_native_tables_restore_source_order_and_drop_private_marker() -> No
         {"type": BlockType.TABLE, "bbox": [0.0, 0.5, 1.0, 0.9]},
     ]
 
-    vlm_blocks, accepted_tables = pdf_tables._split_native_high_table_blocks([blocks])
+    vlm_blocks, accepted_tables = pdf_tables._split_vlm_input_blocks([blocks])
     assert [block["type"] for block in vlm_blocks[0]] == [
         BlockType.TEXT,
         BlockType.TABLE_CAPTION,
@@ -480,7 +480,7 @@ def test_high_native_tables_restore_source_order_and_drop_private_marker() -> No
     ]
 
     vlm_blocks[0][-1]["content"] = "<table><tbody><tr><td>fallback</td></tr></tbody></table>"
-    restored = pdf_tables._restore_native_high_table_blocks(vlm_blocks, accepted_tables)
+    restored = pdf_tables._restore_local_blocks(vlm_blocks, accepted_tables)
     converted = pdf_layout._convert_vlm_results_to_model_list(restored)
 
     assert [block["type"] for block in converted[0]] == [
@@ -491,7 +491,23 @@ def test_high_native_tables_restore_source_order_and_drop_private_marker() -> No
     ]
     assert converted[0][1]["content"].endswith("native</td></tr></tbody></table>")
     assert converted[0][3]["content"].endswith("fallback</td></tr></tbody></table>")
-    assert all(pdf_tables._NATIVE_HIGH_SOURCE_ORDER_KEY not in block for block in converted[0])
+    assert all(pdf_tables._VLM_SOURCE_ORDER_KEY not in block for block in converted[0])
+
+
+def test_vlm_restores_seals_after_absorbing_ordinary_images() -> None:
+    """表内普通插图被吸收后，章与原生表仍各归原位，纯印章页不能丢失。"""
+    seal = {"type": "image", "sub_type": "seal", "bbox": [0.4, 0.3, 0.6, 0.5]}
+    native = {"type": "table", "content": "<table><tr><td>A</td></tr></table>"}
+    page = [{"type": "table"}, {"type": "image"}, seal, native, {"type": "text"}, dict(seal)]
+    inputs, held = pdf_tables._split_vlm_input_blocks([page, [dict(seal)]])
+    assert [[b["type"] for b in blocks] for blocks in inputs] == [["table", "image", "text"], []]
+    inputs[0].pop(1)
+    restored = pdf_layout._convert_vlm_results_to_model_list(pdf_tables._restore_local_blocks(inputs, held))
+    assert [[b.get("sub_type", b["type"]) for b in blocks] for blocks in restored] == [
+        ["table", "seal", "table", "text", "seal"],
+        ["seal"],
+    ]
+    assert all(pdf_tables._VLM_SOURCE_ORDER_KEY not in block for blocks in restored for block in blocks)
 
 
 def test_high_txt_window_excludes_native_table_from_vlm(
@@ -504,6 +520,7 @@ def test_high_txt_window_excludes_native_table_from_vlm(
     layout_results = [
         [
             {"label": "table", "bbox": [0, 0, 40, 100], "angle": 0},
+            {"label": "seal", "bbox": [63, 35, 87, 60]},
             {"label": "table", "bbox": [60, 0, 100, 100], "angle": 0},
         ]
     ]
@@ -528,6 +545,7 @@ def test_high_txt_window_excludes_native_table_from_vlm(
         """只命中首个表格，构造同页混合短路场景。"""
 
         assert effort == "high"
+        assert model_list[0][1]["sub_type"] == "seal"
         assert isinstance(page_text_geometries, list)
         page_text_geometries[0] = cached_geometry
         model_list[0][0]["content"] = native_html
@@ -571,7 +589,7 @@ def test_high_txt_window_excludes_native_table_from_vlm(
     monkeypatch.setattr(pdf_tables, "_apply_table_orientations", MagicMock())
     monkeypatch.setattr(pdf_tables, "_apply_native_txt_table_priority", fake_native_priority)
     monkeypatch.setattr(pdf_window, "_process_text_and_formulas", keep_window_model_list)
-    monkeypatch.setattr(stage_ocr, "_apply_seal_ocr", MagicMock())
+    hybrid_model.seal_model.ocr.return_value = [[[None, ("合同专用章", 1.0)]]]
     monkeypatch.setattr(pdf_window, "_attach_visual_block_images", MagicMock())
 
     result = pdf_window.process_pdf_windows(
@@ -585,8 +603,9 @@ def test_high_txt_window_excludes_native_table_from_vlm(
         vlm_predictor=vlm_predictor,
     )
 
-    assert [block["content"] for block in result[0]] == [native_html, fallback_html]
-    assert all(pdf_tables._NATIVE_HIGH_SOURCE_ORDER_KEY not in block for block in result[0])
+    assert [block["content"] for block in result[0]] == [native_html, "合同专用章", fallback_html]
+    hybrid_model.seal_model.ocr.assert_called_once()
+    assert all(pdf_tables._VLM_SOURCE_ORDER_KEY not in block for block in result[0])
     vlm_predictor.batch_extract_with_layout.assert_called_once()
     with pytest.raises(ValueError, match="closed image"):
         page_image.getpixel((0, 0))
