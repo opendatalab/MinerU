@@ -1,5 +1,5 @@
 # Copyright (c) Opendatalab. All rights reserved.
-"""印章与表格重叠时，两种识别输入共用的颜色和区域判断。"""
+"""印章与表格重叠时的图像预处理：印章 OCR 去底字，表格识别去印色。"""
 
 from __future__ import annotations
 
@@ -8,8 +8,10 @@ from typing import Any
 import numpy as np
 from docvortex.geometry import calculate_overlap_area_2_minbox_area_ratio, normalize_to_int_bbox
 
-from ....types import BlockType
+from ....types import BBox, BlockType
 from .model_inputs import _bbox_to_pixel_bbox
+
+_RED_EXCESS_THRESHOLD = 48
 
 
 def _red_excess(rgb: np.ndarray) -> np.ndarray:
@@ -19,7 +21,25 @@ def _red_excess(rgb: np.ndarray) -> np.ndarray:
 
 def is_red_seal(rgb: np.ndarray) -> bool:
     """整章至少有 3% 的像素明显偏红才尝试分离印色。"""
-    return bool(np.mean(_red_excess(rgb) >= 48) >= 0.03)
+    return bool(np.mean(_red_excess(rgb) >= _RED_EXCESS_THRESHOLD) >= 0.03)
+
+
+def prepare_seal_ocr_image(bgr: np.ndarray, seal_box: BBox, table_boxes: list[BBox]) -> np.ndarray:
+    """仅对压表且有明显灰黑底字的红章去灰，始终保留整枚印章的裁剪范围。"""
+    # 用未取整的框判断压边，避免将仅贴边的印章误判为压表。
+    if not any(calculate_overlap_area_2_minbox_area_ratio(seal_box, table) > 0 for table in table_boxes):
+        return bgr
+    if not is_red_seal(bgr[:, :, ::-1]):
+        return bgr
+    brightest = bgr.max(axis=2)
+    dark = (brightest < 160) & (brightest - bgr.min(axis=2) < 24)
+    # 字的笔画在横纵两个方向都有多次明暗交替，单根表线不应触发处理。
+    for axis in (0, 1):
+        transitions = np.count_nonzero(np.diff(dark, axis=axis), axis=axis)
+        if np.mean(transitions >= 6) < 0.04:
+            return bgr
+    # 把每个像素最亮的通道提升到白色，保留通道差，灰黑底字随之变白。
+    return 255 - (brightest[:, :, None] - bgr)
 
 
 def table_seal_masks(blocks: list[dict[str, Any]], rgb: np.ndarray) -> dict[tuple[int, int, int, int], np.ndarray]:
@@ -58,7 +78,7 @@ def table_seal_masks(blocks: list[dict[str, Any]], rgb: np.ndarray) -> dict[tupl
 
         table_rgb = rgb[y0:y1, x0:x1]
         excess = _red_excess(table_rgb)
-        other_red = excess >= 48
+        other_red = excess >= _RED_EXCESS_THRESHOLD
         inside = np.zeros_like(other_red)
         for sx, sy, ex, ey in regions:
             left, top = max(0, sx - x0), max(0, sy - y0)
