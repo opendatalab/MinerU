@@ -129,7 +129,11 @@ def test_vlm_block_unescapes_only_text_dollars(effort: str, kind: str) -> None:
     with Image.new("RGB", (100, 100)) as image:
         # 当前窗口只有一页，未做联合矫正，Advanced 应沿用整页 VLM 版面。
         state = SimpleNamespace(
-            images_layout_res=[[]], vl_style_layout_blocks=[[]], images_pil_list=[image], vlm_layout_pages=lambda: [0]
+            images_layout_res=[[]],
+            vl_style_layout_blocks=[[]],
+            retained_local_blocks=[[]],
+            images_pil_list=[image],
+            vlm_layout_pages=lambda: [0],
         )
         blocks = _prepare_window_result(state, [source], effort=effort, parse_mode="ocr")
         _fill_window_block_content_and_lines(

@@ -9,6 +9,7 @@ import os
 from collections import deque
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from contextvars import copy_context
 from dataclasses import dataclass
 from functools import partial
@@ -30,6 +31,7 @@ from docvortex.document.pdf.visuals import attach_visual_block_images as _attach
 from docvortex.document.pdf.visuals import attach_visual_block_images_from_pdf
 from docvortex.geometry import convert_bbox
 from loguru import logger
+from PIL import Image as PILImage
 
 from ....config import get_config
 from ....types import BBox
@@ -68,6 +70,7 @@ from .layout import (
 )
 from .layout_review import review_advanced_layout
 from .normalization import _apply_layout_title_split
+from .seals import table_seal_masks
 from .snapshots import (
     PageSnapshotCache,
     clear_page_snapshot_cache,
@@ -361,7 +364,7 @@ class _WindowInputs:
     images_layout_res: list[list[dict[str, Any]]]
     vl_style_layout_blocks: list[list[dict[str, Any]]]
     high_vlm_blocks: list[list[dict[str, Any]]]
-    accepted_native_tables: list[list[dict[str, Any]]]
+    retained_local_blocks: list[list[dict[str, Any]]]
     page_text_geometries: list[PDFPageTextGeometry | None] | None
     page_vector_geometries: list[PDFPageVectorGeometry | None] | None = None
     page_snapshots: PageSnapshotCache | None = None
@@ -478,7 +481,7 @@ def _prepare_pdf_window(
     rectified_pages: dict[int, RectifiedGeometry] | None = None,
 ) -> _WindowInputs:
     """渲染并准备布局、原生表格和 VLM 输入；失败时由本阶段关闭图片。"""
-    from .tables import _apply_native_txt_table_priority, _apply_table_orientations, _split_native_high_table_blocks
+    from .tables import _apply_native_txt_table_priority, _apply_table_orientations, _split_vlm_input_blocks
 
     images_list: list[dict[str, Any]] = []
     images_pil_list = []
@@ -596,9 +599,11 @@ def _prepare_pdf_window(
                     entry.table_geometry = geometry
 
         high_vlm_blocks = vl_style_layout_blocks
-        accepted_native_tables = []
-        if parse_mode == "txt" and effort == "high":
-            high_vlm_blocks, accepted_native_tables = _split_native_high_table_blocks(vl_style_layout_blocks)
+        retained_local_blocks = []
+        if effort == "high" or (effort == "xhigh" and joint_pages):
+            high_vlm_blocks, retained_local_blocks = _split_vlm_input_blocks(
+                vl_style_layout_blocks, local_pages=joint_pages if effort == "xhigh" else None
+            )
         wide_text = None
         if effort == "high" and parse_mode == "ocr" and page_count == 1 and window.start not in rectified_pages:
             from .wide_text import prepare_wide_text
@@ -613,7 +618,7 @@ def _prepare_pdf_window(
             images_layout_res,
             vl_style_layout_blocks,
             high_vlm_blocks,
-            accepted_native_tables,
+            retained_local_blocks,
             page_text_geometries,
             page_vector_geometries,
             page_snapshots=page_snapshots,
@@ -674,10 +679,10 @@ def _prepare_window_result(
 ) -> list[list[dict[str, Any]]]:
     """先确定最终版面与原生表格归属，再准备表外行内切片。"""
     from .inline_recognition import prepare_inline_recognition
-    from .tables import _restore_native_high_table_blocks
+    from .tables import _restore_local_blocks
 
-    if parse_mode == "txt" and effort == "high":
-        window_model_list = _restore_native_high_table_blocks(window_model_list, state.accepted_native_tables)
+    if any(state.retained_local_blocks):
+        window_model_list = _restore_local_blocks(window_model_list, state.retained_local_blocks)
     if effort in {"high", "xhigh"}:
         window_model_list = _convert_vlm_results_to_model_list(window_model_list)
     if effort == "xhigh" and (indices := state.vlm_layout_pages()):
@@ -805,7 +810,22 @@ def _inference_batches(
             options["blocks_list"] = [state.high_vlm_blocks[i] for i in indices]
         if parse_mode == "txt":
             options["not_extract_list"] = NOT_EXTRACT_TYPES
-        yield indices, use_local, options
+        with ExitStack() as copies:
+            # Standard 整窗走本地版面，只替换送去识别的副本，行内识别、印章和素材仍用原页。
+            if effort == "high":
+                for i, retained in enumerate(state.retained_local_blocks):
+                    if not retained:
+                        continue
+                    masks = table_seal_masks(state.vl_style_layout_blocks[i], state.np_images[i])
+                    if not masks:
+                        continue
+                    image = state.images_pil_list[i].copy()
+                    copies.callback(image.close)
+                    for box, mask in masks.items():
+                        with PILImage.fromarray(mask) as region:
+                            image.paste((255, 255, 255), box, region)
+                    options["images"][i] = image
+            yield indices, use_local, options
 
 
 def _process_pdf_window(

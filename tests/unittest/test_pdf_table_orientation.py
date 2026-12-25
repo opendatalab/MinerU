@@ -166,7 +166,7 @@ def test_real_page_and_table_rotations_preserve_structure(
             if effort == "medium":
                 assert tables._collect_medium_table_tasks([[table]], [[]], [np.asarray(image)]) == []
             else:
-                assert tables._split_native_high_table_blocks([[table]]) == ([[]], [[table]])
+                assert tables._split_vlm_input_blocks([[table]]) == ([[]], [[table]])
         finally:
             snapshots.clear_page_snapshot_cache(cache)
 
@@ -200,7 +200,7 @@ def test_native_rejection_keeps_visual_angle_for_model(
             assert len(tasks) == 1 and tasks[0]["angle"] == visual_angle
             assert tasks[0]["table_img"].shape[1] > tasks[0]["table_img"].shape[0]
         else:
-            assert tables._split_native_high_table_blocks([[table]]) == ([[table]], [[]])
+            assert tables._split_vlm_input_blocks([[table]]) == ([[table]], [[]])
 
 
 def test_page_rotation_failure_uses_visual_model(monkeypatch: pytest.MonkeyPatch) -> None:

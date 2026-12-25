@@ -67,7 +67,7 @@ def test_real_hierarchical_table_acceptance_and_model_fallback(
         assert blocks == [[table, text, formula]] and layout == [[formula_layout]]
         assert "content" not in table
     if effort == "high":
-        vlm, native = tables._split_native_high_table_blocks(blocks)
+        vlm, native = tables._split_vlm_input_blocks(blocks)
         if outcome == "accepted":
             assert vlm == [[]] and native == [[table]]
         else:

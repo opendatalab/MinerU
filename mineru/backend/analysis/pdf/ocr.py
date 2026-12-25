@@ -26,6 +26,7 @@ from .constants import (
 )
 from .images import crop_img
 from .model_inputs import _bbox_to_pixel_bbox, _normalize_medium_content
+from .seals import prepare_seal_ocr_image
 
 if TYPE_CHECKING:
     from ....model.runtime.hybrid import HybridLocalModelContext
@@ -326,21 +327,27 @@ def _apply_seal_ocr(
     model_list: list[list[dict[str, Any]]],
     np_images: list[np.ndarray],
 ) -> None:
-    """对 medium/high 最终 seal block 逐张执行专用 OCR，并将多段文本按行写回 content。"""
+    """对本地版面的独立印章逐张执行专用 OCR，并将多段文本按行写回 content。"""
     if len(model_list) != len(np_images):
         raise ValueError(f"Hybrid seal OCR page count mismatch: model_list={len(model_list)}, images={len(np_images)}")
 
     seal_tasks: list[tuple[dict[str, Any], np.ndarray]] = []
     for page_model_list, np_img in zip(model_list, np_images):
+        seals = [b for b in page_model_list if b.get("type") == BlockType.IMAGE and b.get("sub_type") == "seal"]
+        if not seals:
+            continue
         image_h, image_w = np_img.shape[:2]
-        for block_item in page_model_list:
-            if block_item.get("type") != BlockType.IMAGE or block_item.get("sub_type") != "seal":
+        table_boxes = [
+            box
+            for block in page_model_list
+            if block.get("type") == BlockType.TABLE
+            and (box := _bbox_to_pixel_bbox(block.get("bbox"), (image_w, image_h))) is not None
+        ]
+        for block_item in seals:
+            box = _bbox_to_pixel_bbox(block_item.get("bbox"), (image_w, image_h))
+            if box is None:
                 continue
-
-            seal_bbox = normalize_to_int_bbox(
-                _bbox_to_pixel_bbox(block_item.get("bbox"), (image_w, image_h)),
-                image_size=(image_h, image_w),
-            )
+            seal_bbox = normalize_to_int_bbox(box, image_size=(image_h, image_w))
             if seal_bbox is None:
                 continue
 
@@ -349,7 +356,7 @@ def _apply_seal_ocr(
             if seal_crop_rgb.size == 0:
                 continue
 
-            seal_crop_bgr = rgb_to_bgr(seal_crop_rgb)
+            seal_crop_bgr = prepare_seal_ocr_image(rgb_to_bgr(seal_crop_rgb), box, table_boxes)
             seal_tasks.append((block_item, seal_crop_bgr))
 
     if not seal_tasks:
