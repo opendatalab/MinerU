@@ -2,6 +2,15 @@
 
 This document records the release history of MinerU, including major capability changes, compatibility updates, and notable fixes.
 
+## 4.5.2
+
+CLI tables make it easier to tell files apart in narrow terminals and save full paths to a file.
+
+- **Terminal output.** Resource lists and server status now use borderless tables for better alignment of Chinese and English text. Lists shorten long paths from the left to keep filenames visible. Detail views, watch directories, and rules wrap long fields across lines.
+- **Pipes and redirection.** When you pipe a table to another command or redirect it to a file, MinerU preserves full paths and removes trailing spaces. The `--json` output format is unchanged.
+
+[Full changes](https://github.com/opendatalab/MinerU/compare/mineru-4.5.1-released...mineru-4.5.2-released)
+
 ## 4.5.1
 
 Improved PDF layout recognition in the Advanced tier.
