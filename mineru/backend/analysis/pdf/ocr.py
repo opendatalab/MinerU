@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
-from docvortex.geometry import calculate_overlap_area_2_minbox_area_ratio, normalize_to_int_bbox
+from docvortex.geometry import normalize_to_int_bbox
 from tqdm import tqdm
 
 from ....model.ocr.geometry import merge_det_boxes, sorted_boxes, update_det_boxes
@@ -26,7 +26,7 @@ from .constants import (
 )
 from .images import crop_img
 from .model_inputs import _bbox_to_pixel_bbox, _normalize_medium_content
-from .seals import is_red_seal
+from .seals import prepare_seal_ocr_image
 
 if TYPE_CHECKING:
     from ....model.runtime.hybrid import HybridLocalModelContext
@@ -322,21 +322,6 @@ def _recognize_ocr_batch(
             page_ocr_res_list.remove(need_ocr_res)
 
 
-def _prepare_table_seal_ocr_image(bgr: np.ndarray) -> np.ndarray:
-    """只对明显压着灰黑文字的红章去灰，保留浅色章、灰度章和无底字的原图。"""
-    if not is_red_seal(bgr[:, :, ::-1]):
-        return bgr
-    brightest = bgr.max(axis=2)
-    dark = (brightest < 160) & (brightest - bgr.min(axis=2) < 24)
-    # 字的笔画在横纵两个方向都有多次明暗交替，单根表线不应触发处理。
-    for axis in (0, 1):
-        transitions = np.count_nonzero(np.diff(dark, axis=axis), axis=axis)
-        if np.mean(transitions >= 6) < 0.04:
-            return bgr
-    # 把每个像素最亮的通道提升到白色，保留通道差，灰黑底字随之变白。
-    return 255 - (brightest[:, :, None] - bgr)
-
-
 def _apply_seal_ocr(
     local_model_context: HybridLocalModelContext,
     model_list: list[list[dict[str, Any]]],
@@ -371,10 +356,7 @@ def _apply_seal_ocr(
             if seal_crop_rgb.size == 0:
                 continue
 
-            seal_crop_bgr = rgb_to_bgr(seal_crop_rgb)
-            # 用未取整的框判断压边，识别始终使用整枚印章的副本。
-            if any(calculate_overlap_area_2_minbox_area_ratio(box, table) > 0 for table in table_boxes):
-                seal_crop_bgr = _prepare_table_seal_ocr_image(seal_crop_bgr)
+            seal_crop_bgr = prepare_seal_ocr_image(rgb_to_bgr(seal_crop_rgb), box, table_boxes)
             seal_tasks.append((block_item, seal_crop_bgr))
 
     if not seal_tasks:
