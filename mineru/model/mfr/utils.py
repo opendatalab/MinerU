@@ -378,19 +378,16 @@ def is_escaped(text: str, pos: int) -> bool:
 # 常见的在KaTeX/MathJax中可用的数学环境
 ENV_TYPES = ['array', 'matrix', 'pmatrix', 'bmatrix', 'vmatrix',
              'Bmatrix', 'Vmatrix', 'cases', 'aligned', 'gathered', 'align', 'align*']
-ENV_BEGIN_PATTERNS = {env: re.compile(r'\\begin\{' + env + r'\}') for env in ENV_TYPES}
-ENV_END_PATTERNS = {env: re.compile(r'\\end\{' + env + r'\}') for env in ENV_TYPES}
-ENV_FORMAT_PATTERNS = {env: re.compile(r'\\begin\{' + env + r'\}\{([^}]*)\}') for env in ENV_TYPES}
+ENV_FORMAT_PATTERNS = {env: re.compile(r'\\begin\{' + re.escape(env) + r'\}\{([^}]*)\}') for env in ENV_TYPES}
 MATHRING_FONT_ARGUMENT_PATTERN = re.compile(
     r"\\mathring(?!\s*\{)\s*(?P<argument>\\mathrm\s*\{[^{}]*\})"
 )
 
 def fix_latex_environments(s: str) -> str:
-    """
-    检测LaTeX中环境（如array）的\\begin和\\end是否匹配
-    1. 如果缺少\\begin标签则在开头添加
-    2. 如果缺少\\end标签则在末尾添加
-    """
+    """按嵌套顺序补齐公式首尾缺失的环境，遇到交叉闭合时保留原文。"""
+    if r"\begin{" not in s and r"\end{" not in s:
+        return s
+
     # 误用内层环境名称闭合外层 aligned 时，先校正末尾，避免首尾各补一个多余环境。
     if s.startswith(r"\begin{aligned}") and r"\end{aligned}" not in s:
         end = re.search(r"\\end\{([a-zA-Z*]+)\}(?=[.,;]?\s*$)", s)
@@ -398,24 +395,32 @@ def fix_latex_environments(s: str) -> str:
             inner = s[len(r"\begin{aligned}") : end.start()]
             if Counter(re.findall(r"\\begin\{([^{}]+)\}", inner)) == Counter(re.findall(r"\\end\{([^{}]+)\}", inner)):
                 s = s[: end.start()] + r"\end{aligned}" + s[end.end() :]
-    for env in ENV_TYPES:
-        begin_count = len(ENV_BEGIN_PATTERNS[env].findall(s))
-        end_count = len(ENV_END_PATTERNS[env].findall(s))
 
-        if begin_count != end_count:
-            if end_count > begin_count:
-                format_match = ENV_FORMAT_PATTERNS[env].search(s)
-                default_format = '{c}' if env == 'array' else ''
-                format_str = '{' + format_match.group(1) + '}' if format_match else default_format
+    open_envs: list[str] = []
+    missing_begins: list[str] = []
+    for kind, env in re.findall(r"\\(begin|end)\{([a-zA-Z*]+)\}", s):
+        if kind == "begin":
+            open_envs.append(env)
+        elif not open_envs:
+            missing_begins.append(env)
+        elif open_envs.pop() != env:
+            # 已有结束标签跨层闭合，单靠补首尾无法恢复嵌套关系。
+            return s
 
-                missing_count = end_count - begin_count
-                begin_command = '\\begin{' + env + '}' + format_str + ' '
-                s = begin_command * missing_count + s
-            else:
-                missing_count = begin_count - end_count
-                s = s + (' \\end{' + env + '}') * missing_count
+    if not missing_begins and not open_envs:
+        return s
+    if any(env not in ENV_TYPES for env in missing_begins + open_envs):
+        return s
 
-    return s
+    # 最先遇到的孤立结束标签属于最内层，补写开头时也要反转顺序。
+    prefix: list[str] = []
+    for env in reversed(missing_begins):
+        format_match = ENV_FORMAT_PATTERNS[env].search(s)
+        default_format = "{c}" if env == "array" else ""
+        format_str = "{" + format_match[1] + "}" if format_match else default_format
+        prefix.append(r"\begin{" + env + "}" + format_str + " ")
+    suffix = "".join(r" \end{" + env + "}" for env in reversed(open_envs))
+    return "".join(prefix) + s + suffix
 
 
 def fix_mathring_font_arguments(s: str) -> str:
