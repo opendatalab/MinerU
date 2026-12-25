@@ -9,6 +9,7 @@ from ...doclib.client import DoclibClient
 from ...doclib.types import RemoveWatchResponse, ScanInfo, ScanRequest, WatchInfo, WatchListResponse, WatchRequest
 from ...errors import MineruError
 from ...utils.i18n import t
+from .. import output
 from ..contracts import CliContext, CliTaskResult
 from ..path_utils import normalize_cli_path
 from ..runtime import cli_task, run_cli
@@ -88,19 +89,19 @@ def _render_watch_added(data: WatchInfo) -> str:
 def _render_watch_list(data: WatchListResponse) -> Table | str:
     if not data.watches:
         return t("No watches configured.")
-    table = Table(title=t("Watches"))
-    table.add_column(t("ID"), justify="right")
-    table.add_column(t("Path"), style="cyan")
-    table.add_column(t("Status"), style="green")
-    table.add_column(t("Removable"))
+    table = output.create_table(title=t("Watches"))
+    table.add_column(t("ID"), justify="right", no_wrap=True)
+    table.add_column(t("Status"), style="green", no_wrap=True)
+    table.add_column(t("Removable"), no_wrap=True)
     table.add_column(t("Label"))
+    table.add_column(t("Path"), style="cyan", overflow="fold")
     for watch in data.watches:
         table.add_row(
             str(watch.id),
-            watch.path,
             watch.status,
             t("yes") if watch.removable else t("no"),
             watch.label or "-",
+            watch.path,
         )
     return table
 

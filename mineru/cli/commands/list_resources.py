@@ -18,6 +18,7 @@ from ...doclib.types import (
 )
 from ...types import Tier
 from ...utils.i18n import t
+from .. import output
 from ..contracts import CliContext
 from ..runtime import run_cli
 
@@ -96,12 +97,12 @@ def _client() -> DoclibClient:
 def _render_list_parses(data: ListParsesResponse) -> Table | str:
     if not data.parses:
         return t("No parses found.")
-    table = Table(title=t("Parses ({total} total)", total=data.total))
-    table.add_column(t("ID"), justify="right")
-    table.add_column(t("Status"), style="green")
-    table.add_column(t("Tier"), style="cyan")
+    table = output.create_table(title=t("Parses ({total} total)", total=data.total))
+    table.add_column(t("ID"), justify="right", no_wrap=True)
+    table.add_column(t("Status"), style="green", no_wrap=True)
+    table.add_column(t("Tier"), style="cyan", no_wrap=True)
     table.add_column(t("Pages"))
-    table.add_column(t("Doc ID"))
+    table.add_column(t("Doc ID"), no_wrap=True)
     for item in data.parses:
         table.add_row(str(item.id), item.status, item.tier, item.page_range, item.short_id)
     return table
@@ -110,23 +111,23 @@ def _render_list_parses(data: ListParsesResponse) -> Table | str:
 def _render_list_scans(data: ScanListResponse) -> Table | str:
     if not data.scans:
         return t("No scans found.")
-    table = Table(title=t("Scans ({total} total)", total=data.total))
-    table.add_column(t("ID"), justify="right")
-    table.add_column(t("Status"), style="green")
-    table.add_column(t("Kind"), style="cyan")
+    table = output.create_table(title=t("Scans ({total} total)", total=data.total))
+    table.add_column(t("ID"), justify="right", no_wrap=True)
+    table.add_column(t("Status"), style="green", no_wrap=True)
+    table.add_column(t("Kind"), style="cyan", no_wrap=True)
+    table.add_column(t("Seen"), justify="right", no_wrap=True)
+    table.add_column(t("Refreshed"), justify="right", no_wrap=True)
+    table.add_column(t("Errors"), justify="right", no_wrap=True)
     table.add_column(t("Path"))
-    table.add_column(t("Seen"), justify="right")
-    table.add_column(t("Refreshed"), justify="right")
-    table.add_column(t("Errors"), justify="right")
     for item in data.scans:
         table.add_row(
             str(item.id),
             item.status,
             item.kind,
-            item.path,
             str(item.files_seen),
             str(item.files_refreshed),
             str(item.files_error),
+            output.CompactPath(item.path),
         )
     return table
 
@@ -134,24 +135,26 @@ def _render_list_scans(data: ScanListResponse) -> Table | str:
 def _render_list_files(data: ListFilesResponse) -> Table | str:
     if not data.files:
         return t("No files found.")
-    table = Table(title=t("Files ({total} total)", total=data.total))
-    table.add_column(t("Status"), style="green")
+    table = output.create_table(title=t("Files ({total} total)", total=data.total))
+    table.add_column(t("Status"), style="green", no_wrap=True)
+    table.add_column(t("Ext"), style="cyan", no_wrap=True)
+    table.add_column(t("Doc ID"), no_wrap=True)
     table.add_column(t("Path"))
-    table.add_column(t("Ext"), style="cyan")
-    table.add_column(t("Doc ID"))
     for item in data.files:
-        table.add_row(item.status, item.path, item.ext, item.short_id or "-")
+        table.add_row(item.status, item.ext, item.short_id or "-", output.CompactPath(item.path))
     return table
 
 
 def _render_list_docs(data: ListDocsResponse) -> Table | str:
     if not data.docs:
         return t("No docs found.")
-    table = Table(title=t("Docs ({total} total)", total=data.total))
-    table.add_column(t("Doc ID"))
-    table.add_column(t("Type"), style="cyan")
-    table.add_column(t("Pages"), justify="right")
-    table.add_column(t("Title"))
+    table = output.create_table(title=t("Docs ({total} total)", total=data.total))
+    # 让标题使用剩余宽度，避免 Rich 在所有列禁止换行时连短 ID 一起裁掉。
+    table.expand = True
+    table.add_column(t("Doc ID"), no_wrap=True)
+    table.add_column(t("Type"), style="cyan", no_wrap=True)
+    table.add_column(t("Pages"), justify="right", no_wrap=True)
+    table.add_column(t("Title"), no_wrap=True, ratio=1)
     for item in data.docs:
         title = item.title or "-"
         table.add_row(item.short_id, item.file_type or "-", str(item.page_count or "-"), title)

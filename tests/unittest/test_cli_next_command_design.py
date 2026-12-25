@@ -68,7 +68,7 @@ runner = CliRunner()
 
 
 class _FakeTable:
-    def __init__(self, *, title: str) -> None:
+    def __init__(self, *args: Any, title: str, **kwargs: Any) -> None:
         self.title = title
         self.rows: list[tuple[str, ...]] = []
 
@@ -352,7 +352,7 @@ def test_search_results_render_active_files_then_inactive_fallback_and_orphan() 
 
 
 def test_list_renderers_return_tables(monkeypatch: Any) -> None:
-    monkeypatch.setattr(list_resources, "Table", _FakeTable)
+    monkeypatch.setattr(output_mod, "Table", _FakeTable)
     parse = ParseInfo(
         id=7,
         sha256="a" * 64,
@@ -407,15 +407,15 @@ def test_list_renderers_return_tables(monkeypatch: Any) -> None:
     assert parses_table.title == "Parses (1 total)"
     assert ("7", "done", "basic", "1-2", "aaaaaaa") in parses_table.rows
     assert scans_table.title == "Scans (1 total)"
-    assert ("8", "done", "manual", "/tmp/docs", "3", "2", "1") in scans_table.rows
+    assert ("8", "done", "manual", "3", "2", "1", "/tmp/docs") in scans_table.rows
     assert files_table.title == "Files (1 total)"
-    assert ("active", "/tmp/demo.pdf", "pdf", "bbbbbbb") in files_table.rows
+    assert ("active", "pdf", "bbbbbbb", "/tmp/demo.pdf") in files_table.rows
     assert docs_table.title == "Docs (1 total)"
     assert ("ccccccc", "pdf", "5", "Demo") in docs_table.rows
 
 
 def test_config_and_rule_renderers_return_tables(monkeypatch: Any) -> None:
-    monkeypatch.setattr(config, "Table", _FakeTable)
+    monkeypatch.setattr(output_mod, "Table", _FakeTable)
 
     config_table = config._render_config(
         ConfigResponse(config={"parse.default_tier": "basic"}, sources={"parse.default_tier": "override"})
@@ -432,26 +432,26 @@ def test_config_and_rule_renderers_return_tables(monkeypatch: Any) -> None:
     )
 
     assert config_table.title == "Config"
-    assert ("parse.default_tier", "basic", "override") in config_table.rows
+    assert ("parse.default_tier", "override", "basic") in config_table.rows
     assert exclude_table.title == "Exclude Rules"
-    assert ("3", "*.tmp", "10") in exclude_table.rows
+    assert ("3", "10", "*.tmp") in exclude_table.rows
     assert parsing_table.title == "Parsing Rules"
-    assert ("4", "*.pdf", "basic", "1-2", "yes", "pdfs") in parsing_table.rows
+    assert ("4", "basic", "1-2", "yes", "pdfs", "*.pdf") in parsing_table.rows
 
 
 def test_watch_list_renderer_returns_table(monkeypatch: Any) -> None:
-    monkeypatch.setattr(watch_cmd, "Table", _FakeTable)
+    monkeypatch.setattr(output_mod, "Table", _FakeTable)
 
     table = watch_cmd._render_watch_list(
         WatchListResponse(watches=[WatchInfo(id=2, path="/tmp/docs", label="Docs", removable=True, status="active")])
     )
 
     assert table.title == "Watches"
-    assert ("2", "/tmp/docs", "active", "yes", "Docs") in table.rows
+    assert ("2", "active", "yes", "Docs", "/tmp/docs") in table.rows
 
 
 def test_show_detail_renderers_return_tables(monkeypatch: Any) -> None:
-    monkeypatch.setattr(show, "Table", _FakeTable)
+    monkeypatch.setattr(output_mod, "Table", _FakeTable)
     parse_info = ParseInfo(
         id=9,
         sha256="a" * 64,
@@ -1922,7 +1922,7 @@ def test_show_file_renderer_uses_file_info_table(monkeypatch: Any) -> None:
     tables: list[Any] = []
 
     class _Table:
-        def __init__(self, *, title: str) -> None:
+        def __init__(self, *args: Any, title: str, **kwargs: Any) -> None:
             self.title = title
             self.rows: list[tuple[str, str]] = []
             tables.append(self)
@@ -1933,7 +1933,7 @@ def test_show_file_renderer_uses_file_info_table(monkeypatch: Any) -> None:
         def add_row(self, key: str, value: str) -> None:
             self.rows.append((key, value))
 
-    monkeypatch.setattr(show, "Table", _Table)
+    monkeypatch.setattr(output_mod, "Table", _Table)
 
     rendered = show._render_file_info(
         FileInfoResponse(

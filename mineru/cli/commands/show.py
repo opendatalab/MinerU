@@ -8,6 +8,7 @@ from rich.table import Table
 from ...doclib.client import DoclibClient
 from ...doclib.types import DocInfo, FileInfoResponse, ParseInfo, ScanInfo
 from ...utils.i18n import t
+from .. import output
 from ..contracts import CliContext
 from ..path_utils import normalize_cli_path
 from ..runtime import run_cli
@@ -72,9 +73,9 @@ def _client() -> DoclibClient:
 
 
 def _render_parse_info(data: ParseInfo) -> Table:
-    table = Table(title=t("Parse {id}: {status}", id=data.id, status=data.status))
-    table.add_column(t("Field"), style="cyan")
-    table.add_column(t("Value"), style="green")
+    table = output.create_kv_table(title=t("Parse {id}: {status}", id=data.id, status=data.status))
+    table.add_column(t("Field"), style="cyan", no_wrap=True)
+    table.add_column(t("Value"), style="green", overflow="fold")
     table.add_row(t("SHA-256"), data.sha256)
     table.add_row(t("Tier"), data.tier)
     table.add_row(t("Pages"), data.page_range)
@@ -87,9 +88,9 @@ def _render_parse_info(data: ParseInfo) -> Table:
 def _render_scan(data: ScanInfo) -> Table | str:
     if data.status == "failed":
         return t("Scan failed: {code} {msg}", code=data.error_code or "", msg=data.error_msg or "")
-    table = Table(title=t("Scan {id}: {status}", id=data.id, status=data.status))
-    table.add_column(t("Metric"), style="cyan")
-    table.add_column(t("Value"), style="green", justify="right")
+    table = output.create_kv_table(title=t("Scan {id}: {status}", id=data.id, status=data.status))
+    table.add_column(t("Metric"), style="cyan", no_wrap=True)
+    table.add_column(t("Value"), style="green", justify="right", no_wrap=True)
     table.add_row(t("Seen"), str(data.files_seen))
     table.add_row(t("Refreshed"), str(data.files_refreshed))
     table.add_row(t("New"), str(data.files_new))
@@ -105,9 +106,9 @@ def _render_file_info(data: FileInfoResponse) -> Table | str:
     if not data.file:
         return t("File not found in database.")
 
-    table = Table(title=t("File Info: {name}", name=data.file.filename or "?"))
-    table.add_column(t("Field"), style="cyan")
-    table.add_column(t("Value"), style="green")
+    table = output.create_kv_table(title=t("File Info: {name}", name=data.file.filename or "?"))
+    table.add_column(t("Field"), style="cyan", no_wrap=True)
+    table.add_column(t("Value"), style="green", overflow="fold")
     table.add_row(t("Path"), data.file.path or "?")
     table.add_row(t("Type"), data.file.ext or "?")
     table.add_row(t("Size"), _format_info_bytes(data.file.size_bytes))
@@ -134,9 +135,9 @@ def _format_info_bytes(n: int | None) -> str:
 
 
 def _render_doc_info(data: DocInfo) -> Table:
-    table = Table(title=t("Doc {short_id}", short_id=data.short_id))
-    table.add_column(t("Field"), style="cyan")
-    table.add_column(t("Value"), style="green")
+    table = output.create_kv_table(title=t("Doc {short_id}", short_id=data.short_id))
+    table.add_column(t("Field"), style="cyan", no_wrap=True)
+    table.add_column(t("Value"), style="green", overflow="fold")
     table.add_row(t("SHA-256"), data.sha256)
     table.add_row(t("Type"), data.file_type or "-")
     table.add_row(t("Title"), data.title or "-")
