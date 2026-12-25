@@ -53,35 +53,45 @@ class WatchLoop:
     async def run(self) -> None:
         self.running = True
         while self.running:
-            watches = await self.config_svc.list_watches()
-            active_ids: set[int] = set()
-
-            for w in watches:
-                if w["status"] != WATCH_STATUS_ACTIVE:
-                    continue
-                active_ids.add(w["id"])
-
-                if w["id"] not in self._active_watchers:
-                    task = asyncio.create_task(self._watch_one(w["path"], w["id"]))
-                    task.add_done_callback(
-                        lambda completed, wid=w["id"], path=w["path"]: self._log_watcher_result(wid, path, completed)
-                    )
-                    self._active_watchers[w["id"]] = task
-                    await asyncio.sleep(0)
-                    await self._initial_scan(w["path"], w["id"])
-
-            # cancel watchers for removed watches
-            for wid in list(self._active_watchers):
-                if wid not in active_ids:
-                    self._active_watchers[wid].cancel()
-                    task = self._active_watchers.pop(wid)
-                    await asyncio.gather(task, return_exceptions=True)
+            try:
+                await self._sync_watchers()
+            except Exception as exc:
+                # 单轮失败（如数据库繁忙）只记录日志，下一轮重试，不能终止全部目录监控。
+                logger.error("Watch loop error: %s", exc, exc_info=(type(exc), exc, exc.__traceback__))
 
             try:
                 await asyncio.wait_for(self._wakeup_event.wait(), timeout=self.scan_interval_sec)
             except asyncio.TimeoutError:
                 pass
             self._wakeup_event.clear()
+
+    async def _sync_watchers(self) -> None:
+        """按当前监控配置启动、重启和取消目录监控任务。"""
+        watches = await self.config_svc.list_watches()
+        active_ids: set[int] = set()
+
+        for w in watches:
+            if w["status"] != WATCH_STATUS_ACTIVE:
+                continue
+            active_ids.add(w["id"])
+
+            # 已结束的任务（如启动时目录尚未挂载）需要重启，并重新扫描以补齐中断期间的变化。
+            current = self._active_watchers.get(w["id"])
+            if current is None or current.done():
+                task = asyncio.create_task(self._watch_one(w["path"], w["id"]))
+                task.add_done_callback(
+                    lambda completed, wid=w["id"], path=w["path"]: self._log_watcher_result(wid, path, completed)
+                )
+                self._active_watchers[w["id"]] = task
+                await asyncio.sleep(0)
+                await self._initial_scan(w["path"], w["id"])
+
+        # cancel watchers for removed watches
+        for wid in list(self._active_watchers):
+            if wid not in active_ids:
+                self._active_watchers[wid].cancel()
+                task = self._active_watchers.pop(wid)
+                await asyncio.gather(task, return_exceptions=True)
 
     async def _initial_scan(self, path: str, watch_id: int) -> None:
         """Verify known files, then walk directory tree to discover current files."""
@@ -131,7 +141,17 @@ class WatchLoop:
                 if not self.running:
                     break
                 for _change_type, filepath in changes:
-                    await self._handle_event(filepath, watch_id, watch_root=path)
+                    try:
+                        await self._handle_event(filepath, watch_id, watch_root=path)
+                    except Exception as exc:
+                        # 单个文件失败不能终止整个目录的监控。
+                        logger.error(
+                            "Watch event failed for watch_id=%s file=%s: %s",
+                            watch_id,
+                            filepath,
+                            exc,
+                            exc_info=(type(exc), exc, exc.__traceback__),
+                        )
         except Exception as exc:
             logger.error(
                 "Watch loop failed for watch_id=%s path=%s: %s",
