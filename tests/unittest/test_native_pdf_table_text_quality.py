@@ -54,7 +54,7 @@ def test_real_table_text_quality_controls_model_fallback(effort: Literal["medium
         assert "content" not in block
         assert blocks == [[block, text, formula]] and layout == [[formula_layout]]
     if effort == "high":
-        vlm, native = tables._split_native_high_table_blocks(blocks)
+        vlm, native = tables._split_vlm_input_blocks(blocks)
         assert (vlm, native) == (([[]], [[block]]) if clean else (blocks, [[]]))
     else:
         tasks = tables._collect_medium_table_tasks(blocks, layout, [np.zeros((int(height), int(width), 3), dtype=np.uint8)])

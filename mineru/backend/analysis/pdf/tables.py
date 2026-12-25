@@ -43,6 +43,7 @@ from .model_inputs import (
     _sidecar_bbox_to_page_bbox,
     _table_crop_bbox,
 )
+from .seals import table_seal_masks
 from .snapshots import (
     PageSnapshotCache,
     get_page_snapshot_entry,
@@ -85,7 +86,7 @@ _NATIVE_TABLE_INTERNAL_TEXT_BLOCK_TYPES = {
 _NATIVE_TABLE_FORMULA_LAYOUT_LABELS = {"inline_formula", "display_formula", "formula_number"}
 _NATIVE_TABLE_INTERNAL_BLOCK_COVERAGE = 0.9
 _NATIVE_TABLE_OVERLAP_FALLBACK_COVERAGE = 0.8
-_NATIVE_HIGH_SOURCE_ORDER_KEY = "_native_table_source_order"
+_VLM_SOURCE_ORDER_KEY = "_vlm_source_order"
 
 
 @dataclass(frozen=True)
@@ -377,57 +378,63 @@ def _apply_native_txt_table_priority(
     )
 
 
-def _split_native_high_table_blocks(
+def _split_vlm_input_blocks(
     model_list: list[list[dict[str, Any]]],
+    *,
+    local_pages: frozenset[int] | None = None,
 ) -> tuple[list[list[dict[str, Any]]], list[list[dict[str, Any]]]]:
-    """从 High VLM 输入逐表移除原生命中项，并写入临时源顺序。"""
+    """仅在使用本地版面的页面暂存原生表格和印章，共用原始阅读顺序。"""
 
     vlm_blocks_list: list[list[dict[str, Any]]] = []
-    accepted_tables_list: list[list[dict[str, Any]]] = []
-    for page_blocks in model_list:
-        accepted_tables = [
-            block for block in page_blocks if block.get("type") == BlockType.TABLE and _has_non_empty_table_content(block)
+    retained_list: list[list[dict[str, Any]]] = []
+    for page_idx, page_blocks in enumerate(model_list):
+        if local_pages is not None and page_idx not in local_pages:
+            # 整页 VLM 自行决定版面，不能把本地检测结果回插到这类页。
+            vlm_blocks_list.append([])
+            retained_list.append([])
+            continue
+        retained = [
+            block
+            for block in page_blocks
+            if (block.get("type") == BlockType.TABLE and _has_non_empty_table_content(block))
+            or (block.get("type") == BlockType.IMAGE and block.get("sub_type") == "seal")
         ]
-        if not accepted_tables:
+        retained_list.append(retained)
+        if not retained:
             vlm_blocks_list.append(page_blocks)
-            accepted_tables_list.append([])
             continue
 
-        accepted_ids = {id(block) for block in accepted_tables}
+        retained_ids = {id(block) for block in retained}
         vlm_blocks: list[dict[str, Any]] = []
         for source_order, block in enumerate(page_blocks):
-            block[_NATIVE_HIGH_SOURCE_ORDER_KEY] = source_order
-            if id(block) not in accepted_ids:
+            block[_VLM_SOURCE_ORDER_KEY] = source_order
+            if id(block) not in retained_ids:
                 vlm_blocks.append(block)
         vlm_blocks_list.append(vlm_blocks)
-        accepted_tables_list.append(accepted_tables)
-    return vlm_blocks_list, accepted_tables_list
+    return vlm_blocks_list, retained_list
 
 
-def _restore_native_high_table_blocks(
+def _restore_local_blocks(
     vlm_results: list[Any],
-    accepted_tables_list: list[list[dict[str, Any]]],
+    retained_list: list[list[dict[str, Any]]],
 ) -> list[list[Any]]:
-    """按临时源顺序把原生表格插回 High VLM 后处理结果。"""
+    """VLM 可能已吸收表内插图，按幸存块的源顺序回插，不能直接用旧下标。"""
 
-    if len(vlm_results) != len(accepted_tables_list):
-        raise ValueError("Hybrid high VLM result count does not match native table page count")
+    if len(vlm_results) != len(retained_list):
+        raise ValueError("VLM result count does not match local layout page count")
 
     restored_pages: list[list[Any]] = []
-    for page_results, accepted_tables in zip(vlm_results, accepted_tables_list, strict=True):
+    for page_results, retained in zip(vlm_results, retained_list, strict=True):
         restored_blocks = list(page_results)
-        for table_block in sorted(
-            accepted_tables,
-            key=lambda block: int(block[_NATIVE_HIGH_SOURCE_ORDER_KEY]),
-        ):
-            source_order = int(table_block[_NATIVE_HIGH_SOURCE_ORDER_KEY])
+        for local_block in retained:
+            source_order = local_block[_VLM_SOURCE_ORDER_KEY]
             insert_at = len(restored_blocks)
             for block_idx, block in enumerate(restored_blocks):
-                block_order = block.get(_NATIVE_HIGH_SOURCE_ORDER_KEY) if isinstance(block, dict) else None
+                block_order = block.get(_VLM_SOURCE_ORDER_KEY) if isinstance(block, dict) else None
                 if isinstance(block_order, int) and block_order > source_order:
                     insert_at = block_idx
                     break
-            restored_blocks.insert(insert_at, table_block)
+            restored_blocks.insert(insert_at, local_block)
         restored_pages.append(restored_blocks)
     return restored_pages
 
@@ -737,6 +744,7 @@ def _collect_medium_table_tasks(
     ):
         image_h, image_w = np_image.shape[:2]
         page_size = (image_w, image_h)
+        seal_masks = table_seal_masks(page_model_list, np_image)
         table_entries: list[dict[str, Any]] = []
         for block in page_model_list:
             table_bbox = _pending_medium_table_bbox(block, page_size)
@@ -746,6 +754,8 @@ def _collect_medium_table_tasks(
             table_crop = np_image[y0:y1, x0:x1].copy()
             if table_crop.size == 0:
                 continue
+            if table_bbox in seal_masks:
+                table_crop[seal_masks[table_bbox]] = 255
             table_entries.append(
                 {
                     "table_block": block,
@@ -762,7 +772,8 @@ def _collect_medium_table_tasks(
         consumed_image_ids: set[int] = set()
         consumed_formula_ids: set[int] = set()
         for block in page_model_list:
-            if block.get("type") != BlockType.IMAGE:
+            # 印章覆盖的文字和格线仍需参与表格识别，整章留给专用 OCR。
+            if block.get("type") != BlockType.IMAGE or block.get("sub_type") == "seal":
                 continue
             image_bbox = _bbox_to_pixel_bbox(block.get("bbox"), page_size)
             if image_bbox is None:
@@ -851,9 +862,9 @@ def _collect_medium_table_tasks(
                     "table_bbox": table_bbox,
                     "angle": angle,
                     "table_img": rotated_crop,
-                    # 方向检测使用原图，有图片或公式遮罩时必须在遮罩后重新检测。
+                    # 方向检测使用原图，处理过印色、插图或公式的表格须用实际输入重新检测。
                     "det_boxes": table_detections.get((page_idx, table_bbox, angle))
-                    if table_detections and not prepared_objects
+                    if table_detections and not prepared_objects and table_bbox not in seal_masks
                     else None,
                     "ocr_result": [],
                     "atomic_token_indices": frozenset(),

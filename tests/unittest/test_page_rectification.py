@@ -586,6 +586,14 @@ def test_mixed_page_routes(
 
     calls, seals, supplements = [], [], []
     transforms = {}
+    build_blocks = window._build_vl_style_layout_blocks
+
+    def with_seals(*args: Any, **kwargs: Any) -> list[list[dict]]:
+        """每页都提供本地章，只允许使用本地版面的页面回插。"""
+        pages = build_blocks(*args, **kwargs)
+        for page in pages:
+            page.append({"type": "image", "sub_type": "seal", "bbox": [0.2, 0.2, 0.4, 0.4]})
+        return pages
 
     def render(*, start_page_id: int, end_page_id: int, **_kwargs: Any) -> list[dict[str, Any]]:
         """在绿色通道记录页序，最后一页用非法缩放模拟矫正未应用。"""
@@ -599,7 +607,7 @@ def test_mixed_page_routes(
         ids = [image.getpixel((image.width // 2, image.height // 2))[1] for image in images]
         assert ids and image_analysis == (enabled and effort == "xhigh")
         if blocks_list is not None:
-            assert len(blocks_list) == len(ids) and all(blocks_list)
+            assert len(blocks_list) == len(ids) and all(len(page) == 1 for page in blocks_list)
             assert all(page[0]["type"] == "table" and page[0]["angle"] == 90 for page in blocks_list)
         calls.append((blocks_list is not None, ids))
         return [[{"type": "text", "bbox": [0, 0, 1, 1], "content": str(i)}] for i in ids]
@@ -608,6 +616,7 @@ def test_mixed_page_routes(
         """确认印章 OCR 对应的页图没有错位。"""
         for page, image in zip(pages, pixels, strict=True):
             i = int(page[0]["content"])
+            assert page[1]["sub_type"] == "seal"
             assert image[image.shape[0] // 2, image.shape[1] // 2, 1] == i
             seals.append(i)
 
@@ -623,6 +632,7 @@ def test_mixed_page_routes(
         aio_batch_two_step_extract=AsyncMock(side_effect=extract),
     )
     monkeypatch.setenv("MINERU_PROCESSING_WINDOW_SIZE", str(window_size))
+    monkeypatch.setattr(window, "_build_vl_style_layout_blocks", with_seals)
     monkeypatch.setattr(window, "get_config", Config)
     monkeypatch.setattr(window, "get_document_render_session", lambda _document: None)
     monkeypatch.setattr(window, "_get_window_pdf_pages", lambda _, w: [object()] * (w.end - w.start + 1))
@@ -648,6 +658,7 @@ def test_mixed_page_routes(
     assert len(model.pages) == len(angles)
     assert [i for i, item in transforms.items() if item.joint] == [1, 4]
     assert [int(page[0]["content"]) for page in result] == list(range(len(angles)))
+    assert [i for i, page in enumerate(result) if len(page) == 2] == seals
     assert seals == (list(range(len(angles))) if effort == "high" else [1, 4])
     assert supplements == ([] if effort == "high" else [0, 2, 3, 5])
     assert oriented == [index % window_size for index in seals]
