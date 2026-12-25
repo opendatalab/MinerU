@@ -2,6 +2,16 @@
 
 This document records the release history of MinerU, including major capability changes, compatibility updates, and notable fixes.
 
+## 4.5.3
+
+Fixed an issue in Basic and Standard where an image could replace text and obscure grid lines beneath a stamp in a table.
+
+- **Stamped tables.** MinerU now outputs each detected stamp inside a table or across its edge separately, with the original crop and the text recognized on the stamp. When red ink is distinguishable from the underlying text, MinerU fades it during table recognition to keep stamp text out of cells. [#5926](https://github.com/opendatalab/MinerU/issues/5926)
+- **Tables spanning pages.** Overlapping stamps no longer interrupt tables that would otherwise merge across pages. The reading view joins the table fragments, while page-level output preserves each stamp’s original position and reading order. This release requires `docvortex>=0.9.3,<0.10`.
+- **Formula recognition.** When a formula is cut off at either end, MinerU restores missing LaTeX environment tags in nesting order and distinguishes `align` from `align*`. [#5924](https://github.com/opendatalab/MinerU/pull/5924)
+
+[Full changes](https://github.com/opendatalab/MinerU/compare/mineru-4.5.2-released...mineru-4.5.3-released)
+
 ## 4.5.2
 
 CLI tables make it easier to tell files apart in narrow terminals and save full paths to a file.
