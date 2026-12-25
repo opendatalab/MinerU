@@ -250,22 +250,29 @@ class IngestService:
             row = cast(FileRow | None, await self.db.fetchone("SELECT * FROM files WHERE id=?", (existing["id"],)))
             return FileRefreshResult(file=_file_info(row), status="changed")
 
-        file_id = await self.db.execute_insert(
-            "INSERT INTO files (path, filename, ext, size_bytes, mtime_ms, "
-            "watch_id, first_seen_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (
-                path,
-                filename,
-                ext,
-                stat.size_bytes,
-                stat.mtime_ms,
-                watch_id,
-                now,
-                now,
+        row = cast(
+            FileRow | None,
+            await self.db.fetchone_write(
+                "INSERT INTO files (path, filename, ext, size_bytes, mtime_ms, "
+                "watch_id, first_seen_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(path) DO NOTHING RETURNING *",
+                (
+                    path,
+                    filename,
+                    ext,
+                    stat.size_bytes,
+                    stat.mtime_ms,
+                    watch_id,
+                    now,
+                    now,
+                ),
             ),
         )
-        row = cast(FileRow | None, await self.db.fetchone("SELECT * FROM files WHERE id=?", (file_id,)))
+        if row is None:
+            # 扫描、目录监控和解析请求可能同时登记同一新文件，后到者按已有记录继续。
+            existing = cast(FileRow | None, await self.db.fetchone("SELECT * FROM files WHERE path=?", (path,)))
+            return await self._refresh_existing_file_with_stat(path, ext, stat, existing, watch_id)
         return FileRefreshResult(file=_file_info(row), status="new")
 
     async def _refresh_missing_file(self, path: str, existing: FileRow | None) -> FileRefreshResult:
@@ -554,16 +561,18 @@ class IngestService:
 
         # insert parse batch
         parse_page_range = expand_page_range(initial_page_range, page_count or 1)
-        await self.db.execute(
-            "UPDATE files SET sha256=?, locked_at=NULL, updated_at=? WHERE path=?",
-            (sha256, now, path),
+        # 同一文件可能被并发入库，只有首个绑定内容哈希的调用创建初始解析任务。
+        bound = await self.db.execute(
+            "UPDATE files SET sha256=?, locked_at=NULL, updated_at=? WHERE path=? AND sha256 IS NOT ?",
+            (sha256, now, path, sha256),
         )
-        await self.db.execute(
-            "INSERT INTO parses (sha256, tier, page_range, status, privacy, priority, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, 0, ?, ?)",
-            (sha256, tier, parse_page_range, PARSE_STATUS_PENDING, privacy, now, now),
-        )
-        await self._record_count("parse_task.created.count", dimensions={"tier": tier})
+        if bound.rowcount:
+            await self.db.execute(
+                "INSERT INTO parses (sha256, tier, page_range, status, privacy, priority, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, 0, ?, ?)",
+                (sha256, tier, parse_page_range, PARSE_STATUS_PENDING, privacy, now, now),
+            )
+            await self._record_count("parse_task.created.count", dimensions={"tier": tier})
 
         return cast(FileRow | None, await self.db.fetchone("SELECT * FROM files WHERE path=?", (path,)))
 

@@ -2515,6 +2515,32 @@ def test_refresh_file_normalizes_lexical_path_aliases(tmp_path: Path) -> None:
     asyncio.run(_run())
 
 
+def test_refresh_file_accepts_concurrent_registration_of_new_file(tmp_path: Path) -> None:
+    async def _run() -> None:
+        db = DatabaseManager(str(tmp_path / "doclib.db"))
+        await db.initialize()
+        service = create_parse_services(
+            db=db,
+            fts=FTSManager(db),
+            config_svc=ConfigService(db),
+            data_dir=str(tmp_path / "data"),
+            parse_lock_timeout_sec=1800,
+        )
+        source = tmp_path / "page.html"
+        source.write_text("<html><body>content</body></html>", encoding="utf-8")
+
+        refreshed = await asyncio.gather(*(service.ingest.refresh_file(str(source), ensure_ingested=True) for _ in range(3)))
+        rows = await db.fetchall("SELECT path FROM files")
+        parses = await db.fetchall("SELECT id FROM parses")
+
+        assert sorted(result.status for result in refreshed) == ["known", "known", "new"]
+        assert [result.file.path for result in refreshed if result.file is not None] == [str(source)] * 3
+        assert rows == [{"path": str(source)}]
+        assert len(parses) == 1
+
+    asyncio.run(_run())
+
+
 def test_refresh_file_keeps_symlink_and_real_paths_as_distinct_file_entries(tmp_path: Path) -> None:
     async def _run() -> None:
         db = DatabaseManager(str(tmp_path / "doclib.db"))
