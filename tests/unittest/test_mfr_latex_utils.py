@@ -75,6 +75,14 @@ def test_pp_formulanet_latex_repairs_preserve_current_output(source: str, expect
             r"\begin{aligned} a &= \begin{array}{c} b",
             r"\begin{aligned} a &= \begin{array}{c} b \end{array} \end{aligned}",
         ),
+        (
+            r"\begin{array}{l} \begin{cases} \begin{array}{c} x \end{array}",
+            r"\begin{array}{l} \begin{cases} \begin{array}{c} x \end{array} \end{cases} \end{array}",
+        ),
+        (
+            r"x & y \end{cases} \end{array}",
+            r"\begin{array}{c} \begin{cases} x & y \end{cases} \end{array}",
+        ),
         (r"\begin{align*} a &= b", r"\begin{align*} a &= b \end{align*}"),
         (r"a &= b \end{align*}", r"\begin{align*} a &= b \end{align*}"),
         (r"\begin{align} a &= b", r"\begin{align} a &= b \end{align}"),
@@ -84,6 +92,18 @@ def test_truncated_environments_are_closed_from_the_inside_out(source: str, expe
     """验证公式中途截断时按嵌套顺序补齐环境，且 align* 与 align 分别计数。"""
     assert mfr_utils.fix_pp_formulanet_latex(source) == expected
     assert mfr_utils.fix_pp_formulanet_latex(expected) == expected
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        r"\begin{array}{l} \begin{cases} x \end{array}",
+        r"\begin{aligned} x &= \begin{split} y",
+    ],
+)
+def test_ambiguous_environment_boundaries_are_preserved(source: str) -> None:
+    """已有交叉闭合或未知环境未闭合时，不跨层补写标签。"""
+    assert mfr_utils.fix_pp_formulanet_latex(source) == source
 
 
 def test_pp_formulanet_fix_latex_uses_shared_mathring_repair() -> None:
