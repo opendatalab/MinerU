@@ -1863,7 +1863,7 @@ DocVortex 图片物化与命名规则。ZIP 文件名和正文成员组织仍由
 <p>历史 ZIP 按已有引用读取，不自动改名或生成旧名称别名。下游应读取实际图片引用，避免拼接旧的
 <code>image_body</code> / <code>table_body</code> 文件名。WebUI 从已保存的结果包读取素材。</p>
 <h3 id="pdf">PDF 切图与段内小图<a class="headerlink" href="#pdf" title="Permanent link">¶</a></h3>
-<p>从 4.5 起，PDF 切图和 Basic 表格内的切图默认使用无损 WebP，例如 <code>images/page_0_image_1.webp</code>。读取素材时请使用 Markdown 或 JSON 中的实际路径。已有结果和其他来源的图片仍可能使用 PNG、JPEG 等格式。</p>
+<p>解析生成的切图统一使用有损 WebP（<code>quality=90</code>、<code>method=0</code>），例如 <code>images/page_0_image_1.webp</code>。读取素材时请使用 Markdown 或 JSON 中的实际路径。已有结果和其他来源的图片仍可能使用 PNG、JPEG 等格式。</p>
 <p>Tasks 和 WebUI 导出 LaTeX 压缩包时，会把引用的 WebP 转成 PNG 并更新 <code>.tex</code> 中的路径。一次请求同时导出默认结果和 LaTeX 时，同一张图可能有两份文件。Markdown 和 Middle JSON 仍引用 WebP，LaTeX 引用 PNG。</p>
 <p>正文中的 <code>[IMG-1]</code> 链接指向同页的小图。每页重新编号，跨页或分批汇总时请用链接的 <code>url</code> 匹配目标的 <code>anchor</code>。例如，<code>page_idx=4</code> 的首个段内小图链接为 <code>#mineru-inline-p5-img-1</code>。</p>
 <h2 id="_3">九种渲染目标<a class="headerlink" href="#_3" title="Permanent link">¶</a></h2>
@@ -2193,7 +2193,7 @@ DocVortex 图片物化与命名规则。ZIP 文件名和正文成员组织仍由
       
     
   
-  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85719, "forks": 7039, "version": "mineru-4.5.2-released", "updated_at": "2026-12-25T19:13:53Z"}</script>
+  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85733, "forks": 7040, "version": "mineru-4.5.3-released", "updated_at": "2026-12-26T04:28:46Z"}</script>
   <script src="../../../javascripts/repo-stats.js" defer></script>
 
   </body>

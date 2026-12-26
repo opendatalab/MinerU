@@ -1745,7 +1745,7 @@ table 会回退到自定义 renderer。</p>
 不保留空源页或源页面硬分页，<code>page_footnote</code> 继续输出。标题、正文和页面脚注 anchor 使用稳定安全的
 document-wide target；Index 与 fragment 链接只跳转到真实目标。普通文字、样式、代码、metadata、
 链接和路径均执行 TeX 转义；MiddleJson 中不含外层定界符的行内/行间 LaTeX 公式按原始内容输出。</p>
-<p>PDF 解析生成的常规截图和表格内裁图默认使用无损 WebP。Tasks 和 WebUI 导出 LaTeX 包时，
+<p>解析生成的切图统一使用有损 WebP（<code>quality=90</code>、<code>method=0</code>）。Tasks 和 WebUI 导出 LaTeX 包时，
 会把这些 WebP 转成 PNG 并更新 TeX 引用。同一任务同时请求 <code>default</code> 和 <code>latex</code> 时，
 Markdown 和 JSON 仍引用原始 WebP，压缩包内同时保留两种素材。</p>
 <p>只返回源码的 <code>render_latex()</code> 只引用 <code>png</code>、<code>jpg/jpeg</code> 或 <code>pdf</code> 的安全 <code>image_path</code>。<code>asset_base_path</code> 相对于实际编译目录
@@ -2232,7 +2232,7 @@ underline/strikethrough 包裹的 ASCII 空格按 dev 规则转为 <code>_</code
       
     
   
-  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85719, "forks": 7039, "version": "mineru-4.5.2-released", "updated_at": "2026-12-25T19:13:53Z"}</script>
+  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85733, "forks": 7040, "version": "mineru-4.5.3-released", "updated_at": "2026-12-26T04:28:46Z"}</script>
   <script src="../../../../javascripts/repo-stats.js" defer></script>
 
   </body>

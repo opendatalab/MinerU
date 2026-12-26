@@ -1843,7 +1843,7 @@ Document references are updated together with image paths.</p>
 Consumers should follow actual document references instead of constructing <code>*_body_*</code> filenames.
 The WebUI reads assets from the saved result bundle.</p>
 <h3 id="pdf-crops-and-inline-images">PDF crops and inline images<a class="headerlink" href="#pdf-crops-and-inline-images" title="Permanent link">¶</a></h3>
-<p>Starting in 4.5, PDF crops and images cropped from Basic table cells default to lossless WebP, for example <code>images/page_0_image_1.webp</code>. Read the actual paths from Markdown or JSON. Existing results and images from other sources may still use PNG, JPEG, or other formats.</p>
+<p>All image crops generated during parsing use lossy WebP (<code>quality=90</code>, <code>method=0</code>), for example <code>images/page_0_image_1.webp</code>. Read the actual paths from Markdown or JSON. Existing results and images from other sources may still use PNG, JPEG, or other formats.</p>
 <p>When Tasks or the WebUI exports a LaTeX archive, it converts referenced WebP images to PNG and updates the paths in the <code>.tex</code> file. If a request includes both the default output and LaTeX, the archive may contain both files. Markdown and Middle JSON keep the WebP reference. LaTeX uses the PNG file.</p>
 <p>Inline links such as <code>[IMG-1]</code> point to images on the same page. Numbering restarts on each page. When combining pages or batches, match the link’s <code>url</code> to the target’s <code>anchor</code>. For example, the first inline image on <code>page_idx=4</code> has the link <code>#mineru-inline-p5-img-1</code>.</p>
 <h2 id="nine-rendering-targets">Nine rendering targets<a class="headerlink" href="#nine-rendering-targets" title="Permanent link">¶</a></h2>
@@ -2187,7 +2187,7 @@ the main protocol remains 2.0. PDF export requires only MiddleJson and image ass
       
     
   
-  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85719, "forks": 7039, "version": "mineru-4.5.2-released", "updated_at": "2026-12-25T19:13:53Z"}</script>
+  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85733, "forks": 7040, "version": "mineru-4.5.3-released", "updated_at": "2026-12-26T04:28:46Z"}</script>
   <script src="../../javascripts/repo-stats.js" defer></script>
 
   </body>
