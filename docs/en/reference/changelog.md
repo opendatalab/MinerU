@@ -2,6 +2,13 @@
 
 This document records the release history of MinerU, including major capability changes, compatibility updates, and notable fixes.
 
+## 4.5.5
+
+- **Macs with Apple silicon.** Fixed a deadlock during the first load of the layout model with MPS and `safetensors 0.8.x`. MinerU now warms up the first weight read on Python 3.11 through 3.13 as well as 3.14, preventing document ingestion or parse server startup from hanging. [#5941](https://github.com/opendatalab/MinerU/issues/5941)
+- **Doclib.** When you rename a subfolder or move a folder into or out of a watched directory, Doclib updates the records for the files inside without a manual rescan. [#5940](https://github.com/opendatalab/MinerU/pull/5940)
+
+[Full changes](https://github.com/opendatalab/MinerU/compare/mineru-4.5.4-released...mineru-4.5.5-released)
+
 ## 4.5.4
 
 MinerU now encodes crops from noisy scans faster and produces smaller result packages. This release also fixes cases where Doclib could miss files during concurrent refreshes or after a folder watch was interrupted.
