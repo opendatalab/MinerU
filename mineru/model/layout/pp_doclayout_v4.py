@@ -31,12 +31,12 @@ _MPS_SAFETENSORS_INIT_LOCK = Lock()
 
 def _warm_mps_safetensors(model_dir: str) -> None:
     """在并行加载前只读取一个权重元素，初始化 safetensors 首次访问 MPS 所需的状态。"""
-    if sys.platform != "darwin" or sys.version_info[:2] != (3, 14):
+    if sys.platform != "darwin":
         return
 
     import safetensors
 
-    # CPython 3.14 与 safetensors 0.8 的 MPS DLPack 首次探测不能在线程池内并发进行。
+    # 多个线程同时首次读取 MPS 权重时，DLPack 探测可能导致 OnceLock 与 GIL 死锁（safetensors/safetensors#1051）。
     if not safetensors.__version__.startswith("0.8."):
         return
     directory = Path(model_dir)
