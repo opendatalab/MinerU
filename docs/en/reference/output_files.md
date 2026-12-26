@@ -38,7 +38,7 @@ The WebUI reads assets from the saved result bundle.
 
 ### PDF crops and inline images
 
-Starting in 4.5, PDF crops and images cropped from Basic table cells default to lossless WebP, for example `images/page_0_image_1.webp`. Read the actual paths from Markdown or JSON. Existing results and images from other sources may still use PNG, JPEG, or other formats.
+All image crops generated during parsing use lossy WebP (`quality=90`, `method=0`), for example `images/page_0_image_1.webp`. Read the actual paths from Markdown or JSON. Existing results and images from other sources may still use PNG, JPEG, or other formats.
 
 When Tasks or the WebUI exports a LaTeX archive, it converts referenced WebP images to PNG and updates the paths in the `.tex` file. If a request includes both the default output and LaTeX, the archive may contain both files. Markdown and Middle JSON keep the WebP reference. LaTeX uses the PNG file.
 
