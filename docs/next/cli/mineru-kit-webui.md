@@ -153,7 +153,7 @@ Gradio 转换事件在原有输出末尾追加 Structured Content JSON 文本，
 
 下载按钮位于右侧结果栏的标签行最右端，图标右侧按界面语言显示“下载”或“Download”，鼠标悬停或键盘聚焦即可展开菜单。菜单包含 Markdown、JSON、HTML、DOCX、LaTeX、EPUB 和 PDF。下载文件由 Gradio 从本次保存的结果按需生成，不新增 API job 输出格式。Markdown 和 JSON 分别下载独立 ZIP，根目录放置同名 `.md` 或 `.json`，图片放在 `images/`，正文及 JSON 图片字段使用相对路径。JSON 内容使用 Structured Content，不包含 Middle JSON。LaTeX 下载包包含 `.tex` 与 `images/`，可交给 XeLaTeX 使用；Gradio 不自动执行 TeX 编译。预览和下载的单个 HTML 均使用当前 Gradio 服务的图片 HTTP 链接，不嵌入 base64；链接可用性取决于当前服务和任务文件。
 
-图片名称使用从 0 开始的原始页索引和所属父块的 `type/index`，选取部分页面不会重新编号。PDF 解析生成的截图和表内裁图默认使用无损 WebP。例如，`images/page_1_image_3.webp` 表示原第 2 页、索引为 3 的图片块。整表截图的文件名形如 `page_1_table_3.webp`，表内图片按出现顺序命名为 `page_1_table_image_3_1.webp`、`page_1_table_image_3_2.webp`。代码和算法不生成截图。
+图片名称使用从 0 开始的原始页索引和所属父块的 `type/index`，选取部分页面不会重新编号。解析生成的切图统一使用有损 WebP（`quality=90`、`method=0`）。例如，`images/page_1_image_3.webp` 表示原第 2 页、索引为 3 的图片块。整表截图的文件名形如 `page_1_table_3.webp`，表内图片按出现顺序命名为 `page_1_table_image_3_1.webp`、`page_1_table_image_3_2.webp`。代码和算法不生成截图。
 
 Markdown 和 JSON 下载包保留图片原格式，已有的 JPG、PNG 等素材也可保留原扩展名。LaTeX 下载包会将 WebP 转成 PNG 并同步更新 `.tex` 中的引用。历史任务不迁移，重新转换后使用上述命名。
 
