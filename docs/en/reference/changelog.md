@@ -2,6 +2,16 @@
 
 This document records the release history of MinerU, including major capability changes, compatibility updates, and notable fixes.
 
+## 4.5.4
+
+MinerU now encodes crops from noisy scans faster and produces smaller result packages. This release also fixes cases where Doclib could miss files during concurrent refreshes or after a folder watch was interrupted.
+
+- **Crops from scans.** All tiers now use lossy WebP (`quality=90`, `method=0`) for generated crops. In a local test on 36 synthetic scanned pages supplied by a user, crop processing took 0.28 seconds, down from 2.56 seconds. The default ZIP files totaled 1.16 MB, down from 7.12 MB. Savings depend on the content. Lossy compression may change pixels along fine lines and color boundaries. [#5927](https://github.com/opendatalab/MinerU/issues/5927)
+- **Doclib.** When concurrent refreshes discover the same new file, Doclib saves the file hash and the initial parse task together. If a folder watcher stops after an error, it reconnects and rescans once to pick up changes made during the interruption. [#5935](https://github.com/opendatalab/MinerU/pull/5935) [#5934](https://github.com/opendatalab/MinerU/pull/5934)
+- **Word and HTML.** MinerU preserves the base text of Word ruby annotations and directly nested HTML sublists. Empty or invalid links in tables no longer interrupt DOCX export. This release requires `docvortex>=0.9.5,<0.10`. [DocVortex 0.9.5](https://github.com/myhloli/DocVortex/releases/tag/v0.9.5)
+
+[Full changes](https://github.com/opendatalab/MinerU/compare/mineru-4.5.3-released...mineru-4.5.4-released)
+
 ## 4.5.3
 
 Fixed an issue in Basic and Standard where an image could replace text and obscure grid lines beneath a stamp in a table.
