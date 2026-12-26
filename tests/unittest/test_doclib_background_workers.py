@@ -79,30 +79,35 @@ class _WatchConfig:
     """只提供一个活动监控目录，可让首次读取配置失败。"""
 
     def __init__(self, path: Path, *, fail_first: bool = False) -> None:
+        """保存目录和首次读取的故障开关。"""
         self.path = str(path)
         self.fail_first = fail_first
 
     async def list_watches(self) -> list[dict[str, object]]:
+        """按需模拟首次配置查询失败。"""
         if self.fail_first:
             self.fail_first = False
             raise sqlite3.OperationalError("database is locked")
         return [{"id": 1, "path": self.path, "status": "active"}]
 
     async def is_path_excluded(self, path: str) -> bool:
+        """允许测试目录中的所有文件参与刷新。"""
         return False
 
 
-@pytest.mark.parametrize("failure", ["config", "watcher", "event"])
+@pytest.mark.parametrize("failure", ["config", "watcher", "event", "scan"])
 def test_watch_loop_keeps_watching_after_error(failure: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """配置读取、目录监听或单个文件失败后，后续文件事件仍须处理。"""
+    """配置读取、目录监听、补扫入队或单个文件失败后，后续文件事件仍须处理。"""
 
     async def _run() -> None:
+        """记录各类故障后的监听启动次数与刷新结果。"""
         starts = 0
         refreshed: list[str] = []
         scans: list[int] = []
         done = asyncio.Event()
 
         async def fake_awatch(path: str, **_: object) -> AsyncIterator[set[tuple[int, str]]]:
+            """模拟首次监听失败或连续两次文件事件。"""
             nonlocal starts
             starts += 1
             if failure == "watcher" and starts == 1:
@@ -112,15 +117,22 @@ def test_watch_loop_keeps_watching_after_error(failure: str, tmp_path: Path, mon
             await asyncio.Event().wait()
 
         async def refresh_file(path: str, watch_id: int) -> None:
+            """按需让首个文件失败，并在第二个文件成功时结束等待。"""
             name = Path(path).name
             if failure == "event" and name == "first.md":
                 raise sqlite3.OperationalError("database is locked")
             refreshed.append(name)
             if name == "second.md":
-                done.set()
+                if failure != "scan":
+                    done.set()
 
         async def create_scan(path: str, *, kind: str, source: str, watch_id: int) -> None:
+            """记录监听启动触发的补扫。"""
             scans.append(watch_id)
+            if failure == "scan" and len(scans) == 1:
+                raise sqlite3.OperationalError("database is locked")
+            if failure == "scan":
+                done.set()
 
         monkeypatch.setattr(watch_module, "awatch", fake_awatch)
         loop = WatchLoop(
@@ -139,7 +151,8 @@ def test_watch_loop_keeps_watching_after_error(failure: str, tmp_path: Path, mon
 
         assert refreshed == (["second.md"] if failure == "event" else ["first.md", "second.md"])
         # 重启监听时须重新扫描，正常运行的监听不能重复启动。
-        assert len(scans) == starts == (2 if failure == "watcher" else 1)
+        assert starts == (2 if failure == "watcher" else 1)
+        assert len(scans) == (2 if failure in {"watcher", "scan"} else 1)
 
     asyncio.run(_run())
 
@@ -148,12 +161,14 @@ def test_device_monitor_survives_error_and_reports_changes(tmp_path: Path) -> No
     """轮询出错后继续运行，并在设备断开和恢复时各通知一次目录监控。"""
 
     async def _run() -> None:
+        """轮询首次失败后模拟设备恢复，检查两次通知的顺序。"""
         drive = tmp_path / "drive"
         changes: list[str] = []
         status = "active"
         failed = False
 
         async def get_watches_by_status(wanted: str) -> list[dict[str, object]]:
+            """首次查询抛错，随后按设备状态返回目录。"""
             nonlocal failed
             if not failed:
                 failed = True
@@ -161,13 +176,17 @@ def test_device_monitor_survives_error_and_reports_changes(tmp_path: Path) -> No
             return [{"id": 1, "path": str(drive), "removable": 1}] if wanted == status else []
 
         async def update_watch_status(watch_id: int, value: str) -> None:
+            """保存设备的最新状态。"""
             nonlocal status
             status = value
 
         async def execute(sql: str, params: tuple[object, ...]) -> None:
+            """忽略本用例不涉及的文件批量更新。"""
             return None
 
-        def on_change() -> None:
+        async def on_change(watch_id: int) -> None:
+            """收到断开通知后恢复目录，收到恢复通知后结束轮询。"""
+            assert watch_id == 1
             changes.append(status)
             if status == "unreachable":
                 drive.mkdir()

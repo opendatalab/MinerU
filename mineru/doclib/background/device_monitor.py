@@ -6,7 +6,7 @@ import asyncio
 import logging
 import os
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 
 from ..core.db import DatabaseManager
 from ..services.config_svc import ConfigService
@@ -31,9 +31,9 @@ class DeviceMonitor:
         *,
         interval_sec: int,
         scan_svc: ScanService | None = None,
-        on_change: Callable[[], None] | None = None,
+        on_change: Callable[[int], Awaitable[None]] | None = None,
     ) -> None:
-        """保存依赖；on_change 在设备断开或恢复后通知目录监控立即更新。"""
+        """有目录监听时由监听重建负责补扫，独立运行时由设备监控直接安排补扫。"""
         self.db = db
         self.config_svc = config_svc
         self.scan_svc = scan_svc
@@ -59,7 +59,6 @@ class DeviceMonitor:
                 os.stat(w["path"])
             except (FileNotFoundError, OSError):
                 await self.config_svc.update_watch_status(w["id"], WATCH_STATUS_UNREACHABLE)
-                self._notify_change()
                 now = int(time.time() * 1000)
                 await self.db.execute(
                     "UPDATE files SET "
@@ -67,6 +66,8 @@ class DeviceMonitor:
                     "WHERE watch_id=? AND status=?",
                     (FILE_STATUS_UNREACHABLE, now, w["id"], FILE_STATUS_ACTIVE),
                 )
+                if self.on_change is not None:
+                    await self.on_change(w["id"])
 
         unreachable = await self.config_svc.get_watches_by_status(WATCH_STATUS_UNREACHABLE)
         for w in unreachable:
@@ -76,24 +77,20 @@ class DeviceMonitor:
                 continue
 
             await self.config_svc.update_watch_status(w["id"], WATCH_STATUS_ACTIVE)
-            self._notify_change()
             now = int(time.time() * 1000)
             await self.db.execute(
                 "UPDATE files SET status=?, updated_at=? WHERE watch_id=? AND status=?",
                 (FILE_STATUS_ACTIVE, now, w["id"], FILE_STATUS_UNREACHABLE),
             )
-            if self.scan_svc is not None:
+            if self.on_change is not None:
+                await self.on_change(w["id"])
+            elif self.scan_svc is not None:
                 await self.scan_svc.create_scan(
                     w["path"],
                     kind=SCAN_KIND_WATCH,
                     source=SCAN_SOURCE_SYSTEM,
                     watch_id=w["id"],
                 )
-
-    def _notify_change(self) -> None:
-        """设备状态变化后唤醒目录监控，避免重新插入的设备沿用已失效的监听。"""
-        if self.on_change is not None:
-            self.on_change()
 
     async def stop(self) -> None:
         self.running = False

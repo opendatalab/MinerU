@@ -191,7 +191,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
             state.config_svc,
             interval_sec=cfg.doclib.device_check_interval_sec,
             scan_svc=state.scan_svc,
-            on_change=state.watch.wakeup,
+            on_change=state.watch.device_changed,
         )
         state.compaction = Compaction(state.db, interval_sec=cfg.doclib.compaction_interval_sec, data_dir=data_dir)
         state.health_check = ParseServerHealthCheck(

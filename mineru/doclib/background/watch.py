@@ -14,7 +14,7 @@ from ..core.db import DatabaseManager
 from ..services.config_svc import ConfigService
 from ..services.ingest_svc import IngestService
 from ..services.scan_svc import ScanService
-from ..types import FILE_STATUS_ACTIVE, WATCH_STATUS_ACTIVE, WATCH_STATUS_UNREACHABLE
+from ..types import FILE_STATUS_ACTIVE, SCAN_STATUS_RUNNING, WATCH_STATUS_ACTIVE, WATCH_STATUS_UNREACHABLE, ScanInfo
 from ..utils.path_utils import normalize_doclib_path, rebase_watch_event_path
 
 logger = logging.getLogger("mineru.watch")
@@ -48,6 +48,7 @@ class WatchLoop:
         self.scan_interval_sec = scan_interval_sec
         self.running = False
         self._active_watchers: dict[int, asyncio.Task] = {}
+        self._recovery_scans: set[int] = set()
         self._wakeup_event = asyncio.Event()
 
     async def run(self) -> None:
@@ -60,7 +61,9 @@ class WatchLoop:
                 logger.error("Watch loop error: %s", exc, exc_info=(type(exc), exc, exc.__traceback__))
 
             try:
-                await asyncio.wait_for(self._wakeup_event.wait(), timeout=self.scan_interval_sec)
+                # 旧扫描尚未结束时只重试补扫请求，不阻塞其他目录，也不等待整个配置检查周期。
+                timeout = min(5, self.scan_interval_sec) if self._recovery_scans else self.scan_interval_sec
+                await asyncio.wait_for(self._wakeup_event.wait(), timeout=timeout)
             except asyncio.TimeoutError:
                 pass
             self._wakeup_event.clear()
@@ -78,26 +81,52 @@ class WatchLoop:
             # 已结束的任务（如启动时目录尚未挂载）需要重启，并重新扫描以补齐中断期间的变化。
             current = self._active_watchers.get(w["id"])
             if current is None or current.done():
+                if current is not None:
+                    self._recovery_scans.add(w["id"])
                 task = asyncio.create_task(self._watch_one(w["path"], w["id"]))
                 task.add_done_callback(
                     lambda completed, wid=w["id"], path=w["path"]: self._log_watcher_result(wid, path, completed)
                 )
                 self._active_watchers[w["id"]] = task
                 await asyncio.sleep(0)
-                await self._initial_scan(w["path"], w["id"])
+            elif w["id"] not in self._recovery_scans:
+                continue
 
-        # cancel watchers for removed watches
+            try:
+                scan = await self._initial_scan(w["path"], w["id"])
+            except Exception:
+                # 入队失败后保留实时监听，下轮重试补扫。
+                self._recovery_scans.add(w["id"])
+                logger.exception("Watch scan failed for watch_id=%s", w["id"])
+                continue
+            # 复用的运行中扫描可能已枚举过目录，等它结束再补扫；待执行的扫描可直接覆盖中断期。
+            if scan is None or scan.status != SCAN_STATUS_RUNNING:
+                self._recovery_scans.discard(w["id"])
+
+        self._recovery_scans.intersection_update(active_ids)
         for wid in list(self._active_watchers):
             if wid not in active_ids:
-                self._active_watchers[wid].cancel()
-                task = self._active_watchers.pop(wid)
-                await asyncio.gather(task, return_exceptions=True)
+                await self._cancel_watcher(wid)
 
-    async def _initial_scan(self, path: str, watch_id: int) -> None:
-        """Verify known files, then walk directory tree to discover current files."""
+    async def _cancel_watcher(self, watch_id: int) -> None:
+        """等待旧监听退出，防止重新挂载后同一路径被两个任务同时监听。"""
+        task = self._active_watchers.get(watch_id)
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            if self._active_watchers.get(watch_id) is task:
+                self._active_watchers.pop(watch_id)
+
+    async def device_changed(self, watch_id: int) -> None:
+        """即使两次轮询之间完成拔插，也要丢弃旧监听，由下一轮重建并补扫一次。"""
+        await self._cancel_watcher(watch_id)
+        self._recovery_scans.add(watch_id)
+        self.wakeup()
+
+    async def _initial_scan(self, path: str, watch_id: int) -> ScanInfo | None:
+        """返回排队或复用的扫描，未配置扫描服务时直接刷新目录。"""
         if self.scan_svc is not None:
-            await self.scan_svc.create_scan(path, kind="watch", source="watch", watch_id=watch_id)
-            return
+            return await self.scan_svc.create_scan(path, kind="watch", source="watch", watch_id=watch_id)
 
         try:
             os.stat(path)
@@ -187,6 +216,7 @@ class WatchLoop:
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
         self._active_watchers.clear()
+        self._recovery_scans.clear()
 
     def wakeup(self) -> None:
         self._wakeup_event.set()
