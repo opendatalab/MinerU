@@ -1388,6 +1388,17 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#455" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        4.5.5
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#454" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2545,6 +2556,17 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#455" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        4.5.5
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#454" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3675,6 +3697,12 @@
 
 <div><h1 id="_1">更新日志<a class="headerlink" href="#_1" title="Permanent link">¶</a></h1>
 <p>本文档记录 MinerU 项目的版本更新历史、主要能力演进和重要兼容性变动。</p>
+<h2 id="455">4.5.5<a class="headerlink" href="#455" title="Permanent link">¶</a></h2>
+<ul>
+<li><strong>Apple 芯片 Mac。</strong> 修复了使用 MPS 和 <code>safetensors 0.8.x</code> 时，首次加载版面模型可能卡住的问题。使用 Python 3.11 至 3.13 的用户现在也能在并行加载前完成预热，避免文档入库或解析服务启动时失去响应。<a href="https://github.com/opendatalab/MinerU/issues/5941">#5941</a></li>
+<li><strong>文档库。</strong> 在监听目录内重命名子文件夹，或将整个文件夹移入、移出监听目录时，文档库会同步更新其中的文件记录，无需手动重新扫描。<a href="https://github.com/opendatalab/MinerU/pull/5940">#5940</a></li>
+</ul>
+<p><a href="https://github.com/opendatalab/MinerU/compare/mineru-4.5.4-released...mineru-4.5.5-released">完整变更</a></p>
 <h2 id="454">4.5.4<a class="headerlink" href="#454" title="Permanent link">¶</a></h2>
 <p>带噪点的扫描件现在能更快地生成切图，结果包也更小。本版还修复了文档库并发入库和目录监听恢复时可能遗漏文件的问题。</p>
 <ul>
@@ -4608,7 +4636,7 @@ pip<span class="w"> </span>install<span class="w"> </span>-U<span class="w"> </s
       
     
   
-  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85735, "forks": 7040, "version": "mineru-4.5.3-released", "updated_at": "2026-12-26T05:24:23Z"}</script>
+  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85958, "forks": 7053, "version": "mineru-4.5.4-released", "updated_at": "2026-12-26T15:15:48Z"}</script>
   <script src="../../../javascripts/repo-stats.js" defer></script>
 
   </body>

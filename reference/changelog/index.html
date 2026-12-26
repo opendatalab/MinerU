@@ -1388,6 +1388,17 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#455" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        4.5.5
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#454" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2545,6 +2556,17 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#455" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        4.5.5
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#454" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3675,6 +3697,12 @@
 
 <div><h1 id="changelog">Changelog<a class="headerlink" href="#changelog" title="Permanent link">¶</a></h1>
 <p>This document records the release history of MinerU, including major capability changes, compatibility updates, and notable fixes.</p>
+<h2 id="455">4.5.5<a class="headerlink" href="#455" title="Permanent link">¶</a></h2>
+<ul>
+<li><strong>Macs with Apple silicon.</strong> Fixed a deadlock during the first load of the layout model with MPS and <code>safetensors 0.8.x</code>. MinerU now warms up the first weight read on Python 3.11 through 3.13 as well as 3.14, preventing document ingestion or parse server startup from hanging. <a href="https://github.com/opendatalab/MinerU/issues/5941">#5941</a></li>
+<li><strong>Doclib.</strong> When you rename a subfolder or move a folder into or out of a watched directory, Doclib updates the records for the files inside without a manual rescan. <a href="https://github.com/opendatalab/MinerU/pull/5940">#5940</a></li>
+</ul>
+<p><a href="https://github.com/opendatalab/MinerU/compare/mineru-4.5.4-released...mineru-4.5.5-released">Full changes</a></p>
 <h2 id="454">4.5.4<a class="headerlink" href="#454" title="Permanent link">¶</a></h2>
 <p>MinerU now encodes crops from noisy scans faster and produces smaller result packages. This release also fixes cases where Doclib could miss files during concurrent refreshes or after a folder watch was interrupted.</p>
 <ul>
@@ -4596,7 +4624,7 @@ pip<span class="w"> </span>install<span class="w"> </span>-U<span class="w"> </s
       
     
   
-  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85735, "forks": 7040, "version": "mineru-4.5.3-released", "updated_at": "2026-12-26T05:24:23Z"}</script>
+  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85958, "forks": 7053, "version": "mineru-4.5.4-released", "updated_at": "2026-12-26T15:15:48Z"}</script>
   <script src="../../javascripts/repo-stats.js" defer></script>
 
   </body>
