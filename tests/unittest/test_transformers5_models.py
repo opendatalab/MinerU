@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from unittest.mock import Mock
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock, Mock
 
 import numpy as np
 import pytest
@@ -48,9 +50,39 @@ def test_layout_loader_uses_only_v4_safetensors(monkeypatch: pytest.MonkeyPatch,
         layout.PPDocLayoutV4LayoutModel("local-checkpoint", device=device)
 
 
+@pytest.mark.parametrize("minor", [11, 12, 13, 14])
+def test_layout_warms_mps_before_parallel_load(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, minor: int) -> None:
+    """各支持的 Python 版本都应在并行加载前完成 safetensors 0.8 的首次 MPS 切片读取。"""
+    import safetensors
+
+    from mineru.model.layout import pp_doclayout_v4 as layout
+
+    monkeypatch.setattr(layout, "sys", SimpleNamespace(platform="darwin", version_info=(3, minor)))
+    monkeypatch.setattr(safetensors, "__version__", "0.8.0")
+    checkpoint = tmp_path / "model.safetensors"
+    checkpoint.touch()
+    safe_open = MagicMock()
+    monkeypatch.setattr(safetensors, "safe_open", safe_open)
+    weights = safe_open.return_value.__enter__.return_value
+    weights.keys.return_value = ["weight"]
+    view = weights.get_slice.return_value
+    view.get_dtype.return_value = "F32"
+    view.get_shape.return_value = [32, 8]
+
+    def load(*args: object, **kwargs: object) -> Mock:
+        """在 Transformers 接管权重前检查已预读一个元素。"""
+        safe_open.assert_called_once_with(checkpoint, framework="pt", device="mps", backend="pread")
+        view.__getitem__.assert_called_once_with((slice(0, 1), slice(0, 1)))
+        model = Mock()
+        model.eval.return_value.config.id2label = dict(enumerate(layout.PP_DOCLAYOUT_V4_LABELS))
+        return model
+
+    monkeypatch.setattr(layout.PPDocLayoutV4ForObjectDetection, "from_pretrained", load)
+    layout.PPDocLayoutV4LayoutModel(str(tmp_path), device="mps")
+
+
 def test_official_reading_order_parity() -> None:
     """用含环与共享查询的头输出核对官方顺序及四角外接框。"""
-    from types import SimpleNamespace
 
     from mineru.model.layout.pp_doclayout_v4 import PPDocLayoutV4LayoutModel
     from mineru.model.layout.pp_doclayout_v4_base import DEFAULT_CLASS_THRESHOLDS
