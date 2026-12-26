@@ -1388,6 +1388,17 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#454" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        4.5.4
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#453" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2534,6 +2545,17 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#454" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        4.5.4
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#453" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3653,6 +3675,14 @@
 
 <div><h1 id="changelog">Changelog<a class="headerlink" href="#changelog" title="Permanent link">¶</a></h1>
 <p>This document records the release history of MinerU, including major capability changes, compatibility updates, and notable fixes.</p>
+<h2 id="454">4.5.4<a class="headerlink" href="#454" title="Permanent link">¶</a></h2>
+<p>MinerU now encodes crops from noisy scans faster and produces smaller result packages. This release also fixes cases where Doclib could miss files during concurrent refreshes or after a folder watch was interrupted.</p>
+<ul>
+<li><strong>Crops from scans.</strong> All tiers now use lossy WebP (<code>quality=90</code>, <code>method=0</code>) for generated crops. In a local test on 36 synthetic scanned pages supplied by a user, crop processing took 0.28 seconds, down from 2.56 seconds. The default ZIP files totaled 1.16 MB, down from 7.12 MB. Savings depend on the content. Lossy compression may change pixels along fine lines and color boundaries. <a href="https://github.com/opendatalab/MinerU/issues/5927">#5927</a></li>
+<li><strong>Doclib.</strong> When concurrent refreshes discover the same new file, Doclib saves the file hash and the initial parse task together. If a folder watcher stops after an error, it reconnects and rescans once to pick up changes made during the interruption. <a href="https://github.com/opendatalab/MinerU/pull/5935">#5935</a> <a href="https://github.com/opendatalab/MinerU/pull/5934">#5934</a></li>
+<li><strong>Word and HTML.</strong> MinerU preserves the base text of Word ruby annotations and directly nested HTML sublists. Empty or invalid links in tables no longer interrupt DOCX export. This release requires <code>docvortex&gt;=0.9.5,&lt;0.10</code>. <a href="https://github.com/myhloli/DocVortex/releases/tag/v0.9.5">DocVortex 0.9.5</a></li>
+</ul>
+<p><a href="https://github.com/opendatalab/MinerU/compare/mineru-4.5.3-released...mineru-4.5.4-released">Full changes</a></p>
 <h2 id="453">4.5.3<a class="headerlink" href="#453" title="Permanent link">¶</a></h2>
 <p>Fixed an issue in Basic and Standard where an image could replace text and obscure grid lines beneath a stamp in a table.</p>
 <ul>
@@ -4566,7 +4596,7 @@ pip<span class="w"> </span>install<span class="w"> </span>-U<span class="w"> </s
       
     
   
-  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85733, "forks": 7040, "version": "mineru-4.5.3-released", "updated_at": "2026-12-26T04:28:46Z"}</script>
+  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85735, "forks": 7040, "version": "mineru-4.5.3-released", "updated_at": "2026-12-26T05:24:23Z"}</script>
   <script src="../../javascripts/repo-stats.js" defer></script>
 
   </body>
