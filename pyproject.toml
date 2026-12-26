@@ -109,7 +109,7 @@ full = [
     "qwen-vl-utils>=0.0.14,<1 ; sys_platform == 'win32'",
 ]
 webui = [
-    "mineru-webui==4.5.4",
+    "mineru-webui==4.5.5",
 ]
 all = [
     "mineru[full,webui]",
