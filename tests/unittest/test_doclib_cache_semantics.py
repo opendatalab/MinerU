@@ -3285,6 +3285,65 @@ def test_device_monitor_queues_watch_scan_when_removable_watch_recovers(tmp_path
     asyncio.run(_run())
 
 
+@pytest.mark.parametrize("scan_running", [False, True])
+def test_device_recovery_restarts_watcher_and_scans_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scan_running: bool
+) -> None:
+    """在监听循环两次轮询之间完成拔插，旧监听应被替换且恢复扫描只能有一次。"""
+
+    async def _run() -> None:
+        """保留真实设备检查和扫描队列，仅用等待中的任务代替操作系统监听。"""
+        db = DatabaseManager(str(tmp_path / "doclib.db"))
+        await db.initialize()
+        config = ConfigService(db)
+        services = create_parse_services(
+            db=db, fts=FTSManager(db), config_svc=config, data_dir=str(tmp_path / "data"), parse_lock_timeout_sec=1800
+        )
+        scans = ScanService(db, config, services.ingest, scan_lock_timeout_sec=1800)
+        loop = WatchLoop(db, config, services.ingest, scan_interval_sec=300, scan_svc=scans)
+        monitor = DeviceMonitor(db, config, interval_sec=5, scan_svc=scans, on_change=loop.device_changed)
+        root = tmp_path / "drive"
+        root.mkdir()
+        wid = (await config.add_watch(str(root), removable=True))["id"]
+
+        async def watch_one(path: str, watch_id: int) -> None:
+            """模拟设备离线后仍未自行退出的监听。"""
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(loop, "_watch_one", watch_one)
+        try:
+            await loop._sync_watchers()
+            old = loop._active_watchers[wid]
+            initial = await scans.acquire_task()
+            assert initial
+            if not scan_running:
+                assert await scans.process_scan(initial)
+            root.rmdir()
+            await monitor._poll_once()
+            root.mkdir()
+            (root / "new.md").write_text("new", encoding="utf-8")
+            await monitor._poll_once()
+            assert loop._wakeup_event.is_set()
+            # 监听重建前不应另行提交一次扫描，避免靠 pending 任务复用掩盖重复提交。
+            assert await scans.acquire_task() is None
+            await loop._sync_watchers()
+            assert old.cancelled() and not loop._active_watchers[wid].done()
+            if scan_running:
+                # 旧扫描已枚举过目录，不能覆盖离线时新增的文件。结束前仍只保留一个活动扫描。
+                assert await scans.count_scans(watch_id=wid) == 1
+                await db.execute("UPDATE scans SET status='done' WHERE id=?", (initial["id"],))
+                await loop._sync_watchers()
+            recovery = await scans.acquire_task()
+            assert recovery and await scans.process_scan(recovery)
+            await loop._sync_watchers()
+            assert await scans.count_scans(watch_id=wid) == 2
+            assert await db.fetchall("SELECT filename FROM files WHERE watch_id=?", (wid,)) == [{"filename": "new.md"}]
+        finally:
+            await loop.stop()
+
+    asyncio.run(_run())
+
+
 def test_scan_service_creates_and_processes_manual_file_scan(tmp_path: Path) -> None:
     async def _run() -> None:
         db = DatabaseManager(str(tmp_path / "doclib.db"))

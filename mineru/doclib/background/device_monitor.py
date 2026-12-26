@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import time
+from collections.abc import Awaitable, Callable
 
 from ..core.db import DatabaseManager
 from ..services.config_svc import ConfigService
@@ -18,21 +20,34 @@ from ..types import (
     WATCH_STATUS_UNREACHABLE,
 )
 
+logger = logging.getLogger("mineru.device_monitor")
+
 
 class DeviceMonitor:
     def __init__(
-        self, db: DatabaseManager, config_svc: ConfigService, *, interval_sec: int, scan_svc: ScanService | None = None
+        self,
+        db: DatabaseManager,
+        config_svc: ConfigService,
+        *,
+        interval_sec: int,
+        scan_svc: ScanService | None = None,
+        on_change: Callable[[int], Awaitable[None]] | None = None,
     ) -> None:
+        """有目录监听时由监听重建负责补扫，独立运行时由设备监控直接安排补扫。"""
         self.db = db
         self.config_svc = config_svc
         self.scan_svc = scan_svc
+        self.on_change = on_change
         self.interval_sec = interval_sec
         self.running = False
 
     async def run(self) -> None:
         self.running = True
         while self.running:
-            await self._poll_once()
+            try:
+                await self._poll_once()
+            except Exception as exc:
+                logger.error("Device monitor error: %s", exc, exc_info=(type(exc), exc, exc.__traceback__))
             await asyncio.sleep(self.interval_sec)
 
     async def _poll_once(self) -> None:
@@ -51,6 +66,8 @@ class DeviceMonitor:
                     "WHERE watch_id=? AND status=?",
                     (FILE_STATUS_UNREACHABLE, now, w["id"], FILE_STATUS_ACTIVE),
                 )
+                if self.on_change is not None:
+                    await self.on_change(w["id"])
 
         unreachable = await self.config_svc.get_watches_by_status(WATCH_STATUS_UNREACHABLE)
         for w in unreachable:
@@ -65,7 +82,9 @@ class DeviceMonitor:
                 "UPDATE files SET status=?, updated_at=? WHERE watch_id=? AND status=?",
                 (FILE_STATUS_ACTIVE, now, w["id"], FILE_STATUS_UNREACHABLE),
             )
-            if self.scan_svc is not None:
+            if self.on_change is not None:
+                await self.on_change(w["id"])
+            elif self.scan_svc is not None:
                 await self.scan_svc.create_scan(
                     w["path"],
                     kind=SCAN_KIND_WATCH,
