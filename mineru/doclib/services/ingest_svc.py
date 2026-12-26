@@ -41,6 +41,8 @@ from . import parse_policy
 from .config_svc import ConfigService
 
 if TYPE_CHECKING:
+    import aiosqlite
+
     from ..telemetry import TelemetryService
 
 
@@ -559,19 +561,27 @@ class IngestService:
             if rule_page_range and ext in PAGE_RANGE_PARSE_EXTENSIONS:
                 initial_page_range = expand_page_range(rule_page_range, page_count or 1)
 
-        # insert parse batch
         parse_page_range = expand_page_range(initial_page_range, page_count or 1)
-        # 同一文件可能被并发入库，只有首个绑定内容哈希的调用创建初始解析任务。
-        bound = await self.db.execute(
-            "UPDATE files SET sha256=?, locked_at=NULL, updated_at=? WHERE path=? AND sha256 IS NOT ?",
-            (sha256, now, path, sha256),
-        )
-        if bound.rowcount:
-            await self.db.execute(
+        created = False
+
+        async def bind_and_enqueue(conn: aiosqlite.Connection) -> None:
+            """只有首次绑定哈希的调用负责入队；入队失败时一并回滚绑定，允许后续重试。"""
+            nonlocal created
+            bound = await conn.execute(
+                "UPDATE files SET sha256=?, locked_at=NULL, updated_at=? WHERE path=? AND sha256 IS NOT ?",
+                (sha256, now, path, sha256),
+            )
+            created = bound.rowcount > 0
+            if not created:
+                return
+            await conn.execute(
                 "INSERT INTO parses (sha256, tier, page_range, status, privacy, priority, created_at, updated_at) "
                 "VALUES (?, ?, ?, ?, ?, 0, ?, ?)",
                 (sha256, tier, parse_page_range, PARSE_STATUS_PENDING, privacy, now, now),
             )
+
+        await self.db.execute_atomic([], before=bind_and_enqueue)
+        if created:
             await self._record_count("parse_task.created.count", dimensions={"tier": tier})
 
         return cast(FileRow | None, await self.db.fetchone("SELECT * FROM files WHERE path=?", (path,)))

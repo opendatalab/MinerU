@@ -10,6 +10,7 @@ from mineru.doclib.services.parse_queue_svc import ParseQueueService
 from mineru.doclib.services.parse_execution_svc import ParseExecutionService
 
 import asyncio
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -57,6 +58,32 @@ def test_ingestion_queues_native_document_without_constructing_parse_service(
             assert {row["sha256"] for row in indexed} == {text["sha256"]}
         finally:
             await db.close()
+
+    asyncio.run(scenario())
+
+
+def test_initial_parse_failure_rolls_back_file_binding(tmp_path: Path) -> None:
+    """初始任务写入失败时文件仍可重试，并发重试只创建一次解析任务。"""
+
+    async def scenario() -> None:
+        """用 SQLite 触发器仅阻止解析任务写入，检查真实事务回滚和恢复。"""
+        db = DatabaseManager(str(tmp_path / "library.sqlite"))
+        await db.initialize()
+        ingest = IngestService(db, FTSManager(db), ConfigService(db), health=ParseServerHealth())
+        path = tmp_path / "source.html"
+        path.write_text("<html><body>Retry</body></html>", encoding="utf-8")
+        await db.execute("CREATE TRIGGER fail_enqueue BEFORE INSERT ON parses BEGIN SELECT RAISE(ABORT, 'enqueue failed'); END")
+        with pytest.raises(sqlite3.IntegrityError, match="enqueue failed"):
+            await ingest.ensure_ingested(str(path))
+        assert await db.fetchone("SELECT sha256 FROM files WHERE path=?", (str(path),)) == {"sha256": None}
+        assert await db.fetchall("SELECT id FROM parses") == []
+
+        await db.execute("DROP TRIGGER fail_enqueue")
+        rows = await asyncio.gather(*(ingest.ensure_ingested(str(path)) for _ in range(3)))
+        first = rows[0]
+        assert first and first["sha256"]
+        assert all(row and row["sha256"] == first["sha256"] for row in rows)
+        assert await db.fetchall("SELECT sha256, status FROM parses") == [{"sha256": first["sha256"], "status": "pending"}]
 
     asyncio.run(scenario())
 

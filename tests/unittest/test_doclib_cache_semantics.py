@@ -279,22 +279,6 @@ class _FilenameOnlyFTS:
         pass
 
 
-class _OrderRecordingDB:
-    def __init__(self, db: DatabaseManager) -> None:
-        self.db = db
-        self.events: list[str] = []
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self.db, name)
-
-    async def execute(self, sql: str, params: tuple[Any, ...] | None = None) -> Any:
-        if sql.startswith("UPDATE files SET sha256=?"):
-            self.events.append("update_file_sha")
-        elif sql.startswith("INSERT INTO parses"):
-            self.events.append("insert_parse")
-        return await self.db.execute(sql, params)
-
-
 def _write_batch(
     data_dir: Path,
     sha256: str,
@@ -1530,9 +1514,14 @@ def test_ingest_binds_file_sha_before_creating_parse_task(tmp_path: Path, monkey
     async def _run() -> None:
         db = DatabaseManager(str(tmp_path / "doclib.db"))
         await db.initialize()
-        recording_db = _OrderRecordingDB(db)
+        # 直接检查插入瞬间的文件绑定，在同一事务内也能验证先绑定再入队。
+        await db.execute(
+            "CREATE TRIGGER require_bound_file BEFORE INSERT ON parses "
+            "WHEN NOT EXISTS (SELECT 1 FROM files WHERE sha256=NEW.sha256 AND status='active') "
+            "BEGIN SELECT RAISE(ABORT, 'missing file binding'); END"
+        )
         service = create_parse_services(
-            db=recording_db,
+            db=db,
             fts=_FilenameOnlyFTS(),
             config_svc=_NoRulesConfig(),
             data_dir=str(tmp_path / "data"),
@@ -1559,7 +1548,7 @@ def test_ingest_binds_file_sha_before_creating_parse_task(tmp_path: Path, monkey
         )
 
         assert row is not None
-        assert recording_db.events.index("update_file_sha") < recording_db.events.index("insert_parse")
+        assert await db.fetchall("SELECT sha256 FROM parses") == [{"sha256": row["sha256"]}]
         assert dangling_parses == []
 
     asyncio.run(_run())
@@ -2516,7 +2505,10 @@ def test_refresh_file_normalizes_lexical_path_aliases(tmp_path: Path) -> None:
 
 
 def test_refresh_file_accepts_concurrent_registration_of_new_file(tmp_path: Path) -> None:
+    """并发登记同一新文件只允许首次插入成功，其余调用复用已登记的行。"""
+
     async def _run() -> None:
+        """使用真实数据库校验文件和解析任务均只创建一次。"""
         db = DatabaseManager(str(tmp_path / "doclib.db"))
         await db.initialize()
         service = create_parse_services(
