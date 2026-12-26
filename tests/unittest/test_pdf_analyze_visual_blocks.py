@@ -63,10 +63,17 @@ def _decode_webp_data_uri(data_uri: str) -> Image.Image:
     """解码 WebP data URI 并返回独立的 RGB 图片对象。"""
     assert data_uri.startswith(WEBP_DATA_URI_PREFIX)
     image_bytes = base64.b64decode(data_uri[len(WEBP_DATA_URI_PREFIX) :])
-    assert image_bytes[8:16] == b"WEBPVP8L"
+    assert image_bytes[8:16] == b"WEBPVP8 "
     with Image.open(BytesIO(image_bytes)) as image:
         assert image.format == "WEBP"
         return image.convert("RGB")
+
+
+def _assert_webp_crop(data_uri: str, expected: np.ndarray) -> None:
+    """独立编码预期裁片，精确核对取图区域和方向，避免把有损解码值直接与原像素比较。"""
+    with Image.fromarray(expected) as image, BytesIO() as buffer:
+        image.save(buffer, format="WEBP", lossless=False, quality=90, method=0)
+        assert data_uri == WEBP_DATA_URI_PREFIX + base64.b64encode(buffer.getvalue()).decode("ascii")
 
 
 def _sample_quadrant_colors(image: Image.Image) -> tuple[tuple[int, int, int], ...]:
@@ -109,7 +116,7 @@ def test_visual_block_crop_rotates_to_upright(
     crop_image = _decode_webp_data_uri(block["image_base64"])
     try:
         assert crop_image.size == expected_size
-        assert _sample_quadrant_colors(crop_image) == expected_colors
+        np.testing.assert_allclose(_sample_quadrant_colors(crop_image), expected_colors, atol=3)
     finally:
         crop_image.close()
         page_image.close()
@@ -142,15 +149,14 @@ def test_medium_table_task_reuses_visual_block_upright_rotation() -> None:
         page_image.close()
 
 
-def test_medium_table_inline_image_uses_lossless_webp() -> None:
-    """表内图沿用表格的回正角度并保留原始像素。"""
+def test_medium_table_inline_image_uses_q90_webp() -> None:
+    """表内图沿用表格的回正角度，并以与普通裁图一致的参数编码。"""
     page = np.arange(80 * 100 * 3, dtype=np.uint8).reshape(80, 100, 3)
     table = {"type": BlockType.TABLE, "bbox": [0, 0, 1, 1], "angle": 90}
     image = {"type": BlockType.IMAGE, "bbox": [0.25, 0.25, 0.5, 0.5]}
     task = tables._collect_medium_table_tasks([[table, image]], [[]], [page])[0]
     tag = task["inline_objects"][0]["content"]
-    with _decode_webp_data_uri(tag.removeprefix('<img src="').removesuffix('"/>')) as decoded:
-        np.testing.assert_array_equal(np.asarray(decoded), np.rot90(page[20:40, 25:50]))
+    _assert_webp_crop(tag.removeprefix('<img src="').removesuffix('"/>'), np.rot90(page[20:40, 25:50]))
 
 
 def test_basic_table_keeps_seal_pixels_and_ordinary_image_token() -> None:
@@ -263,8 +269,7 @@ def test_seal_ocr_only_cleans_overlapping_red_stamp_copy(
     assert seal["content"] == "合同专用章"
     with Image.fromarray(page) as image:
         visuals._attach_visual_block_images(blocks, [{"img_pil": image}])
-    with _decode_webp_data_uri(seal["image_base64"]) as exported:
-        np.testing.assert_array_equal(np.asarray(exported), crop)
+    _assert_webp_crop(seal["image_base64"], crop)
 
 
 def test_visual_block_types_receive_webp_data_uri_only() -> None:

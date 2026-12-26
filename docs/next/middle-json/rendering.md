@@ -108,7 +108,7 @@ LaTeX 固定使用共享 planner 的 DEFAULT 连续语义：隐藏页面辅助�
 document-wide target；Index 与 fragment 链接只跳转到真实目标。普通文字、样式、代码、metadata、
 链接和路径均执行 TeX 转义；MiddleJson 中不含外层定界符的行内/行间 LaTeX 公式按原始内容输出。
 
-PDF 解析生成的常规截图和表格内裁图默认使用无损 WebP。Tasks 和 WebUI 导出 LaTeX 包时，
+解析生成的切图统一使用有损 WebP（`quality=90`、`method=0`）。Tasks 和 WebUI 导出 LaTeX 包时，
 会把这些 WebP 转成 PNG 并更新 TeX 引用。同一任务同时请求 `default` 和 `latex` 时，
 Markdown 和 JSON 仍引用原始 WebP，压缩包内同时保留两种素材。
 

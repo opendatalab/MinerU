@@ -114,13 +114,17 @@ class ScanService:
             await self._record_count("scan.request.count", dimensions={"source": "watch", "caller": "system"})
 
         now = _now_ms()
-        scan_id = await self.db.execute_insert(
-            "INSERT INTO scans (path, kind, source, watch_id, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (normalized_path, kind, source, watch_id, SCAN_STATUS_PENDING, now, now),
+        # 返回入队瞬间的状态，避免新任务被立即领取后误判为复用了中断前的运行中扫描。
+        row = cast(
+            ScanRow | None,
+            await self.db.fetchone_write(
+                "INSERT INTO scans (path, kind, source, watch_id, status, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING *",
+                (normalized_path, kind, source, watch_id, SCAN_STATUS_PENDING, now, now),
+            ),
         )
-        row = cast(ScanRow | None, await self.db.fetchone("SELECT * FROM scans WHERE id=?", (scan_id,)))
         if row is None:
-            raise NotFoundError("scan_not_found", f"Scan {scan_id} not found after creation.", "scan_id")
+            raise NotFoundError("scan_not_found", "Scan not found after creation.", "scan_id")
         return _scan_info(row)
 
     async def list_scans(

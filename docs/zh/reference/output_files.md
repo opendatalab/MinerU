@@ -38,7 +38,7 @@ DocVortex 图片物化与命名规则。ZIP 文件名和正文成员组织仍由
 
 ### PDF 切图与段内小图
 
-从 4.5 起，PDF 切图和 Basic 表格内的切图默认使用无损 WebP，例如 `images/page_0_image_1.webp`。读取素材时请使用 Markdown 或 JSON 中的实际路径。已有结果和其他来源的图片仍可能使用 PNG、JPEG 等格式。
+解析生成的切图统一使用有损 WebP（`quality=90`、`method=0`），例如 `images/page_0_image_1.webp`。读取素材时请使用 Markdown 或 JSON 中的实际路径。已有结果和其他来源的图片仍可能使用 PNG、JPEG 等格式。
 
 Tasks 和 WebUI 导出 LaTeX 压缩包时，会把引用的 WebP 转成 PNG 并更新 `.tex` 中的路径。一次请求同时导出默认结果和 LaTeX 时，同一张图可能有两份文件。Markdown 和 Middle JSON 仍引用 WebP，LaTeX 引用 PNG。
 

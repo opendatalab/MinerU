@@ -279,22 +279,6 @@ class _FilenameOnlyFTS:
         pass
 
 
-class _OrderRecordingDB:
-    def __init__(self, db: DatabaseManager) -> None:
-        self.db = db
-        self.events: list[str] = []
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self.db, name)
-
-    async def execute(self, sql: str, params: tuple[Any, ...] | None = None) -> Any:
-        if sql.startswith("UPDATE files SET sha256=?"):
-            self.events.append("update_file_sha")
-        elif sql.startswith("INSERT INTO parses"):
-            self.events.append("insert_parse")
-        return await self.db.execute(sql, params)
-
-
 def _write_batch(
     data_dir: Path,
     sha256: str,
@@ -1530,9 +1514,14 @@ def test_ingest_binds_file_sha_before_creating_parse_task(tmp_path: Path, monkey
     async def _run() -> None:
         db = DatabaseManager(str(tmp_path / "doclib.db"))
         await db.initialize()
-        recording_db = _OrderRecordingDB(db)
+        # 直接检查插入瞬间的文件绑定，在同一事务内也能验证先绑定再入队。
+        await db.execute(
+            "CREATE TRIGGER require_bound_file BEFORE INSERT ON parses "
+            "WHEN NOT EXISTS (SELECT 1 FROM files WHERE sha256=NEW.sha256 AND status='active') "
+            "BEGIN SELECT RAISE(ABORT, 'missing file binding'); END"
+        )
         service = create_parse_services(
-            db=recording_db,
+            db=db,
             fts=_FilenameOnlyFTS(),
             config_svc=_NoRulesConfig(),
             data_dir=str(tmp_path / "data"),
@@ -1559,7 +1548,7 @@ def test_ingest_binds_file_sha_before_creating_parse_task(tmp_path: Path, monkey
         )
 
         assert row is not None
-        assert recording_db.events.index("update_file_sha") < recording_db.events.index("insert_parse")
+        assert await db.fetchall("SELECT sha256 FROM parses") == [{"sha256": row["sha256"]}]
         assert dangling_parses == []
 
     asyncio.run(_run())
@@ -2515,6 +2504,35 @@ def test_refresh_file_normalizes_lexical_path_aliases(tmp_path: Path) -> None:
     asyncio.run(_run())
 
 
+def test_refresh_file_accepts_concurrent_registration_of_new_file(tmp_path: Path) -> None:
+    """并发登记同一新文件只允许首次插入成功，其余调用复用已登记的行。"""
+
+    async def _run() -> None:
+        """使用真实数据库校验文件和解析任务均只创建一次。"""
+        db = DatabaseManager(str(tmp_path / "doclib.db"))
+        await db.initialize()
+        service = create_parse_services(
+            db=db,
+            fts=FTSManager(db),
+            config_svc=ConfigService(db),
+            data_dir=str(tmp_path / "data"),
+            parse_lock_timeout_sec=1800,
+        )
+        source = tmp_path / "page.html"
+        source.write_text("<html><body>content</body></html>", encoding="utf-8")
+
+        refreshed = await asyncio.gather(*(service.ingest.refresh_file(str(source), ensure_ingested=True) for _ in range(3)))
+        rows = await db.fetchall("SELECT path FROM files")
+        parses = await db.fetchall("SELECT id FROM parses")
+
+        assert sorted(result.status for result in refreshed) == ["known", "known", "new"]
+        assert [result.file.path for result in refreshed if result.file is not None] == [str(source)] * 3
+        assert rows == [{"path": str(source)}]
+        assert len(parses) == 1
+
+    asyncio.run(_run())
+
+
 def test_refresh_file_keeps_symlink_and_real_paths_as_distinct_file_entries(tmp_path: Path) -> None:
     async def _run() -> None:
         db = DatabaseManager(str(tmp_path / "doclib.db"))
@@ -3263,6 +3281,65 @@ def test_device_monitor_queues_watch_scan_when_removable_watch_recovers(tmp_path
             "watch_id": watch["id"],
             "status": "pending",
         }
+
+    asyncio.run(_run())
+
+
+@pytest.mark.parametrize("scan_running", [False, True])
+def test_device_recovery_restarts_watcher_and_scans_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scan_running: bool
+) -> None:
+    """在监听循环两次轮询之间完成拔插，旧监听应被替换且恢复扫描只能有一次。"""
+
+    async def _run() -> None:
+        """保留真实设备检查和扫描队列，仅用等待中的任务代替操作系统监听。"""
+        db = DatabaseManager(str(tmp_path / "doclib.db"))
+        await db.initialize()
+        config = ConfigService(db)
+        services = create_parse_services(
+            db=db, fts=FTSManager(db), config_svc=config, data_dir=str(tmp_path / "data"), parse_lock_timeout_sec=1800
+        )
+        scans = ScanService(db, config, services.ingest, scan_lock_timeout_sec=1800)
+        loop = WatchLoop(db, config, services.ingest, scan_interval_sec=300, scan_svc=scans)
+        monitor = DeviceMonitor(db, config, interval_sec=5, scan_svc=scans, on_change=loop.device_changed)
+        root = tmp_path / "drive"
+        root.mkdir()
+        wid = (await config.add_watch(str(root), removable=True))["id"]
+
+        async def watch_one(path: str, watch_id: int) -> None:
+            """模拟设备离线后仍未自行退出的监听。"""
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(loop, "_watch_one", watch_one)
+        try:
+            await loop._sync_watchers()
+            old = loop._active_watchers[wid]
+            initial = await scans.acquire_task()
+            assert initial
+            if not scan_running:
+                assert await scans.process_scan(initial)
+            root.rmdir()
+            await monitor._poll_once()
+            root.mkdir()
+            (root / "new.md").write_text("new", encoding="utf-8")
+            await monitor._poll_once()
+            assert loop._wakeup_event.is_set()
+            # 监听重建前不应另行提交一次扫描，避免靠 pending 任务复用掩盖重复提交。
+            assert await scans.acquire_task() is None
+            await loop._sync_watchers()
+            assert old.cancelled() and not loop._active_watchers[wid].done()
+            if scan_running:
+                # 旧扫描已枚举过目录，不能覆盖离线时新增的文件。结束前仍只保留一个活动扫描。
+                assert await scans.count_scans(watch_id=wid) == 1
+                await db.execute("UPDATE scans SET status='done' WHERE id=?", (initial["id"],))
+                await loop._sync_watchers()
+            recovery = await scans.acquire_task()
+            assert recovery and await scans.process_scan(recovery)
+            await loop._sync_watchers()
+            assert await scans.count_scans(watch_id=wid) == 2
+            assert await db.fetchall("SELECT filename FROM files WHERE watch_id=?", (wid,)) == [{"filename": "new.md"}]
+        finally:
+            await loop.stop()
 
     asyncio.run(_run())
 
