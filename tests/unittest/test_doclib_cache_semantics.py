@@ -3646,6 +3646,66 @@ def test_watch_event_skips_new_files_in_hidden_directories_like_scan(tmp_path: P
     asyncio.run(_run())
 
 
+def test_watch_follows_directories_moved_as_a_whole(tmp_path: Path) -> None:
+    """目录改名、移入和移出时系统只上报目录，其中的文件仍须登记或标记删除。"""
+
+    async def _run() -> None:
+        db = DatabaseManager(str(tmp_path / "doclib.db"))
+        await db.initialize()
+        config_svc = ConfigService(db)
+        parse_svc = create_parse_services(
+            db=db, fts=FTSManager(db), config_svc=config_svc, data_dir=str(tmp_path / "data"), parse_lock_timeout_sec=1800
+        )
+        watch_loop = WatchLoop(db=db, config_svc=config_svc, ingest_svc=parse_svc.ingest, scan_interval_sec=300)
+        root = tmp_path / "library"
+        outside = tmp_path / "outside"
+        for path in (
+            root / "old/a.md",
+            root / "old/sub/b.md",
+            root / "leaving/c.md",
+            root / "older/kept.md",
+            outside / "incoming/d.md",
+            outside / "incoming/.drafts/hidden.md",
+            outside / "incoming/.venv/excluded.md",
+        ):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(path.name, encoding="utf-8")
+        watch_id = (await config_svc.add_watch(str(root)))["id"]
+        await watch_loop._initial_scan(str(root), watch_id)
+
+        async def active() -> set[str]:
+            rows = await db.fetchall("SELECT path FROM files WHERE status='active'")
+            return {str(Path(row["path"]).relative_to(root)) for row in rows}
+
+        async def wait_until_active(expected: set[str]) -> None:
+            for _ in range(100):
+                if await active() == expected:
+                    return
+                await asyncio.sleep(0.1)
+            assert await active() == expected
+
+        await wait_until_active({"old/a.md", "old/sub/b.md", "leaving/c.md", "older/kept.md"})
+        watch_loop.running = True
+        watcher = asyncio.create_task(watch_loop._watch_one(str(root), watch_id))
+        try:
+            # 文件事件到达说明监听已经就绪。
+            for index in range(50):
+                (root / "ready.md").write_text(str(index), encoding="utf-8")
+                await asyncio.sleep(0.2)
+                if "ready.md" in await active():
+                    break
+            (root / "old").rename(root / "new")
+            (root / "leaving").rename(outside / "leaving")
+            (outside / "incoming").rename(root / "incoming")
+            await wait_until_active({"ready.md", "new/a.md", "new/sub/b.md", "older/kept.md", "incoming/d.md"})
+        finally:
+            watcher.cancel()
+            await asyncio.gather(watcher, return_exceptions=True)
+            await db.close()
+
+    asyncio.run(_run())
+
+
 def test_scan_service_reuses_pending_scan_for_same_kind_and_path(tmp_path: Path) -> None:
     async def _run() -> None:
         db = DatabaseManager(str(tmp_path / "doclib.db"))
