@@ -1327,7 +1327,29 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#visual-block-bounds" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        定位整组内容或单独裁图
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#_4" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        完整文档示例
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#_5" class="md-nav__link">
     <span class="md-ellipsis">
       
         把矫正后的区域标回原文
@@ -1680,7 +1702,29 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#visual-block-bounds" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        定位整组内容或单独裁图
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#_4" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        完整文档示例
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#_5" class="md-nav__link">
     <span class="md-ellipsis">
       
         把矫正后的区域标回原文
@@ -1951,16 +1995,22 @@ DocVortex 图片物化与命名规则。ZIP 文件名和正文成员组织仍由
 <p><code>RenderMode.FULL</code> 还会输出识别到的页码和旁注，在页间插入 <code>---</code> 分隔线，并保留跨页段落和表格在原文中的分页。
 若只需提取合同编号，可直接读取 <code>result.structured_content()</code> 中的 <code>header</code> 或 <code>footer</code> 块。</p>
 <h2 id="json">中间 JSON<a class="headerlink" href="#json" title="Permanent link">¶</a></h2>
-<p><code>ModelJson</code> 保存分析结果 <code>pages</code> 和 <code>page_index_map</code>；<code>MiddleJson</code> 保存后处理后的有序页面和语义块。JSON 消费端通过序列化后的 <code>schema</code> 与 <code>schema_version</code> 两个键识别数据（<code>docvortex.model</code> 或 <code>docvortex.middle</code>，协议版本 <code>2.0</code>）。协议身份在 Python 类型中的属性名为 <code>schema_id</code>，但序列化键名是 <code>schema</code>；读写 JSON 时一律使用序列化键。不要只根据版本数字判断文档种类。</p>
+<p><code>ModelJson</code> 保存分析结果 <code>pages</code> 和 <code>page_index_map</code>；<code>MiddleJson</code> 保存后处理后的有序页面和语义块。JSON 消费端通过序列化后的 <code>schema</code> 与 <code>schema_version</code> 两个键识别数据（<code>docvortex.model</code> 2.0 或 <code>docvortex.middle</code> 2.1）。协议身份在 Python 类型中的属性名为 <code>schema_id</code>，但序列化键名是 <code>schema</code>；读写 JSON 时一律使用序列化键。不要只根据版本数字判断文档种类。</p>
 <p><code>metadata</code> 包含文件类型、生产者和文档属性；<code>extensions["mineru"]</code> 记录实际执行的 <code>tier</code> 与最终 <code>parse_mode</code>。版本来自 <code>metadata.producer.version</code>，不重复放在产品扩展中。页面包含 <code>page_idx</code> 与 <code>blocks</code>，<code>page_idx</code> 从 0 开始，区别于 CLI 中从 1 开始的 PDF 页码。</p>
-<p>所有 PDF tier 的同步和异步分析都会写入 <code>extensions.docvortex_layout</code>。扩展版本为 1，<code>pages</code> 包含源 <code>page_idx</code>、<code>width_pt</code>、<code>height_pt</code> 及可选的 <code>image_rotations</code>。宽高按 bbox 的可见方向，以 pt 为单位四舍五入为正整数，例如 <code>342.5</code> 保存为 <code>343</code>。旧版 Model JSON 和 Middle JSON 中的浮点宽高在读取时按同一规则转换。选页、空白页、多窗口和分页缓存汇总按源页号保留几何。主协议版本为 2.0，导出只需要 MiddleJson 和图片素材。</p>
-<p>以下示例由当前公开类型序列化生成，<code>4.0.0</code> 是正式版文档的示意生产者版本；可选字段可被省略，实际输出为准：</p>
+<p>所有 PDF tier 的同步和异步分析都会写入 <code>extensions.docvortex_layout</code>。扩展版本为 1，<code>pages</code> 包含源 <code>page_idx</code>、<code>width_pt</code>、<code>height_pt</code> 及可选的 <code>image_rotations</code>。宽高按 bbox 的可见方向，以 pt 为单位四舍五入为正整数，例如 <code>342.5</code> 保存为 <code>343</code>。读取当前协议中的浮点宽高时也使用该规则。选页、空白页、多窗口和分页缓存汇总按源页号保留几何。导出只需要 MiddleJson 和图片素材。</p>
+<h3 id="visual-block-bounds">定位整组内容或单独裁图<a class="headerlink" href="#visual-block-bounds" title="Permanent link">¶</a></h3>
+<p>Middle JSON 2.1 中，<code>image</code>、<code>table</code>、<code>chart</code>、<code>code</code> 的一级 <code>bbox</code> 是主体与同页已绑定题注、脚注的最小外接矩形。
+PDF 和 OFD 要求主体有坐标，说明可以缺坐标。共享图注可能让整体框覆盖相邻子图。</p>
+<p>只需要主体时，在 <code>content</code> 中按类型查找 <code>image_body</code>、<code>table_body</code>、<code>chart_body</code>、<code>code_body</code> 或 <code>algorithm_body</code>。
+题注可能排在主体前面。Python 可直接读 <code>block.body.bbox</code>。Structured Content、Content List V1/V2 和 Doclib 块截图仍使用主体范围。</p>
+<h3 id="_4">完整文档示例<a class="headerlink" href="#_4" title="Permanent link">¶</a></h3>
+<p>以下示例使用当前公开类型，可选字段可以省略。</p>
 <div class="highlight"><pre><span></span><code><span class="p">{</span>
 <span class="w">  </span><span class="nt">"metadata"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
 <span class="w">    </span><span class="nt">"file_suffix"</span><span class="p">:</span><span class="w"> </span><span class="s2">"html"</span><span class="p">,</span>
 <span class="w">    </span><span class="nt">"producer"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
 <span class="w">      </span><span class="nt">"name"</span><span class="p">:</span><span class="w"> </span><span class="s2">"mineru"</span><span class="p">,</span>
-<span class="w">      </span><span class="nt">"version"</span><span class="p">:</span><span class="w"> </span><span class="s2">"4.0.0"</span>
+<span class="w">      </span><span class="nt">"version"</span><span class="p">:</span><span class="w"> </span><span class="s2">"4.5.6"</span>
 <span class="w">    </span><span class="p">}</span>
 <span class="w">  </span><span class="p">},</span>
 <span class="w">  </span><span class="nt">"extensions"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
@@ -1988,13 +2038,13 @@ DocVortex 图片物化与命名规则。ZIP 文件名和正文成员组织仍由
 <span class="w">  </span><span class="p">],</span>
 <span class="w">  </span><span class="nt">"is_full_document"</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"schema"</span><span class="p">:</span><span class="w"> </span><span class="s2">"docvortex.middle"</span><span class="p">,</span>
-<span class="w">  </span><span class="nt">"schema_version"</span><span class="p">:</span><span class="w"> </span><span class="s2">"2.0"</span>
+<span class="w">  </span><span class="nt">"schema_version"</span><span class="p">:</span><span class="w"> </span><span class="s2">"2.1"</span>
 <span class="p">}</span>
 </code></pre></div>
 <p>可以通过 <code>ParseResult.from_json(result.to_json())</code> 往返读取当前结果。旧版 <code>_backend</code>、<code>pdf_info</code>、<code>_version_name</code> 不属于此协议；历史数据兼容见<a href="../migration_4/">迁移指南</a>，不要手工改一个版本号就当作格式已迁移。</p>
-<h3 id="_4">把矫正后的区域标回原文<a class="headerlink" href="#_4" title="Permanent link">¶</a></h3>
+<h3 id="_5">把矫正后的区域标回原文<a class="headerlink" href="#_5" title="Permanent link">¶</a></h3>
 <p>OCR 旋转或矫正整页后，块的 <code>bbox</code> 使用矫正页的归一化坐标。WebUI 和 Doclib 截图会自动映射回原文。自行绘制标框时，请读取 Middle JSON 的可选字段 <code>extensions.mineru_source_transforms</code>。键是从 0 开始的 <code>page_idx</code> 转成的字符串，例如第 5 页使用 <code>"4"</code>。若该页没有矩阵，沿用原坐标。</p>
-<p>对矩形的四个角点分别应用该页的 3 × 3 逆变换矩阵。将矩阵左乘列向量 <code>[x, y, 1]ᵀ</code> 得到 <code>[u, v, w]ᵀ</code>，用 <code>(u/w, v/w)</code> 作为原页上的归一化点。取四个投影点的外接框，裁到页内后再按显示宽高换算成像素。原 PDF 的页面旋转已计入映射。</p>
+<p>对矩形的四个角点分别应用该页的 3 × 3 逆变换矩阵。将矩阵左乘列向量 <code>[x, y, 1]ᵀ</code> 得到 <code>[u, v, w]ᵀ</code>，用 <code>(u/w, v/w)</code> 作为原页上的归一化点。取四个投影点的外接框，裁到页内后再按显示宽高换算成像素。原 PDF 的页面旋转已计入映射。标注整组时，先分别投影各子框，再求可见子框的外接矩形。</p>
 <h2 id="structured-content">Structured Content<a class="headerlink" href="#structured-content" title="Permanent link">¶</a></h2>
 <p><code>structured_content()</code> 返回面向消费端的内容结构，而非中间协议的另一个名称。它保留 <code>metadata</code> 和 <code>extensions</code>，将自然语言 span 转为更易消费的文本；它不携带协议身份，不要为它补造 <code>schema</code> 或 <code>schema_version</code> 字段。</p>
 <div class="highlight"><pre><span></span><code><span class="p">{</span>
@@ -2013,7 +2063,7 @@ DocVortex 图片物化与命名规则。ZIP 文件名和正文成员组织仍由
 <span class="w">    </span><span class="nt">"file_suffix"</span><span class="p">:</span><span class="w"> </span><span class="s2">"html"</span><span class="p">,</span>
 <span class="w">    </span><span class="nt">"producer"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
 <span class="w">      </span><span class="nt">"name"</span><span class="p">:</span><span class="w"> </span><span class="s2">"mineru"</span><span class="p">,</span>
-<span class="w">      </span><span class="nt">"version"</span><span class="p">:</span><span class="w"> </span><span class="s2">"4.0.0"</span>
+<span class="w">      </span><span class="nt">"version"</span><span class="p">:</span><span class="w"> </span><span class="s2">"4.5.6"</span>
 <span class="w">    </span><span class="p">}</span>
 <span class="w">  </span><span class="p">},</span>
 <span class="w">  </span><span class="nt">"extensions"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
@@ -2193,7 +2243,7 @@ DocVortex 图片物化与命名规则。ZIP 文件名和正文成员组织仍由
       
     
   
-  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85958, "forks": 7053, "version": "mineru-4.5.4-released", "updated_at": "2026-12-26T15:15:48Z"}</script>
+  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 86174, "forks": 7059, "version": "mineru-4.5.6-released", "updated_at": "2026-12-26T20:19:00Z"}</script>
   <script src="../../../javascripts/repo-stats.js" defer></script>
 
   </body>

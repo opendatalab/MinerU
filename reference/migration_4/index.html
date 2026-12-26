@@ -1685,22 +1685,23 @@
 <li><code>-o</code> file/directory semantics depend on the entrypoint. <code>mineru-kit parse</code> defaults to Markdown for one file; directory or multi-file inputs write to a directory.</li>
 <li>Fields such as <code>_backend</code> and <code>pdf_info</code> in legacy results are not templates for 4.0. Read actual JSON using the <a href="../output_files/">current output contract</a>. Legacy artifacts are accepted only by explicitly supported compatibility readers; not every old JSON document can be passed to <code>ParseResult.from_dict()</code>.</li>
 </ul>
-<p>Legacy-result handling is scoped as follows:</p>
+<p>From 4.5.6, upgrade the SDK, server, and WebUI together. Middle JSON 2.1 uses the parent box for the whole visual group and requires a body box for PDF and OFD. Use the <a href="../output_files/#locate-a-group-or-crop-just-the-body">body coordinates</a> for precise crops. Model JSON stays at 2.0.</p>
+<p>MinerU 4.5.6 requires <code>docvortex&gt;=0.10.0,&lt;0.11</code> and a matching WebUI version. When keeping or restoring MinerU 4.5.5, use <code>docvortex&gt;=0.9.5,&lt;0.10</code>. Mixing versions can break cache reads and change screenshot bounds and Content List coordinates.</p>
 <table>
 <thead>
 <tr>
 <th>Data</th>
-<th>How 4.0 handles it</th>
+<th>Behavior from 4.5.6</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td>Current shared protocol with a <code>schema</code> identity (<code>2.0</code>)</td>
-<td>Read strictly by <code>ParseResult</code>, HTTP/ZIP, and Gradio; a payload that carries the current identity but fails validation is not retried as a legacy format</td>
+<td><code>docvortex.middle</code> 2.1</td>
+<td><code>ParseResult</code>, HTTP/ZIP, and Gradio strictly validate the schema, version, and coordinates</td>
 </tr>
 <tr>
-<td>Recognizable Doclib-cached history (3.4.5 <code>pdf_info</code> pages, <code>schema_version</code> <code>1.0</code>, or <code>2.0</code> without a <code>schema</code> key)</td>
-<td>Converted in memory by the dedicated Doclib cache reader only; this does not extend to other entrypoints, and history files are not rewritten</td>
+<td>Recognizable Doclib caches (3.4.5 <code>pdf_info</code> pages, 1.0, legacy MinerU 2.0, or <code>docvortex.middle</code> 2.0)</td>
+<td>Only the Doclib cache reader converts these in memory. Ordinary reads leave files unchanged.</td>
 </tr>
 <tr>
 <td>Old result JSON saved outside Doclib</td>
@@ -1906,7 +1907,7 @@
       
     
   
-  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85958, "forks": 7053, "version": "mineru-4.5.4-released", "updated_at": "2026-12-26T15:15:48Z"}</script>
+  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 86174, "forks": 7059, "version": "mineru-4.5.6-released", "updated_at": "2026-12-26T20:19:00Z"}</script>
   <script src="../../javascripts/repo-stats.js" defer></script>
 
   </body>

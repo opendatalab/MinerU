@@ -1478,7 +1478,7 @@
 
 
 <div><h1 id="api-backed-parser-mineruapiparser">API-backed Parser: <code>MinerUApiParser</code><a class="headerlink" href="#api-backed-parser-mineruapiparser" title="Permanent link">¶</a></h1>
-<p><code>MinerUApiParser</code> 实现 <code>DocumentParser</code>，通过 <a href="https://opendatalab.github.io/MinerU/zh/usage/tasks/">Tasks</a> 调用 API Server、Router 或 SaaS，返回严格 Middle JSON 2.0 的 <code>ParseResult</code>。它不使用 Doclib 结果缓存，也不自行选择是否允许远端上传。</p>
+<p><code>MinerUApiParser</code> 实现 <code>DocumentParser</code>，通过 <a href="https://opendatalab.github.io/MinerU/zh/usage/tasks/">Tasks</a> 调用 API Server、Router 或 SaaS，返回严格 Middle JSON 2.1 的 <code>ParseResult</code>。它不使用 Doclib 结果缓存，也不自行选择是否允许远端上传。</p>
 <div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">mineru.parser</span><span class="w"> </span><span class="kn">import</span> <span class="n">MinerUApiParser</span>
 
 <span class="n">parser</span> <span class="o">=</span> <span class="n">MinerUApiParser</span><span class="p">(</span><span class="n">api_url</span><span class="o">=</span><span class="s2">"http://127.0.0.1:8000"</span><span class="p">,</span> <span class="n">tier</span><span class="o">=</span><span class="s2">"flash"</span><span class="p">,</span> <span class="n">ocr_mode</span><span class="o">=</span><span class="s2">"auto"</span><span class="p">,</span> <span class="n">include_images</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
@@ -1628,7 +1628,7 @@ Office、HTML 等已支持的原生文档始终使用 flash，忽略合法的显
       
     
   
-  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85958, "forks": 7053, "version": "mineru-4.5.4-released", "updated_at": "2026-12-26T15:15:48Z"}</script>
+  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 86174, "forks": 7059, "version": "mineru-4.5.6-released", "updated_at": "2026-12-26T20:19:00Z"}</script>
   <script src="../../../../javascripts/repo-stats.js" defer></script>
 
   </body>

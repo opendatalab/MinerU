@@ -1388,6 +1388,17 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#456" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        4.5.6
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#455" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2556,6 +2567,17 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#456" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        4.5.6
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#455" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3697,6 +3719,14 @@
 
 <div><h1 id="_1">更新日志<a class="headerlink" href="#_1" title="Permanent link">¶</a></h1>
 <p>本文档记录 MinerU 项目的版本更新历史、主要能力演进和重要兼容性变动。</p>
+<h2 id="456">4.5.6<a class="headerlink" href="#456" title="Permanent link">¶</a></h2>
+<p>图片、表格、图表和代码现在可以连同题注、脚注一起定位。只需要主体时，文档库截图和结构化导出仍保留原来的裁切范围。</p>
+<ul>
+<li><strong>原文定位。</strong> 在 WebUI 中选中整组内容可以看到说明文字覆盖的范围。多张子图共用一段图注时，仍可单独点击各张子图或图注。页眉恢复了显示 GitHub 星标数的 Shields.io 缓存徽章，离线时保留项目链接。</li>
+<li><strong>坐标协议。</strong> Middle JSON 升至 2.1，包括算法在内的视觉块用一级 <code>bbox</code> 表示主体及同页已绑定且有坐标的说明。PDF 和 OFD 必须提供主体框。自行裁图请读取 <code>block.body.bbox</code>。Content List V1/V2、Structured Content 和 Doclib 截图继续使用主体框。<a href="../output_files/#visual-block-bounds">坐标示例</a></li>
+<li><strong>升级。</strong> 请配套升级 SDK、服务端和 WebUI。本版要求 <code>docvortex&gt;=0.10.0,&lt;0.11</code>。Doclib 可直接读取支持的历史缓存。独立保存的旧 Middle JSON 可用原始 Model JSON 2.0 和素材重新生成，或重新解析源文档。<a href="../migration_4/">迁移说明</a></li>
+</ul>
+<p><a href="https://github.com/opendatalab/MinerU/compare/mineru-4.5.5-released...mineru-4.5.6-released">完整变更</a></p>
 <h2 id="455">4.5.5<a class="headerlink" href="#455" title="Permanent link">¶</a></h2>
 <ul>
 <li><strong>Apple 芯片 Mac。</strong> 修复了使用 MPS 和 <code>safetensors 0.8.x</code> 时，首次加载版面模型可能卡住的问题。使用 Python 3.11 至 3.13 的用户现在也能在并行加载前完成预热，避免文档入库或解析服务启动时失去响应。<a href="https://github.com/opendatalab/MinerU/issues/5941">#5941</a></li>
@@ -4636,7 +4666,7 @@ pip<span class="w"> </span>install<span class="w"> </span>-U<span class="w"> </s
       
     
   
-  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85958, "forks": 7053, "version": "mineru-4.5.4-released", "updated_at": "2026-12-26T15:15:48Z"}</script>
+  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 86174, "forks": 7059, "version": "mineru-4.5.6-released", "updated_at": "2026-12-26T20:19:00Z"}</script>
   <script src="../../../javascripts/repo-stats.js" defer></script>
 
   </body>

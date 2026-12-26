@@ -1327,6 +1327,28 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#locate-a-group-or-crop-just-the-body" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Locate a group or crop just the body
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#document-example" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Document example
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#map-corrected-regions-back-to-the-source-page" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1680,6 +1702,28 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#locate-a-group-or-crop-just-the-body" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Locate a group or crop just the body
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#document-example" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Document example
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#map-corrected-regions-back-to-the-source-page" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1938,23 +1982,27 @@ a <code>---</code> separator between pages, and keeps paragraphs and tables spli
 breaks. If you only need a contract number, read the <code>header</code> or <code>footer</code> blocks
 in <code>result.structured_content()</code> directly.</p>
 <h2 id="intermediate-json">Intermediate JSON<a class="headerlink" href="#intermediate-json" title="Permanent link">¶</a></h2>
-<p><code>ModelJson</code> holds analysis <code>pages</code> and <code>page_index_map</code>; <code>MiddleJson</code> holds ordered postprocessed pages and semantic blocks. JSON consumers identify the payload through the serialized <code>schema</code> and <code>schema_version</code> keys (<code>docvortex.model</code> or <code>docvortex.middle</code>, protocol <code>2.0</code>). The schema identity is named <code>schema_id</code> as a Python attribute, but it serializes as <code>schema</code>; when reading or writing JSON, always use the serialized keys. Do not identify a document type from its version number alone.</p>
+<p><code>ModelJson</code> holds analysis <code>pages</code> and <code>page_index_map</code>; <code>MiddleJson</code> holds ordered postprocessed pages and semantic blocks. JSON consumers identify the payload through the serialized <code>schema</code> and <code>schema_version</code> keys (<code>docvortex.model</code> 2.0 or <code>docvortex.middle</code> 2.1). The schema identity is named <code>schema_id</code> as a Python attribute, but it serializes as <code>schema</code>; when reading or writing JSON, always use the serialized keys. Do not identify a document type from its version number alone.</p>
 <p><code>metadata</code> carries the file type, producer, and document properties. <code>extensions["mineru"]</code> records the actual <code>tier</code> and final <code>parse_mode</code>. The producing version is <code>metadata.producer.version</code>, not a duplicate product extension field. Pages contain <code>page_idx</code> and <code>blocks</code>; <code>page_idx</code> is zero-based, unlike one-based CLI PDF ranges.</p>
 <p>All PDF tiers also emit <code>extensions.docvortex_layout</code> through sync and async
 analysis: <code>version=1</code> and <code>pages</code> with source <code>page_idx</code>, <code>width_pt</code>, <code>height_pt</code>
 and optional <code>image_rotations</code>. Sizes share the bbox orientation and are rounded
 to the nearest whole PDF point, with half points rounded up (342.5 becomes 343).
-Loading older Model or Middle JSON applies the same rule. Selected and
+Readers apply the same rule to floating-point dimensions in current documents. Selected and
 blank pages, multiple windows and cached batch compaction retain geometry by
-source page. Both ModelJson and MiddleJson serialization preserve the extension;
-the main protocol remains 2.0. PDF export requires only MiddleJson and image assets.</p>
-<p>The following example is serialized from the current public types. <code>4.0.0</code> is an illustrative stable producer version. Optional fields may be omitted; use the actual output contract:</p>
+source page. Both ModelJson and MiddleJson serialization preserve the extension.
+PDF export requires only MiddleJson and image assets.</p>
+<h3 id="locate-a-group-or-crop-just-the-body">Locate a group or crop just the body<a class="headerlink" href="#locate-a-group-or-crop-just-the-body" title="Permanent link">¶</a></h3>
+<p>In Middle JSON 2.1, the top-level <code>bbox</code> of an <code>image</code>, <code>table</code>, <code>chart</code>, or <code>code</code> block encloses the body and every attached caption and footnote with coordinates on that page. PDF and OFD require a body box. Annotations can omit theirs. A shared caption can extend the group box over adjacent figures.</p>
+<p>For a precise crop, use <code>block.body.bbox</code> in Python. In JSON, find the child whose type is <code>image_body</code>, <code>table_body</code>, <code>chart_body</code>, <code>code_body</code>, or <code>algorithm_body</code>. A caption can come first. Structured Content, Content List V1/V2, and Doclib block screenshots still use the body box.</p>
+<h3 id="document-example">Document example<a class="headerlink" href="#document-example" title="Permanent link">¶</a></h3>
+<p>The example uses the current public types. Optional fields may be omitted.</p>
 <div class="highlight"><pre><span></span><code><span class="p">{</span>
 <span class="w">  </span><span class="nt">"metadata"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
 <span class="w">    </span><span class="nt">"file_suffix"</span><span class="p">:</span><span class="w"> </span><span class="s2">"html"</span><span class="p">,</span>
 <span class="w">    </span><span class="nt">"producer"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
 <span class="w">      </span><span class="nt">"name"</span><span class="p">:</span><span class="w"> </span><span class="s2">"mineru"</span><span class="p">,</span>
-<span class="w">      </span><span class="nt">"version"</span><span class="p">:</span><span class="w"> </span><span class="s2">"4.0.0"</span>
+<span class="w">      </span><span class="nt">"version"</span><span class="p">:</span><span class="w"> </span><span class="s2">"4.5.6"</span>
 <span class="w">    </span><span class="p">}</span>
 <span class="w">  </span><span class="p">},</span>
 <span class="w">  </span><span class="nt">"extensions"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
@@ -1982,13 +2030,14 @@ the main protocol remains 2.0. PDF export requires only MiddleJson and image ass
 <span class="w">  </span><span class="p">],</span>
 <span class="w">  </span><span class="nt">"is_full_document"</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"schema"</span><span class="p">:</span><span class="w"> </span><span class="s2">"docvortex.middle"</span><span class="p">,</span>
-<span class="w">  </span><span class="nt">"schema_version"</span><span class="p">:</span><span class="w"> </span><span class="s2">"2.0"</span>
+<span class="w">  </span><span class="nt">"schema_version"</span><span class="p">:</span><span class="w"> </span><span class="s2">"2.1"</span>
 <span class="p">}</span>
 </code></pre></div>
 <p>Round-trip current results with <code>ParseResult.from_json(result.to_json())</code>. Legacy <code>_backend</code>, <code>pdf_info</code>, and <code>_version_name</code> are not part of this contract. See <a href="../migration_4/">migration</a> for historical data; changing a version number alone does not migrate a payload.</p>
 <h3 id="map-corrected-regions-back-to-the-source-page">Map corrected regions back to the source page<a class="headerlink" href="#map-corrected-regions-back-to-the-source-page" title="Permanent link">¶</a></h3>
 <p>When OCR rotates or rectifies a page, block <code>bbox</code> values use normalized coordinates on the corrected page. The WebUI and Doclib screenshots handle the mapping automatically. To draw your own overlays, read the optional <code>extensions.mineru_source_transforms</code> field in Middle JSON. Each key is a zero-based <code>page_idx</code> written as a string, such as <code>"4"</code> for page 5. If the page has no matrix, use the existing coordinates.</p>
 <p>Apply the page’s 3 × 3 inverse transform to all four corners of the box. Multiply the matrix by the column vector <code>[x, y, 1]ᵀ</code> to get <code>[u, v, w]ᵀ</code>. The normalized point on the source page is <code>(u/w, v/w)</code>. Enclose the four projected points in a rectangle, clip it to the page, and scale it to the displayed width and height. The mapping already accounts for PDF page rotation.</p>
+<p>For an entire visual group, project and clip each child box first, then enclose the visible boxes.</p>
 <h2 id="structured-content">Structured Content<a class="headerlink" href="#structured-content" title="Permanent link">¶</a></h2>
 <p><code>structured_content()</code> returns a consumer-facing representation, not another name for the intermediate protocol. It retains <code>metadata</code> and <code>extensions</code> and turns natural-language spans into easier-to-consume text. It carries no schema identity: do not add <code>schema</code> or <code>schema_version</code> keys to it.</p>
 <div class="highlight"><pre><span></span><code><span class="p">{</span>
@@ -2007,7 +2056,7 @@ the main protocol remains 2.0. PDF export requires only MiddleJson and image ass
 <span class="w">    </span><span class="nt">"file_suffix"</span><span class="p">:</span><span class="w"> </span><span class="s2">"html"</span><span class="p">,</span>
 <span class="w">    </span><span class="nt">"producer"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
 <span class="w">      </span><span class="nt">"name"</span><span class="p">:</span><span class="w"> </span><span class="s2">"mineru"</span><span class="p">,</span>
-<span class="w">      </span><span class="nt">"version"</span><span class="p">:</span><span class="w"> </span><span class="s2">"4.0.0"</span>
+<span class="w">      </span><span class="nt">"version"</span><span class="p">:</span><span class="w"> </span><span class="s2">"4.5.6"</span>
 <span class="w">    </span><span class="p">}</span>
 <span class="w">  </span><span class="p">},</span>
 <span class="w">  </span><span class="nt">"extensions"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
@@ -2187,7 +2236,7 @@ the main protocol remains 2.0. PDF export requires only MiddleJson and image ass
       
     
   
-  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85958, "forks": 7053, "version": "mineru-4.5.4-released", "updated_at": "2026-12-26T15:15:48Z"}</script>
+  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 86174, "forks": 7059, "version": "mineru-4.5.6-released", "updated_at": "2026-12-26T20:19:00Z"}</script>
   <script src="../../javascripts/repo-stats.js" defer></script>
 
   </body>

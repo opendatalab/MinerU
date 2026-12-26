@@ -1963,6 +1963,7 @@ Chart 的 pipe table 只实现 GFM 列结构与反斜杠/pipe 解码，cell 内�
 <p>v1 只增加严格 <code>mineru.render</code> 公共面，不迁移旧 parser、CLI、API 或 doclib，也不提供
 Markdown 字符串转 HTML、离线单文件、主题切换、侧边 TOC 或用户自定义 head/CSS/script。</p>
 <h2 id="345-content-list-v1v2">3.4.5 兼容 Content List V1/V2<a class="headerlink" href="#345-content-list-v1v2" title="Permanent link">¶</a></h2>
+<p>视觉项的 <code>bbox</code> 继续取唯一主体框并转换为 0–1000 的整数坐标，保持与主体素材的对应关系。</p>
 <p>严格 render 层同时提供两个由当前 MiddleJson 派生的兼容结构：</p>
 <div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">mineru.render</span><span class="w"> </span><span class="kn">import</span> <span class="n">render_content_list</span><span class="p">,</span> <span class="n">render_content_list_v2</span>
 
@@ -1982,6 +1983,7 @@ planner，也不合并 <code>continues_prev</code> 文本或跨页表格。同�
 <p>这是 render 层兼容 API；本阶段不新增 ParseResult 方法，不迁移 CLI/API 格式名，也不新增自动落盘产物。
 现有 <code>render_structured_content()</code> 仍是独立的树形文档级 dict，不是 V2 的别名。</p>
 <h2 id="markdown-structured-content">树形 Markdown Structured Content<a class="headerlink" href="#markdown-structured-content" title="Permanent link">¶</a></h2>
+<p>视觉项的 <code>bbox</code> 保留主体的归一化坐标。整体定位请使用 Middle JSON 2.1 的父框。</p>
 <p>严格 render 层还提供不合并、不丢块的树形内容输出：</p>
 <div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">mineru.render</span><span class="w"> </span><span class="kn">import</span> <span class="n">render_structured_content</span>
 
@@ -2232,7 +2234,7 @@ underline/strikethrough 包裹的 ASCII 空格按 dev 规则转为 <code>_</code
       
     
   
-  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85958, "forks": 7053, "version": "mineru-4.5.4-released", "updated_at": "2026-12-26T15:15:48Z"}</script>
+  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 86174, "forks": 7059, "version": "mineru-4.5.6-released", "updated_at": "2026-12-26T20:19:00Z"}</script>
   <script src="../../../javascripts/repo-stats.js" defer></script>
 
   </body>

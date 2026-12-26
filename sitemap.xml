@@ -729,6 +729,13 @@
         <xhtml:link rel="alternate" hreflang="zh" href="https://opendatalab.github.io/MinerU/zh/next/decisions/0036-process-runtime-device/"/>
     </url>
     <url>
+        <loc>https://opendatalab.github.io/MinerU/next/decisions/0037-visual-block-bounds/</loc>
+        <lastmod>2026-12-26</lastmod>
+        <changefreq>daily</changefreq>
+        <xhtml:link rel="alternate" hreflang="en" href="https://opendatalab.github.io/MinerU/next/decisions/0037-visual-block-bounds/"/>
+        <xhtml:link rel="alternate" hreflang="zh" href="https://opendatalab.github.io/MinerU/zh/next/decisions/0037-visual-block-bounds/"/>
+    </url>
+    <url>
         <loc>https://opendatalab.github.io/MinerU/next/middle-json/</loc>
         <lastmod>2026-12-26</lastmod>
         <changefreq>daily</changefreq>
@@ -1532,6 +1539,13 @@
         <changefreq>daily</changefreq>
         <xhtml:link rel="alternate" hreflang="zh" href="https://opendatalab.github.io/MinerU/zh/next/decisions/0036-process-runtime-device/"/>
         <xhtml:link rel="alternate" hreflang="en" href="https://opendatalab.github.io/MinerU/next/decisions/0036-process-runtime-device/"/>
+    </url>
+    <url>
+        <loc>https://opendatalab.github.io/MinerU/zh/next/decisions/0037-visual-block-bounds/</loc>
+        <lastmod>2026-12-26</lastmod>
+        <changefreq>daily</changefreq>
+        <xhtml:link rel="alternate" hreflang="zh" href="https://opendatalab.github.io/MinerU/zh/next/decisions/0037-visual-block-bounds/"/>
+        <xhtml:link rel="alternate" hreflang="en" href="https://opendatalab.github.io/MinerU/next/decisions/0037-visual-block-bounds/"/>
     </url>
     <url>
         <loc>https://opendatalab.github.io/MinerU/zh/next/middle-json/</loc>

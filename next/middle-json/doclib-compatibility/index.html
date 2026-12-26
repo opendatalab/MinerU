@@ -1509,17 +1509,19 @@
 统一使用此入口。转换只发生在内存，不改写原文件、数据库记录或历史文件名。</p>
 <p>读取优先级如下：</p>
 <ol>
-<li>只要存在 <code>schema</code> 键，就使用当前严格读取器；校验失败不尝试旧分支。</li>
+<li>有 <code>schema</code> 时，只有 <code>docvortex.middle</code> 2.0 进入缓存转换。当前 2.1 走严格读取器，未知身份或版本直接失败。</li>
 <li>无 <code>schema</code>、无有效版本标识的 <code>pdf_info</code> 进入 3.4.5 分支。</li>
 <li>无 <code>schema</code> 的 <code>schema_version="1.0"</code> pages 包装，仅在页面包含旧字段时进入同一分支。</li>
-<li>无 <code>schema/metadata</code> 的旧 <code>schema_version="2.0"</code>，只转换文档外层。</li>
+<li>无 <code>schema/metadata</code> 的旧 MinerU <code>schema_version="2.0"</code>，先转换文档外层，再执行相同的视觉坐标转换。</li>
 <li>混合页面结构、未知身份或版本、字段冲突和损坏数据明确失败。</li>
 </ol>
 <p>3.4.5 的发行标签内部实际报告 3.4.4，不能用版本字符串是否等于 3.4.5 识别格式。
 对应页面适配器恢复自 <code>dc0944984</code>，保持原有文本、公式、链接、图表、列表、目录和坐标转换算法。
 转换后的 raw ModelJson 只经过共享确定性后处理，不重新读取源文件或调用 OCR/VLM/LLM。</p>
-<p>旧 Schema 2.0 已有当前页面树，直接保留 pages 与必需的 is_full_document，
-不重新执行段落、表格或标题后处理。未知根字段不能静默丢弃。</p>
+<p>两种 2.0 都保留原有的归属、阅读顺序、跨页标记及必需的 <code>is_full_document</code>。
+先检查旧父框和主体框同时存在时是否相等。旧主体缺坐标时沿用旧父框的主体语义，
+再计算含同页题注和脚注的整体框，按 2.1 校验。PDF/OFD 缺旧父框、父子坐标冲突或字段非法时拒绝转换。
+不得对 2.1 输入执行这项补全，也不得重新执行段落、表格或标题后处理。</p>
 <h2 id="_2">来源和产品记录<a class="headerlink" href="#_2" title="Permanent link">¶</a></h2>
 <ul>
 <li>保留历史版本；缺失或不可辨认时记录 <code>mineru / unknown</code>，不填当前运行版本。</li>
@@ -1535,8 +1537,8 @@
 一致的不同协议批次可以合并，重复页保留最新结果；新文件只输出当前协议。
 冲突、损坏或无法识别时跳过压缩并保留源数据。普通读取不会触发回写。</p>
 <h2 id="_4">后续移除<a class="headerlink" href="#_4" title="Permanent link">¶</a></h2>
-<p>两个历史分支及专属测试集中维护，尚未确定移除版本，不提供配置开关或自动过期时间。
-未来统一移除时，删除 Doclib 读取器中的两个旧分支和专用适配器即可，
+<p>历史分支及专属测试集中维护，尚未确定移除版本，不提供配置开关或自动过期时间。
+未来统一移除时，删除 Doclib 读取器中的旧分支和专用适配器即可，
 无需改变通用解析 API。已有验证报告保持历史事实，不追溯修改其测试结论。</p></div>
 
 
@@ -1656,7 +1658,7 @@
       
     
   
-  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85958, "forks": 7053, "version": "mineru-4.5.4-released", "updated_at": "2026-12-26T15:15:48Z"}</script>
+  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 86174, "forks": 7059, "version": "mineru-4.5.6-released", "updated_at": "2026-12-26T20:19:00Z"}</script>
   <script src="../../../javascripts/repo-stats.js" defer></script>
 
   </body>

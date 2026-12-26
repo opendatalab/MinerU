@@ -1685,22 +1685,23 @@
 <li><code>-o</code> 的文件/目录含义依入口而异。<code>mineru-kit parse</code> 单文件默认 Markdown；目录或多文件输入输出到目录。</li>
 <li>旧结果中的 <code>_backend</code>、<code>pdf_info</code> 等字段不能作为 4.0 文档结构模板。按<a href="../output_files/">当前输出协议</a>读取实际 JSON；历史产物只在明确支持的兼容读取路径中使用，不承诺所有旧 JSON 可直接传给 <code>ParseResult.from_dict()</code>。</li>
 </ul>
-<p>历史结果的兼容范围如下：</p>
+<p>从 4.5.6 起，请配套升级 SDK、服务端和 WebUI。Middle JSON 2.1 用父框定位完整视觉实体，PDF/OFD 必须提供主体框。按原范围裁图请改读 <a href="../output_files/#visual-block-bounds">主体坐标</a>。Model JSON 仍为 2.0。</p>
+<p>MinerU 4.5.6 要求 <code>docvortex&gt;=0.10.0,&lt;0.11</code>，WebUI 与 MinerU 版本须一致。保留或回滚到 MinerU 4.5.5 时，配套使用 <code>docvortex&gt;=0.9.5,&lt;0.10</code>。混装会影响旧缓存读取、主体截图和 Content List 坐标。</p>
 <table>
 <thead>
 <tr>
 <th>数据情况</th>
-<th>4.0 的处理方式</th>
+<th>4.5.6 起的处理方式</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td>带 <code>schema</code> 身份的当前共享协议（<code>2.0</code>）</td>
-<td>由 <code>ParseResult</code>、HTTP/ZIP 与 Gradio 严格读取；携带当前身份但校验失败的数据不会回退尝试旧协议</td>
+<td><code>docvortex.middle</code> 2.1</td>
+<td><code>ParseResult</code>、HTTP/ZIP 与 Gradio 严格校验协议身份、版本与坐标</td>
 </tr>
 <tr>
-<td>可识别的 Doclib 历史缓存（3.4.5 <code>pdf_info</code> 页面、<code>schema_version</code> 为 <code>1.0</code>、或无 <code>schema</code> 键的 <code>2.0</code>）</td>
-<td>仅由 Doclib 专用缓存读取器在内存中转换；不代表其他入口兼容，也不改写历史文件</td>
+<td>可识别的 Doclib 历史缓存（3.4.5 <code>pdf_info</code> 页面、1.0、旧 MinerU 2.0、<code>docvortex.middle</code> 2.0）</td>
+<td>仅在 Doclib 读取缓存时做内存转换，普通读取保留原文件</td>
 </tr>
 <tr>
 <td>Doclib 之外保存的旧结果 JSON</td>
@@ -1906,7 +1907,7 @@
       
     
   
-  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85958, "forks": 7053, "version": "mineru-4.5.4-released", "updated_at": "2026-12-26T15:15:48Z"}</script>
+  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 86174, "forks": 7059, "version": "mineru-4.5.6-released", "updated_at": "2026-12-26T20:19:00Z"}</script>
   <script src="../../../javascripts/repo-stats.js" defer></script>
 
   </body>

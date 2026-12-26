@@ -1693,7 +1693,7 @@ mineru-kit<span class="w"> </span>webui<span class="w"> </span>--tier<span class
 <p>两个滑块可以互相越过并实时交换起止角色，拖动过程中始终抓住同一个滑块，不需要松手。显示和提交的范围始终从小到大排列。例如从 <code>[20-35]</code> 把原左滑块拖到 40，得到 <code>[35-40]</code>；同一滑块继续到 60，按上限联动为 <code>[41-60]</code>；不松手退到 30，则得到 <code>[30-41]</code>。两端重合表示单页，此时保留原来的角色，直到严格越过才交换；键盘操作遵循相同规则。</p>
 <p>更换或清除文件会重置选区与角色。同一 PDF 或拆成多页的图片切换 tier 时保留两个滑块的位置和角色，包括切到 Flash 后再切回。PDF 和图片在页数就绪前暂不可提交。文件准备或页数读取失败时，界面显示错误并禁用转换按钮。</p>
 <p>Gradio 转换事件保留 <code>raw_page_range</code> 字符串接口，仍接受 V1 <code>page_range</code> 语法，例如 <code>1-5,8,r1</code>。对 PDF 和拆成多页的图片，省略 <code>raw_page_range</code> 时默认解析全部页。若设置了 <code>--max-pages</code>，则默认解析前 <code>min(page_count, max_pages)</code> 页。显式选区（包括 <code>all</code>）超限会返回 <code>page_range_invalid</code>。提交端按真实页数复核，直接调用事件也不能绕过上限。该限制不改变通用 Python、V1 API 或 Doclib 的选页规则。</p>
-<p>Gradio 首先发现 <code>/v1/health</code> 和 <code>/v1/tiers</code>，然后通过 <code>MinerUApiParser</code> 提交 hash 清单到 <code>/v1/tasks</code>、按需上传、轮询父任务并下载逐文件默认 ZIP 结果。解析结果保存为严格 Middle JSON 2.0。</p>
+<p>Gradio 首先发现 <code>/v1/health</code> 和 <code>/v1/tiers</code>，然后通过 <code>MinerUApiParser</code> 提交 hash 清单到 <code>/v1/tasks</code>、按需上传、轮询父任务并下载逐文件默认 ZIP 结果。解析结果保存为严格 Middle JSON 2.1。</p>
 <p>左下角使用与 3.4.5 一致的两列步骤卡片，展示准备请求、检查服务、提交任务、排队、解析中、下载结果、整理输出和完成。文件准备状态来自 V1 的 <code>waiting-file</code> 响应；排队状态来自本地任务槽或 V1 的 <code>pending</code> 响应，圆点每秒循环更新；不显示前方任务数。每个界面服务仍一次执行一个转换，等待中的会话也会立即显示排队动画。</p>
 <p>收到 V1 的 <code>running</code> 后开始解析计时，由浏览器本地刷新；收到任务终态时冻结。API 路径的最终完成文案优先使用响应中已有的 <code>files[0].parse.duration_ms</code>，包含服务端解析和结果导出/打包，不包含排队、客户端下载和 WebUI 整理输出，因此即使轮询跳过 <code>running</code> 也能显示亚秒耗时。HF 等直接调用解析函数的适配层继续使用实际阶段通知之间的计时；缺少 API 耗时字段时也保留这种计时回退。完成数值按两位小数四舍五入，最低显示 <code>0.01 秒</code>。两种路径均不承诺该值等同于日志中的纯 <code>infer</code> 耗时。界面动画不增加 API 请求，任务轮询仍为每秒一次。</p>
 <p>清除、更换文件、同会话重新提交或正常关闭页面会立即停止旧任务的界面状态流，并向该任务所属 V1 服务发送 <code>POST /v1/tasks/{task_id}/cancel</code>。每个任务最多发起一次取消，本地执行槽在取消清理结束后释放；已知服务端任务终结时不会再次取消，也不删除已完成产物。创建回执尚未返回时先等待同一次创建取得 ID（整体最多 120 秒），随后取消请求最多等待 5 秒；网络故障可能使远端取消无法确认，此时记录日志。页面关闭联动依赖服务端收到 Gradio unload 事件。HF 进程内适配层没有 HTTP Tasks，仍等待已进入同步 CPU/ZeroGPU 的工作安全结束后释放执行槽。</p>
@@ -1848,7 +1848,7 @@ HF 适配代码要求支持此协议与 <code>document_io</code> 参数的 Miner
       
     
   
-  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85958, "forks": 7053, "version": "mineru-4.5.4-released", "updated_at": "2026-12-26T15:15:48Z"}</script>
+  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 86174, "forks": 7059, "version": "mineru-4.5.6-released", "updated_at": "2026-12-26T20:19:00Z"}</script>
   <script src="../../../../javascripts/repo-stats.js" defer></script>
 
   </body>

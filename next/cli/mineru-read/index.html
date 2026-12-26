@@ -1804,7 +1804,7 @@ mineru<span class="w"> </span><span class="nb">read</span><span class="w"> </spa
 <p>实现语义：</p>
 <ul>
 <li>PDF / image page image：从源文件重新渲染页面。</li>
-<li>有有效 bbox 的 block image：从源页面渲染后按 bbox 裁剪。</li>
+<li>有效的块定位符从源页面裁图。图片、表格、图表和代码使用主体子块的 <code>bbox</code>，避免重复截取题注和脚注。其他块使用自身的 <code>bbox</code>。</li>
 <li>无有效 bbox 的 visual block：读取 doclib parsed 目录中的 image sidecar，并按请求格式生成临时 asset。</li>
 <li>Markdown 中出现的非空 visual block locator 即表示该 block 支持 image 读取；源文件或 sidecar 在读取前被外部删除时，读取仍可能失败。</li>
 <li><code>read --output</code> 是 CLI 本地写文件行为，不是 doclib HTTP API 写文件行为。</li>
@@ -1992,7 +1992,7 @@ mineru<span class="w"> </span><span class="nb">read</span><span class="w"> </spa
       
     
   
-  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85958, "forks": 7053, "version": "mineru-4.5.4-released", "updated_at": "2026-12-26T15:15:48Z"}</script>
+  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 86174, "forks": 7059, "version": "mineru-4.5.6-released", "updated_at": "2026-12-26T20:19:00Z"}</script>
   <script src="../../../javascripts/repo-stats.js" defer></script>
 
   </body>

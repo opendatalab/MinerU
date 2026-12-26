@@ -1544,7 +1544,7 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#_2" class="md-nav__link">
+  <a href="#block-containers" class="md-nav__link">
     <span class="md-ellipsis">
       
         容器约束
@@ -1566,7 +1566,7 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#_3" class="md-nav__link">
+  <a href="#_2" class="md-nav__link">
     <span class="md-ellipsis">
       
         缓存与协议
@@ -1607,7 +1607,7 @@
 <div><h1 id="middle-json">当前 Middle JSON 事实标准<a class="headerlink" href="#middle-json" title="Permanent link">¶</a></h1>
 <p>状态: Accepted</p>
 <p>读者: backend、SDK、renderer 与 Doclib 开发者</p>
-<p>范围: Middle JSON schema 2.0、ModelJson 及公开 Block/InlineSpan 契约</p>
+<p>范围: Middle JSON 2.1、Model JSON 2.0 及公开 Block/InlineSpan 契约</p>
 <h2 id="_1">标准来源<a class="headerlink" href="#_1" title="Permanent link">¶</a></h2>
 <p>事实标准由 <code>docvortex.schema</code> 中的严格 Pydantic v2 模型定义，<code>mineru/types.py</code> 重导出：</p>
 <ul>
@@ -1618,7 +1618,7 @@
 </ul>
 <p>模型统一使用 <code>extra="forbid"</code>。<code>doc_analyze()</code> 与 <code>aio_doc_analyze()</code> 固定返回
 <code>tuple[MiddleJson, ModelJson]</code>，<code>ParseResult.to_dict()</code> 输出
-<code>schema_version="2.0"</code>。</p>
+<code>schema_version="2.1"</code>。</p>
 <p>读取必须匹配 <code>schema</code> 与 <code>schema_version</code>，详见<a href="../envelope/">统一外层协议</a>。
 通用接口拒绝历史文档协议和缺少身份的 JSON；Doclib 通过独立缓存读取器兼容旧 MinerU 数据。</p>
 <h2 id="modeljson">ModelJson<a class="headerlink" href="#modeljson" title="Permanent link">¶</a></h2>
@@ -1644,7 +1644,7 @@
 <tr>
 <td><code>schema</code> / <code>schema_version</code></td>
 <td>协议标识及版本</td>
-<td>Model/Middle 各自身份，版本 2.0</td>
+<td><code>docvortex.model</code> 2.0</td>
 </tr>
 <tr>
 <td><code>metadata</code></td>
@@ -1684,7 +1684,7 @@ Span；形成递归容器后，其 <code>content</code> 改为子 block 列表�
 <tr>
 <td><code>schema</code> / <code>schema_version</code></td>
 <td>协议标识及版本</td>
-<td>Model/Middle 各自身份，版本 2.0</td>
+<td><code>docvortex.middle</code> 2.1</td>
 </tr>
 <tr>
 <td><code>metadata</code></td>
@@ -1794,7 +1794,7 @@ TextSpan 中保持原文。renderer 在目标格式边界执行转义，不反�
 流水线。表格内文字样式使用 <code>strong/em/u/s/sup/sub</code> 标准 HTML 标签，不使用
 <code>&lt;text style="..."&gt;</code> 私有协议。图片 sidecar、bbox、score 和字体信息也不属于
 InlineSpan。</p>
-<h2 id="_2">容器约束<a class="headerlink" href="#_2" title="Permanent link">¶</a></h2>
+<h2 id="block-containers">容器约束<a class="headerlink" href="#block-containers" title="Permanent link">¶</a></h2>
 <p>公开 discriminator 共 29 个，其中新增 <code>algorithm_body</code>。视觉父块必须且只能有
 一个 body：</p>
 <table>
@@ -1833,8 +1833,12 @@ InlineSpan。</p>
 </tr>
 </tbody>
 </table>
-<p>普通代码必须有非空 <code>guess_lang</code>；算法禁止 <code>guess_lang</code>。父块与 body 同时携带
-index/bbox 时必须一致。</p>
+<p>普通代码必须有非空 <code>guess_lang</code>，算法禁止 <code>guess_lang</code>。父块与唯一 body 共用 <code>index</code>。
+说明可能在主体之前。按类型查找主体，Python 可直接读取 <code>block.body</code>。</p>
+<p>PDF/OFD 视觉主体必须有合法 <code>bbox</code>。父框严格等于同一物理页上该主体与所有带框说明的最小外接矩形。
+无框说明保留内容、顺序与锚点，不参与求框。没有带框说明时父框等于主体框。
+独立的 <code>page_footnote</code> 和相邻实体不参与计算。跨页续表各自保留页内框。
+例如表题比表体宽时，定位整表用 <code>table.bbox</code>，裁图、续表宽度和印章相交判断用 <code>table.body.bbox</code>。</p>
 <p><code>ListBlock.content</code> 递归允许 <code>TextBlock | RefTextBlock | ListBlock</code>；
 <code>IndexBlock.content</code> 递归允许 <code>TextBlock | DocTitleBlock | ParagraphTitleBlock |
 IndexBlock</code>。</p>
@@ -1844,8 +1848,8 @@ IndexBlock</code>。</p>
 <p>Markdown、HTML、DOCX 与 Structured Content renderer 按 Span discriminator 直接
 分派。HTML versioned wire 使用明确 DOM metadata 往返恢复类型、样式、公式和
 链接，不从渲染后的标签字符串猜测语义。</p>
-<h2 id="_3">缓存与协议<a class="headerlink" href="#_3" title="Permanent link">¶</a></h2>
-<p>通用接口只接受当前完整文档协议。Doclib 兼容转换 3.4.5 和旧 MinerU 2.0 缓存，转换成功可命中和参与压缩；未知或损坏结果仍要求重新解析。
+<h2 id="_2">缓存与协议<a class="headerlink" href="#_2" title="Permanent link">¶</a></h2>
+<p>通用接口只接受当前完整文档协议。Doclib 兼容转换 3.4.5、1.0 和两种 2.0 缓存，转换成功可命中和参与压缩；未知或损坏结果仍要求重新解析。
 压缩不得合并不同来源、扩展或整本标识的数据。Block/Span 类型和内部语义保持不变。</p></div>
 
 
@@ -1965,7 +1969,7 @@ IndexBlock</code>。</p>
       
     
   
-  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 85958, "forks": 7053, "version": "mineru-4.5.4-released", "updated_at": "2026-12-26T15:15:48Z"}</script>
+  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 86174, "forks": 7059, "version": "mineru-4.5.6-released", "updated_at": "2026-12-26T20:19:00Z"}</script>
   <script src="../../../../javascripts/repo-stats.js" defer></script>
 
   </body>
