@@ -75,3 +75,6 @@ Use `mineru-kit models show` on the deployment host to identify its effective ba
     The 4.x WebUI uses `mineru-kit webui` / `mineru-webui`, parsing APIs use `/v1/*`, and configuration uses `config.yaml`. Old `/file_parse`, `/tasks`, and `model.stack` cannot be reused directly. See [3.x migration](../reference/migration_4.md). The 4.1 release also replaces standalone uploads/jobs with Tasks; see [4.1 migration](../reference/migration_4_1.md) and the standalone [file-parse API](../usage/file_parse.md).
 
 For other questions, consult [DeepWiki](https://deepwiki.com/opendatalab/MinerU) or contact the community on [Discord](https://discord.gg/Tdedn9GTXq) or [WeChat](https://mineru.net/community-portal/?aliasId=3c430f94).
+??? question "First run is very slow / model download times out"
+
+    The first run downloads the models, so it is slower than later runs. If the download stalls or times out on the Hugging Face Xet endpoint, disable Xet with `export HF_HUB_DISABLE_XET=1` and run the same command again. See [Download troubleshooting](../usage/model_source.md#download-troubleshooting) for details, and [Measured performance on low-spec CPU](../usage/tiers.md#measured-performance-on-low-spec-cpu) for expected parsing time and memory on small CPU-only machines.
