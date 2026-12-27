@@ -63,15 +63,13 @@
                 frame.src = url.href;
                 state.frame = frame;
                 if (isPages()) {
-                    const hint = document.createElement("div");
-                    hint.className = "mineru-pages-hint";
-                    hint.textContent = text("pages_preview_hint");
+                    frame.className += " mineru-pages-frame";
                     // 加载失败只移除当前全文预览，让独立的首页预览重新可见。
                     frame.addEventListener("mineru-pdf-load-error", () => {
                         if (state.frame === frame) dispose();
                     }, { once: true });
-                    host().replaceChildren(hint, frame);
-                } else host().replaceChildren(frame);
+                }
+                host().replaceChildren(frame);
             } catch (error) {
                 if (isPages()) dispose();
                 else notice(text("pdf_load_failed"), true);

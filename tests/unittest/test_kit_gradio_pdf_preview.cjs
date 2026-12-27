@@ -165,7 +165,9 @@ const pagesPdf = file("sources/文档 #1.pdf");
 const pagesReceipt = JSON.stringify({ ...pagesTicket, pdf: pagesPdf });
 invoke("prepared", pagesReceipt);
 const pagesFrame = state.frame;
-assert.equal(host.children[0].textContent, "pages_preview_hint");
+assert.equal(host.children.length, 1);
+assert.equal(host.children[0], pagesFrame);
+assert.match(pagesFrame.className, /\bmineru-pages-frame\b/);
 assert.equal(decodeURIComponent(new URL(new URLSearchParams(new URL(pagesFrame.src).hash.slice(1)).get("file")).pathname),
     "/prefix/gradio_api/file=" + pagesPdf.path);
 pagesFrame["mineru-pdf-load-error"]();
