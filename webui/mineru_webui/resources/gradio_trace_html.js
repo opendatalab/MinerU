@@ -24,9 +24,10 @@
     const regionsBySource = new Map();
     for (const region of config.layoutRegions || []) {
         regionsBySource.set(sourceKey(region), region);
-        // 父块不单独绘制布局框，按同页同索引的唯一主体着色，不依赖两者共框。
+        // 父子同框时只绘制主体，整组仍使用主体的类型色。
         if (region.type?.endsWith("_body") && region.child_path.length === 1) {
-            regionsBySource.set(sourceKey({ ...region, child_path: [] }), region);
+            const parentKey = sourceKey({ ...region, child_path: [] });
+            if (!regionsBySource.has(parentKey)) regionsBySource.set(parentKey, region);
         }
     }
     // 合并目标切换来源时同步正文与来源页控件的颜色，颜色只写入自有 CSS 变量。
