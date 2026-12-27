@@ -239,7 +239,8 @@ class DoclibClient(DoclibInterface):
 
     @route("GET", "/docs/by-path", tags=("docs",))
     def get_doc_by_path(self, path: str) -> DocInfo:
-        return self._request_model(DocInfo, params={"path": path})
+        """按调用者的工作目录展开路径，与解析请求保持一致。"""
+        return self._request_model(DocInfo, params={"path": normalize_doclib_path(path)})
 
     @route("GET", "/docs/{doc_ref}", tags=("docs",))
     def get_doc(self, doc_ref: str, *, expand_files: bool = False) -> DocInfo:
@@ -332,7 +333,8 @@ class DoclibClient(DoclibInterface):
 
     @route("GET", "/files/by-path", tags=("files",))
     def get_file_by_path(self, path: str) -> FileInfoResponse:
-        return self._request_model(FileInfoResponse, params={"path": path})
+        """按调用者的工作目录展开路径，与解析请求保持一致。"""
+        return self._request_model(FileInfoResponse, params={"path": normalize_doclib_path(path)})
 
     @route("GET", "/remote-usage", tags=("remote",))
     def get_remote_usage(self) -> RemoteUsageResponse:
