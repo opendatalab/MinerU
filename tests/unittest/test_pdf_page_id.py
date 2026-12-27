@@ -334,6 +334,9 @@ def test_doclib_client_validates_requests_before_transport(monkeypatch: pytest.M
     assert transport.call_args.kwargs["body"].page_range == "1-3"
     assert request.path == "demo.pdf"
     assert request.page_range == " 3,1-3 "
+    for lookup in (client.get_file_by_path, client.get_doc_by_path):
+        lookup("demo.pdf")
+        assert transport.call_args.kwargs["params"] == {"path": str(Path.cwd() / "demo.pdf")}
     client.close()
 
 
