@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Final, TypeVar
@@ -86,6 +87,7 @@ from .types import (
 )
 from .telemetry import get_telemetry_context, infer_default_client_context
 from .telemetry.context import TelemetryContext
+from .utils.path_utils import normalize_doclib_path
 from .utils.route_utils import get_route_info, route
 
 T = TypeVar("T", bound=BaseModel)
@@ -232,7 +234,8 @@ class DoclibClient(DoclibInterface):
 
     @route("GET", "/docs/by-path", tags=("docs",))
     def get_doc_by_path(self, path: str) -> DocInfo:
-        return self._request_model(DocInfo, params={"path": path})
+        """按调用方的工作目录和主目录定位文档。"""
+        return self._request_model(DocInfo, params={"path": normalize_doclib_path(os.fspath(path))})
 
     @route("GET", "/docs/{doc_ref}", tags=("docs",))
     def get_doc(self, doc_ref: str, *, expand_files: bool = False) -> DocInfo:
@@ -325,7 +328,8 @@ class DoclibClient(DoclibInterface):
 
     @route("GET", "/files/by-path", tags=("files",))
     def get_file_by_path(self, path: str) -> FileInfoResponse:
-        return self._request_model(FileInfoResponse, params={"path": path})
+        """按调用方的工作目录和主目录定位文件。"""
+        return self._request_model(FileInfoResponse, params={"path": normalize_doclib_path(os.fspath(path))})
 
     @route("GET", "/remote-usage", tags=("remote",))
     def get_remote_usage(self) -> RemoteUsageResponse:
