@@ -1175,6 +1175,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#doclib" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Use the local document library
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#http-api-without-the-sdk" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1573,6 +1584,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#doclib" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Use the local document library
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#http-api-without-the-sdk" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1652,16 +1674,49 @@
 
 
 <div><h1 id="python-sdk">Python SDK<a class="headerlink" href="#python-sdk" title="Permanent link">¶</a></h1>
+<table>
+<thead>
+<tr>
+<th>Task</th>
+<th>Python entry point</th>
+<th>Required service</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Convert a document locally</td>
+<td><code>parse()</code> or <code>parse_async()</code></td>
+<td>None</td>
+</tr>
+<tr>
+<td>Reuse a local parser across files</td>
+<td><code>MinerUParser</code></td>
+<td>None</td>
+</tr>
+<tr>
+<td>Connect to a self-hosted V1 API</td>
+<td><code>MinerUApiParser</code></td>
+<td>V1 API server</td>
+</tr>
+<tr>
+<td>Cache, search, and read documents by page</td>
+<td><a href="#doclib"><code>DoclibClient</code></a></td>
+<td>Local document library</td>
+</tr>
+</tbody>
+</table>
 <h2 id="local-python-sdk">Local Python SDK<a class="headerlink" href="#local-python-sdk" title="Permanent link">¶</a></h2>
 <p><code>mineru.parser</code> exports stateless <code>parse</code>, <code>parse_async</code>, <code>MinerUParser</code>, and a shared <code>ParseResult</code>; it does not create a document library. PDF page ranges default to all pages; <code>page_range="1-3"</code> uses one-based page numbers.</p>
 <div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">pathlib</span><span class="w"> </span><span class="kn">import</span> <span class="n">Path</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">mineru.parser</span><span class="w"> </span><span class="kn">import</span> <span class="n">parse</span><span class="p">,</span> <span class="n">ParseResult</span>
 
-<span class="n">result</span> <span class="o">=</span> <span class="n">parse</span><span class="p">(</span><span class="s2">"document.pdf"</span><span class="p">,</span> <span class="n">tier</span><span class="o">=</span><span class="s2">"flash"</span><span class="p">,</span> <span class="n">ocr_mode</span><span class="o">=</span><span class="s2">"txt"</span><span class="p">,</span> <span class="n">page_range</span><span class="o">=</span><span class="s2">"1-3"</span><span class="p">)</span>
-<span class="n">Path</span><span class="p">(</span><span class="s2">"document.md"</span><span class="p">)</span><span class="o">.</span><span class="n">write_text</span><span class="p">(</span><span class="n">result</span><span class="o">.</span><span class="n">markdown</span><span class="p">(),</span> <span class="n">encoding</span><span class="o">=</span><span class="s2">"utf-8"</span><span class="p">)</span>
-<span class="n">Path</span><span class="p">(</span><span class="s2">"document.json"</span><span class="p">)</span><span class="o">.</span><span class="n">write_text</span><span class="p">(</span><span class="n">result</span><span class="o">.</span><span class="n">to_json</span><span class="p">(),</span> <span class="n">encoding</span><span class="o">=</span><span class="s2">"utf-8"</span><span class="p">)</span>
-<span class="n">restored</span> <span class="o">=</span> <span class="n">ParseResult</span><span class="o">.</span><span class="n">from_json</span><span class="p">(</span><span class="n">result</span><span class="o">.</span><span class="n">to_json</span><span class="p">())</span>
-<span class="k">assert</span> <span class="n">restored</span><span class="o">.</span><span class="n">to_dict</span><span class="p">()</span> <span class="o">==</span> <span class="n">result</span><span class="o">.</span><span class="n">to_dict</span><span class="p">()</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">mineru</span><span class="w"> </span><span class="kn">import</span> <span class="n">ParseResult</span><span class="p">,</span> <span class="n">parse</span>
+
+<span class="k">if</span> <span class="vm">__name__</span> <span class="o">==</span> <span class="s2">"__main__"</span><span class="p">:</span>
+    <span class="n">result</span> <span class="o">=</span> <span class="n">parse</span><span class="p">(</span><span class="s2">"document.pdf"</span><span class="p">,</span> <span class="n">tier</span><span class="o">=</span><span class="s2">"flash"</span><span class="p">,</span> <span class="n">ocr_mode</span><span class="o">=</span><span class="s2">"txt"</span><span class="p">,</span> <span class="n">page_range</span><span class="o">=</span><span class="s2">"1-3"</span><span class="p">)</span>
+    <span class="n">Path</span><span class="p">(</span><span class="s2">"document.md"</span><span class="p">)</span><span class="o">.</span><span class="n">write_text</span><span class="p">(</span><span class="n">result</span><span class="o">.</span><span class="n">markdown</span><span class="p">(),</span> <span class="n">encoding</span><span class="o">=</span><span class="s2">"utf-8"</span><span class="p">)</span>
+    <span class="n">Path</span><span class="p">(</span><span class="s2">"document.json"</span><span class="p">)</span><span class="o">.</span><span class="n">write_text</span><span class="p">(</span><span class="n">result</span><span class="o">.</span><span class="n">to_json</span><span class="p">(),</span> <span class="n">encoding</span><span class="o">=</span><span class="s2">"utf-8"</span><span class="p">)</span>
+    <span class="n">restored</span> <span class="o">=</span> <span class="n">ParseResult</span><span class="o">.</span><span class="n">from_json</span><span class="p">(</span><span class="n">result</span><span class="o">.</span><span class="n">to_json</span><span class="p">())</span>
+    <span class="k">assert</span> <span class="n">restored</span><span class="o">.</span><span class="n">to_dict</span><span class="p">()</span> <span class="o">==</span> <span class="n">result</span><span class="o">.</span><span class="n">to_dict</span><span class="p">()</span>
 </code></pre></div>
 <p>For native documents, use <code>parse("report.docx", tier="flash")</code> without a PDF page range. For higher-quality PDF/image parsing, select <code>tier="standard"</code> or <code>tier="advanced"</code> and prepare the relevant runtime and models.</p>
 <p>The asynchronous entrypoint accepts the same parsing options:</p>
@@ -1718,6 +1773,38 @@
     <span class="n">sys</span><span class="o">.</span><span class="n">exit</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="nb">len</span><span class="p">(</span><span class="n">failures</span><span class="p">)</span><span class="si">}</span><span class="s2"> of </span><span class="si">{</span><span class="nb">len</span><span class="p">(</span><span class="n">pdfs</span><span class="p">)</span><span class="si">}</span><span class="s2"> files failed"</span><span class="p">)</span>
 </code></pre></div>
 <p>When throughput matters, check the service logs and <code>GET /v1/usage</code>. See <a href="../tiers/">Tiers and Runtimes</a> for choosing <code>tier</code> and the <a href="../http_api/">V1 HTTP API walkthrough</a> for the underlying request cycle.</p>
+<h2 id="doclib">Use the local document library<a class="headerlink" href="#doclib" title="Permanent link">¶</a></h2>
+<p>Start the library and check which tiers the local parse server offers.</p>
+<div class="highlight"><pre><span></span><code>mineru<span class="w"> </span>server<span class="w"> </span>start
+mineru<span class="w"> </span>server<span class="w"> </span>status<span class="w"> </span>--json
+</code></pre></div>
+<p>Check that <code>parse_server.local.supported_tiers</code> includes <code>standard</code>. If the local parse server is disabled, run <code>mineru config set parse_server.local.mode managed</code> to let MinerU start it. The default managed tier is Standard. Check the status again after startup.</p>
+<p>The example requests just the first page and reads it from the cache. It uses an absolute path for compatibility with older clients. If you omit <code>page_range</code>, Doclib requests the first 10 pages of a PDF by default. The standalone <code>parse()</code> function processes the entire PDF by default.</p>
+<div class="highlight"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">time</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">pathlib</span><span class="w"> </span><span class="kn">import</span> <span class="n">Path</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">mineru</span><span class="w"> </span><span class="kn">import</span> <span class="n">DoclibClient</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">mineru.doclib</span><span class="w"> </span><span class="kn">import</span> <span class="n">ParseRequest</span>
+
+<span class="n">client</span> <span class="o">=</span> <span class="n">DoclibClient</span><span class="p">()</span>
+<span class="k">try</span><span class="p">:</span>
+    <span class="n">request</span> <span class="o">=</span> <span class="n">ParseRequest</span><span class="p">(</span><span class="n">path</span><span class="o">=</span><span class="nb">str</span><span class="p">(</span><span class="n">Path</span><span class="p">(</span><span class="s2">"document.pdf"</span><span class="p">)</span><span class="o">.</span><span class="n">absolute</span><span class="p">()),</span> <span class="n">tier</span><span class="o">=</span><span class="s2">"standard"</span><span class="p">,</span> <span class="n">page_range</span><span class="o">=</span><span class="s2">"1"</span><span class="p">)</span>
+    <span class="n">submit</span> <span class="o">=</span> <span class="n">client</span><span class="o">.</span><span class="n">ensure_parse</span><span class="p">(</span><span class="n">request</span><span class="p">)</span>
+    <span class="k">for</span> <span class="n">parse_id</span> <span class="ow">in</span> <span class="n">submit</span><span class="o">.</span><span class="n">wait_parse_ids</span><span class="p">:</span>
+        <span class="n">task</span> <span class="o">=</span> <span class="n">client</span><span class="o">.</span><span class="n">get_parse</span><span class="p">(</span><span class="n">parse_id</span><span class="p">)</span>
+        <span class="k">while</span> <span class="n">task</span><span class="o">.</span><span class="n">status</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"pending"</span><span class="p">,</span> <span class="s2">"parsing"</span><span class="p">):</span>
+            <span class="n">time</span><span class="o">.</span><span class="n">sleep</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span>
+            <span class="n">task</span> <span class="o">=</span> <span class="n">client</span><span class="o">.</span><span class="n">get_parse</span><span class="p">(</span><span class="n">parse_id</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">task</span><span class="o">.</span><span class="n">status</span> <span class="o">!=</span> <span class="s2">"done"</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">RuntimeError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Parse </span><span class="si">{</span><span class="n">parse_id</span><span class="si">}</span><span class="s2"> ended as </span><span class="si">{</span><span class="n">task</span><span class="o">.</span><span class="n">status</span><span class="si">}</span><span class="s2">: </span><span class="si">{</span><span class="n">task</span><span class="o">.</span><span class="n">error_code</span><span class="si">}</span><span class="s2"> </span><span class="si">{</span><span class="n">task</span><span class="o">.</span><span class="n">error_msg</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+
+    <span class="n">page</span> <span class="o">=</span> <span class="n">client</span><span class="o">.</span><span class="n">read_content</span><span class="p">(</span><span class="sa">f</span><span class="s2">"doc:</span><span class="si">{</span><span class="n">submit</span><span class="o">.</span><span class="n">short_id</span><span class="si">}</span><span class="s2">/tier:</span><span class="si">{</span><span class="n">submit</span><span class="o">.</span><span class="n">tier</span><span class="si">}</span><span class="s2">/page:1"</span><span class="p">)</span>
+    <span class="nb">print</span><span class="p">(</span><span class="n">page</span><span class="o">.</span><span class="n">content</span><span class="p">)</span>
+<span class="k">finally</span><span class="p">:</span>
+    <span class="n">client</span><span class="o">.</span><span class="n">close</span><span class="p">()</span>
+</code></pre></div>
+<p><code>ensure_parse()</code> returns a receipt. Wait for every task in <code>wait_parse_ids</code> before reading the result. Run the example again with the same file to reuse the cached page. On a full cache hit, the list is empty and the code reads the page immediately.</p>
+<p>See the <a href="../../next/sdk/doclib-client/">Doclib SDK reference</a> (in Chinese) for search, watched directories, and reading more content with locators.</p>
 <h2 id="http-api-without-the-sdk">HTTP API without the SDK<a class="headerlink" href="#http-api-without-the-sdk" title="Permanent link">¶</a></h2>
 <p>The same create → upload → poll → download cycle can be driven with plain HTTP calls. The <a href="../http_api/">V1 HTTP API walkthrough</a> provides a single-file curl flow and a resumable script client for PUT uploads, terminal states, and downloads. No upload-complete request is needed.</p>
 <p>The 4.1 main API uses <code>/v1/tasks</code> and does not provide legacy <code>/file_parse</code> or <code>/tasks</code> routes. The separate wrapper serves <code>/v1/file_parse</code>. See <a href="../../reference/migration_4/">migration</a> for older clients and <a href="../../reference/output_files/">output formats</a> for rendering and saving Python results.</p></div>
@@ -1877,7 +1964,7 @@
       
     
   
-  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 86174, "forks": 7059, "version": "mineru-4.5.6-released", "updated_at": "2026-12-26T20:19:00Z"}</script>
+  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 86621, "forks": 7078, "version": "mineru-4.5.6-released", "updated_at": "2026-12-27T08:47:39Z"}</script>
   <script src="../../javascripts/repo-stats.js" defer></script>
 
   </body>
