@@ -105,11 +105,11 @@ SDK 的 `MinerUApiParser(poll_timeout_seconds=3600)` 控制客户端等待预算
 
 ## 解析流程
 
-界面一次提交一个文件，支持 `filetypes.PARSEABLE_EXTENSIONS` 中的 PDF、图片、Office/ODF、RTF、HTML、MHTML/MHT、CSV/TSV、EPUB 和 OFD。
+界面一次提交一个文件，支持 `filetypes.PARSEABLE_EXTENSIONS` 中的 PDF、图片、Office/ODF、RTF、iWork、LaTeX、HTML、MHTML/MHT、CSV/TSV、EPUB 和 OFD。
 
 解析 tier 使用原生离散滑块选择，上方即时显示当前档位。滑块按 `flash → basic → standard → advanced` 排列，只包含所连接服务发布的 PDF/图片档位。界面与 Tasks 省略 tier 共用 `standard → basic → flash → advanced` 选择规则，仅服务只开放 advanced 时默认选 advanced；仅有一个档位时隐藏滑块，保留固定档位说明。
 
-上传 Office/ODF、RTF、HTML、MHTML/MHT、CSV/TSV、EPUB、OFD 时，显示固定 `flash` 并隐藏滑块，不要求服务在 tiers 中发布 flash。界面记住本会话最后一次未锁定的档位，连续更换这类文件不会覆盖记忆；切回 PDF/图片或清除文件时恢复此前选择。PDF/图片之间切换继续保留当前档位。锁定与恢复同时更新档位标签、页码控件和转换按钮，无需向 Python 发送滑块拖动请求。
+上传 Office/ODF、RTF、iWork、LaTeX、HTML、MHTML/MHT、CSV/TSV、EPUB、OFD 时，显示固定 `flash` 并隐藏滑块，不要求服务在 tiers 中发布 flash。界面记住本会话最后一次未锁定的档位，连续更换这类文件不会覆盖记忆；切回 PDF/图片或清除文件时恢复此前选择。PDF/图片之间切换继续保留当前档位。锁定与恢复同时更新档位标签、页码控件和转换按钮，无需向 Python 发送滑块拖动请求。
 
 原生文档不校验隐藏滑块的位置，实际请求固定走原生解析路径；PDF/图片继续校验位置及服务公开的档位。
 
@@ -168,6 +168,8 @@ MinerU 自定义文案跟随浏览器首选语言：中文（包括 `zh-CN`、`z
 强制 OCR 的说明为“忽略 PDF 文本层并进行 OCR”；英文为“Ignore the PDF text layer and perform OCR”。
 
 ## 预览与兼容边界
+
+iWork 与 LaTeX 提供解析结果预览和下载，源文档区保留暂无预览的提示。
 
 Office 类文件（DOC/DOCX、PPT/PPTX、XLS/XLSX、RTF、ODT/ODS/ODP）上传后，浏览器从当前 WebUI 读取原文件，使用随包分发的 exav 只读预览，无需将文件链接提供给第三方服务。预览与解析互相独立。Office 原文预览和 Markdown 结果预览均使用 MathJax，以 NewCM 字体将公式渲染为 SVG。特殊符号、图表和嵌入图片可能与原文有差异。
 

@@ -13,13 +13,21 @@
 
 Flash TXT 读取 DocVortex 提供的逐页版面伪置信度。MinerU 在分数小于 1 且严格小于 `flash.layout_confidence_threshold` 时调用 PP-DocLayoutV4。默认阈值为 `0.90`，可通过解析进程的 `MINERU_FLASH_LAYOUT_CONFIDENCE_THRESHOLD` 覆盖，取值范围为 0–1。命中页采用 PP 的区域、类型和阅读顺序，再回填 PDF 原生内容。推理失败的页保留原生结果。整份文档无命中页，或安装的 DocVortex 未提供分数时，均使用原生版面。
 
-PDF 和图片可选四档。Office、OpenDocument、RTF、EPUB、OFD、HTML/MHTML、CSV/TSV 固定走本地 Flash，整本解析；Python 本地 SDK 调用这些格式时显式传 `tier="flash"`。MHTML 网页归档支持 `.mhtml`、`.mht`，按整份文档解析。纯文本不进入解析，但可由文档库索引和读取。
+PDF 和图片可选四档。Office、OpenDocument、Apple iWork、LaTeX、RTF、EPUB、OFD、HTML/MHTML、CSV/TSV 固定走本地 Flash，整本解析；Python 本地 SDK 调用这些格式时显式传 `tier="flash"`。MHTML 网页归档支持 `.mhtml`、`.mht`，按整份文档解析。纯文本不进入解析，但可由文档库索引和读取。
 
 解析保存的网页归档：
 
 ```bash
 mineru-kit parse saved-page.mhtml -o saved-page.md --tier flash
 ```
+
+## 原生文档的输入范围
+
+- **Apple iWork** 支持未加密的现代单文件文档（`.pages`、`.numbers`、`.key`）。目录包请先在 iWork 中另存为单文件。Pages 按逻辑内容分页，Numbers 按可见工作表分页并读取已保存的值，Keynote 跳过隐藏幻灯片并保留演讲者备注。
+- **LaTeX** 支持不超过 8 MiB 的 UTF-8 单文件源码（`.tex`、`.latex`），每份文件生成一个逻辑页。解析保留章节、公式和简单表格，不运行 TeX、不展开自定义宏、不加载外部文件。复杂结构可能保留为源码。导出 LaTeX 会根据解析结果生成新文档。
+- **Word 批注** 在 DOC/DOCX 正文中显示为 `[C1]` 等上标链接，点击可查看本页末尾的批注和回复。有锚点的段落和标题支持回跳。导出的 DOCX 将批注保留为链接脚注，无法作为 Word 批注继续编辑。
+
+**分享前请检查演讲者备注和批注。** 导出结果默认包含批注正文、作者姓名和已解决的批注。文档库沿用历史缓存。用 `mineru parse report.docx --force` 更新 Word 批注和搜索索引。已有 TeX 索引在下次成功解析时更新。
 
 ## 默认选择
 

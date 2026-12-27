@@ -10,9 +10,9 @@ MESSAGES: dict[str, tuple[str, str]] = {
     "header_title": ("MinerU 4: Document Extraction", "MinerU 4：文档提取"),
     "header_subtitle": (
         "Open-source document extraction for PDF/JPG/PNG, DOC/DOCX, PPT/PPTX, XLS/XLSX, "
-        "RTF, ODT/ODS/ODP, EPUB, HTML/MHTML, OFD, CSV and TSV.",
+        "RTF, ODT/ODS/ODP, Apple iWork (Pages, Numbers, Keynote), LaTeX, EPUB, HTML/MHTML, OFD, CSV and TSV.",
         "开源文档提取工具，支持 PDF/JPG/PNG、DOC/DOCX、PPT/PPTX、XLS/XLSX、RTF、ODT/ODS/ODP、"
-        "EPUB、HTML/MHTML、OFD、CSV 和 TSV。",
+        "Apple iWork（Pages、Numbers、Keynote）、LaTeX、EPUB、HTML/MHTML、OFD、CSV 和 TSV。",
     ),
     "header_support_text": (
         "If you find our project helpful, please consider supporting us with a ⭐️!",
@@ -44,6 +44,7 @@ MESSAGES: dict[str, tuple[str, str]] = {
     "upload_progress": ("Upload progress", "上传进度"),
     "uploading": ("Uploading…", "正在上传…"),
     "upload_unsupported": ("Unsupported file type", "不支持此文件类型"),
+    "keynote_only": ("Choose a single-file Keynote presentation (.key).", "请选择单文件格式的 Keynote 演示文稿（.key）。"),
     "preparing_pdf": ("Preparing PDF preview…", "正在准备 PDF 预览…"),
     "tier": ("Parsing tier", "解析等级"),
     "tier_value": ("Parsing tier: {tier}{notice}", "解析等级：{tier}{notice}"),

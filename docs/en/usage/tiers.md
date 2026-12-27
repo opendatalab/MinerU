@@ -13,13 +13,21 @@ When upgrading to 4.5, [download the small models for your backend](model_source
 
 Flash TXT reads a native layout confidence score per page from DocVortex. MinerU runs PP-DocLayoutV4 when the score is below 1 and strictly below `flash.layout_confidence_threshold`. The default is `0.90`. Set `MINERU_FLASH_LAYOUT_CONFIDENCE_THRESHOLD` in the parsing process to override it with a value from 0 to 1. Selected pages use PP regions, types, and reading order filled with native PDF content. Pages with failed inference keep their native layout. Documents with no selected pages and DocVortex versions without confidence scores use native layout throughout.
 
-PDF and images support all four tiers. Office, OpenDocument, RTF, EPUB, OFD, HTML/MHTML, and CSV/TSV use local Flash and whole-document parsing. Pass `tier="flash"` explicitly for these formats in the local Python SDK. MHTML web archives (`.mhtml`, `.mht`) are parsed as whole documents. Plain text is not parsed, but can be indexed and read by the document library.
+PDF and images support all four tiers. Office, OpenDocument, Apple iWork, LaTeX, RTF, EPUB, OFD, HTML/MHTML, and CSV/TSV use local Flash and whole-document parsing. Pass `tier="flash"` explicitly for these formats in the local Python SDK. MHTML web archives (`.mhtml`, `.mht`) are parsed as whole documents. Plain text is not parsed, but can be indexed and read by the document library.
 
 For a saved web page archive:
 
 ```bash
 mineru-kit parse saved-page.mhtml -o saved-page.md --tier flash
 ```
+
+## Native document inputs
+
+- **Apple iWork** accepts modern, unencrypted single files (`.pages`, `.numbers`, `.key`). Save directory packages as single files in iWork first. Pages uses logical pages. Numbers reads stored values and creates a page per visible sheet. Keynote skips hidden slides and retains presenter notes.
+- **LaTeX** accepts a single UTF-8 source file (`.tex` or `.latex`) up to 8 MiB as one logical page. The parser reads sections, math, and simple tables without running TeX, expanding custom macros, or loading external files. Complex structures may remain as source text. LaTeX export generates a new document from the parsed structure.
+- **Word comments** appear as superscript links such as `[C1]` in DOC and DOCX text. Follow a link to the comment and replies at the end of that logical page. Anchored paragraphs and headings support return links. DOCX exports use linked notes that cannot be edited as Word comments.
+
+**Check presenter notes and comments before sharing.** Exports include comment text and authors, even for resolved comments. Doclib keeps existing caches. Run `mineru parse report.docx --force` to refresh Word comments and the search index. Existing TeX indexes update on the next successful parse.
 
 ## Default selection
 

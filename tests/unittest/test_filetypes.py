@@ -226,12 +226,11 @@ def test_ofd_is_an_independent_fixed_layout_flash_type() -> None:
 
 def test_additional_text_extensions_are_ingestible_but_not_parseable() -> None:
     """新增文本扩展进入 doclib ingest/扫描，但不进入结构化解析集合。"""
-    for ext in ("mdx", "latex", "adoc", "asciidoc"):
+    for ext in ("mdx", "adoc", "asciidoc"):
         assert ext in TEXT_EXTENSIONS
         assert ext in INGESTIBLE_EXTENSIONS
         assert ext not in PARSEABLE_EXTENSIONS
     assert FILE_TYPE_BY_EXTENSION["mdx"] == "markdown"
-    assert FILE_TYPE_BY_EXTENSION["latex"] == "tex"
     assert FILE_TYPE_BY_EXTENSION["adoc"] == "asciidoc"
     assert FILE_TYPE_BY_EXTENSION["asciidoc"] == "asciidoc"
 

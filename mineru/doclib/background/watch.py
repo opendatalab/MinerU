@@ -9,7 +9,7 @@ from pathlib import Path
 
 from watchfiles import Change, awatch
 
-from ...filetypes import DISCOVERABLE_EXTENSIONS, is_office_temp_lock_file
+from ...filetypes import DISCOVERABLE_EXTENSIONS, has_iwork_suffix, is_iwork_package_member, is_office_temp_lock_file
 from ..core.db import DatabaseManager
 from ..services.config_svc import ConfigService
 from ..services.ingest_svc import IngestService
@@ -74,7 +74,7 @@ class WatchLoop:
         active_ids: set[int] = set()
 
         for w in watches:
-            if w["status"] != WATCH_STATUS_ACTIVE:
+            if w["status"] != WATCH_STATUS_ACTIVE or has_iwork_suffix(w["path"]):
                 continue
             active_ids.add(w["id"])
 
@@ -144,7 +144,7 @@ class WatchLoop:
 
             file_count = 0
             for root, dirs, files in os.walk(path):
-                dirs[:] = [d for d in dirs if not d.startswith(".")]
+                dirs[:] = [d for d in dirs if not d.startswith(".") and not has_iwork_suffix(d)]
                 for fname in files:
                     filepath = os.path.join(root, fname)
                     ext = Path(filepath).suffix.lstrip(".").lower()
@@ -216,11 +216,11 @@ class WatchLoop:
             )
             return [row["path"] for row in rows]
         # 与目录扫描一致，不进入符号链接和隐藏目录。
-        if os.path.islink(dirpath):
+        if os.path.islink(dirpath) or has_iwork_suffix(dirpath) or is_iwork_package_member(dirpath):
             return []
         paths: list[str] = []
         for root, dirs, files in os.walk(dirpath):
-            dirs[:] = [d for d in dirs if not d.startswith(".")]
+            dirs[:] = [d for d in dirs if not d.startswith(".") and not has_iwork_suffix(d)]
             paths.extend(os.path.join(root, fname) for fname in files)
         return paths
 
@@ -239,6 +239,8 @@ class WatchLoop:
         await self._refresh_file(filepath, watch_id)
 
     async def _refresh_file(self, filepath: str, watch_id: int) -> None:
+        if is_iwork_package_member(filepath):
+            return
         await self.ingest_svc.refresh_file(filepath, watch_id=watch_id)
 
     async def stop(self) -> None:

@@ -15,6 +15,16 @@ restored = ParseResult.from_json(result.to_json())
 assert restored.to_dict() == result.to_dict()
 ```
 
+用同一个入口解析 iWork 和 LaTeX 文件。两个 LaTeX 后缀都对应 `tex`，Word 批注和 Keynote 演讲者备注使用 `page_footnote`。详见[原生文档的输入范围](tiers.md)。
+
+```python
+from mineru.parser import parse
+
+for path in ("report.pages", "budget.numbers", "slides.key", "paper.tex"):
+    result = parse(path, tier="flash")
+    print(result.middle_json.metadata.file_suffix, result.markdown())
+```
+
 原生文档调用 `parse("report.docx", tier="flash")`；不传 PDF 专用页范围。PDF/图片的高质量解析可使用 `tier="standard"` 或 `tier="advanced"`，需要准备对应运行环境和模型。
 
 异步入口接受同样的解析选项：

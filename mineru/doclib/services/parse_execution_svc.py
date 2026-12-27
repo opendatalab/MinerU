@@ -19,6 +19,7 @@ import aiosqlite
 from docvortex.options import LatexDelimitersConfig
 from docvortex.schema import DocumentProperties
 
+from ...errors import InvalidRequestError
 from ...filetypes import (
     IMAGE_EXTENSIONS,
     OFD_EXTENSIONS,
@@ -27,7 +28,7 @@ from ...filetypes import (
     is_office_temp_lock_file,
 )
 from ...parser.api_client import _APITransportError, _V1APIError
-from ...integrations.docvortex import read_source_properties
+from ...integrations.docvortex import read_source_properties, translate_document_errors
 from ...parser.base import ParseResult
 from ...parser.file_type import guess_suffix_by_path
 from ...parser.pagination import PaginationPlan, disable_pdf_pagination, get_pagination_options, prepare_pdf_for_mineru
@@ -142,7 +143,8 @@ class ParseExecutionService:
         execute_start_ms = _now_ms()
         server_dim = "local(flash)" if tier == "flash" else "unknown"
         try:
-            file_ext = await asyncio.to_thread(guess_suffix_by_path, file_row["path"])
+            with translate_document_errors(native_input=True):
+                file_ext = await asyncio.to_thread(guess_suffix_by_path, file_row["path"])
             # 非 PDF 后缀按整本入队，首次入库可能还没有探明真实 PDF 页数。
             renamed_pdf = file_ext == "pdf" and Path(file_row["path"]).suffix.lower() != ".pdf"
             uncounted_pdf = renamed_pdf and task.get("coordinate_page_count") is None
@@ -186,7 +188,7 @@ class ParseExecutionService:
                     parse_range=parse_range,
                     bound=binding is not None,
                 )
-        except ParseFailure as exc:
+        except (ParseFailure, InvalidRequestError) as exc:
             await self._record_execute(
                 execute_start_ms,
                 tier=tier,
@@ -288,6 +290,9 @@ class ParseExecutionService:
                     keep_higher_or_equal=True,
                 ),
             ]
+            # Word 整本重解析可能新增批注，同一事务内让新正文替换旧 Flash 索引，仍保留更高档。
+            if tier == "flash" and file_ext in {"doc", "docx"} and result.middle_json.is_full_document:
+                statements.insert(0, ("DELETE FROM fts_contents WHERE sha256=? AND tier='flash'", (sha256,)))
             if file_ext == "pdf" and plan is None:
                 physical_count = metadata_to_doclib(result.middle_json.metadata)["page_count"]
                 if physical_count is not None:

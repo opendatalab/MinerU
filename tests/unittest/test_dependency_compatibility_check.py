@@ -38,7 +38,7 @@ def test_expected_transformers_conflict(
 
 
 def test_docvortex_excludes_legacy_windows_runtime() -> None:
-    """排除旧版 Windows 运行时和仍输出 Middle JSON 2.0 的 DocVortex。"""
+    """要求支持 Middle JSON 2.1 和 Word 批注的 DocVortex。"""
     pyproject = Path(__file__).resolve().parents[2] / "pyproject.toml"
     dependencies = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]["dependencies"]
     (docvortex,) = (req for req in map(Requirement, dependencies) if req.name == "docvortex")
@@ -51,7 +51,8 @@ def test_docvortex_excludes_legacy_windows_runtime() -> None:
     assert "0.9.4" not in docvortex.specifier
     assert "0.9.5" not in docvortex.specifier
     assert "0.9.6" not in docvortex.specifier
-    assert "0.10.0" in docvortex.specifier
+    assert "0.10.0" not in docvortex.specifier
+    assert "0.10.1" in docvortex.specifier
     assert "0.11.0" not in docvortex.specifier
 
 

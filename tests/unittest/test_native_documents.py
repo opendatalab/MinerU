@@ -1,0 +1,148 @@
+"""接入 DocVortex 的原生文档格式、源属性与 Word 批注回归。"""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+from zipfile import ZipFile
+
+import docvortex
+import pytest
+
+from mineru.backend.analyze import doc_analyze
+from mineru.errors import InvalidRequestError
+from mineru.filetypes import (
+    DISCOVERABLE_EXTENSIONS,
+    FLASH_ONLY_PARSE_EXTENSIONS,
+    OFFICE_EXTENSIONS,
+    TEXT_EXTENSIONS,
+    TEXT_FILE_TYPES,
+    file_type_for_extension,
+    mime_type_for_extension,
+)
+from mineru.kit.common import expand_input_paths
+from mineru.parser import MinerUApiParser, ParseResult, parse, parse_async
+from mineru.render import render_content_list, render_content_list_v2
+
+_SAMPLES = Path(__file__).parents[1] / "fixtures/native_documents"
+
+
+@pytest.mark.parametrize(
+    "ext,kind,mime",
+    [
+        ("pages", "pages", "application/vnd.apple.pages"),
+        ("numbers", "numbers", "application/vnd.apple.numbers"),
+        ("key", "key", "application/vnd.apple.keynote"),
+        ("tex", "tex", "text/x-tex"),
+        ("latex", "tex", "application/x-latex"),
+    ],
+)
+def test_native_file_contract(ext: str, kind: str, mime: str) -> None:
+    """上传与入库共享同一规范类型，源文件预览不误入 Office 阅读器。"""
+    assert ext in FLASH_ONLY_PARSE_EXTENSIONS & DISCOVERABLE_EXTENSIONS
+    assert ext not in TEXT_EXTENSIONS | OFFICE_EXTENSIONS
+    assert kind not in TEXT_FILE_TYPES
+    assert file_type_for_extension(f"sample.{ext.upper()}") == kind
+    assert mime_type_for_extension(ext) == mime
+
+
+@pytest.mark.parametrize(
+    "ext,needle,page_count",
+    [
+        ("pages", "中文与 emoji 🐱", 1),
+        ("numbers", "Zürich", 1),
+        ("key", "演讲者备注", 2),
+        ("tex", "Methods", 1),
+        ("latex", "Methods", 1),
+    ],
+)
+def test_native_analysis(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ext: str, needle: str, page_count: int) -> None:
+    """路径、字节和异步入口共用真实分析，保留元数据和语义树，不重复读取属性。"""
+    source = tmp_path / f"paper.{ext.upper()}"
+    if ext in {"tex", "latex"}:
+        (tmp_path / "secret.tex").write_text("secret-material")
+        source.write_bytes(
+            rb"\documentclass{article}\title{Report}\author{Alice}\begin{document}\maketitle"
+            rb"\section{Methods}Test $x^2$.\input{secret}\end{document}"
+        )
+    else:
+        source.write_bytes((_SAMPLES / f"sample.{ext}").read_bytes())
+    expected = docvortex.analyze(source).model_json
+
+    def unexpected_metadata(*args: object, **kwargs: object) -> None:
+        """新格式的正文分析已经包含属性，不再发起第二次独立读取。"""
+        pytest.fail("unexpected extract_metadata")
+
+    monkeypatch.setattr(docvortex, "extract_metadata", unexpected_metadata)
+    result = parse(source, tier="flash")
+    assert result == asyncio.run(parse_async(source, tier="flash"))
+    middle, model = doc_analyze(source.read_bytes(), file_suffix=expected.metadata.file_suffix)
+    assert middle == result.middle_json == ParseResult.from_json(result.to_json()).middle_json
+    assert model.pages == expected.pages
+    assert model.metadata == middle.metadata
+    assert model.metadata.document == expected.metadata.document
+    assert model.metadata.producer.name == "mineru"
+    assert model.extensions["mineru"] == middle.extensions["mineru"] == {"tier": "flash", "parse_mode": "txt"}
+    assert middle.is_full_document and len(middle.pages) == page_count
+    assert needle in result.markdown()
+    if ext in {"tex", "latex"}:
+        assert middle.metadata.file_suffix == "tex" and middle.metadata.document.title == "Report"
+        assert "x^2" in result.markdown() and "secret-material" not in result.to_json()
+    if ext == "key":
+        assert "隐藏内容" not in result.markdown() and "320" in result.markdown()
+    with pytest.raises(InvalidRequestError) as exc:
+        parse(source, page_range="1")
+    assert exc.value.code == "page_range_invalid"
+
+
+@pytest.mark.parametrize("ext", ["doc", "docx"])
+def test_word_comments_survive_host_outputs(ext: str) -> None:
+    """真实 Word 路由中保留正文上标、批注回复和回链，普通脚注编号独立。"""
+    result = parse(_SAMPLES / f"review.{ext}", tier="flash")
+    middle = result.middle_json
+    body, *_, note = render_content_list(middle)
+    assert note["type"] == "page_footnote" and note["anchor"] == "word-comment-1"
+    assert "#word-comment-1" in body["text"] and f"#{body['anchor']}" in note["text"]
+    assert all(text in note["text"] for text in ("张三", "李四", "请确认", "已确认"))
+    paragraph, *_, last = render_content_list_v2(middle)[0]
+    marker = next(s for s in paragraph["content"]["paragraph_content"] if s.get("content") == "[C1]")
+    assert marker["style"] == ["superscript"] and marker["url"] == "#" + last["anchor"]
+    assert last["content"]["page_footnote_content"][0]["url"] == "#" + paragraph["anchor"]
+    assert result.structured_content()["pages"][0]["blocks"][-1]["anchor"] == note["anchor"]
+    assert ("[1] 原脚注" if ext == "doc" else "补充回复") in result.markdown()
+    assert "旧文" not in result.to_json()
+
+
+def test_reject_key_and_directory_before_upload(tmp_path: Path) -> None:
+    """密钥不能创建远程任务，目录包不能作为批量目录展开。"""
+    key = tmp_path / "server.KEY"
+    key.write_bytes(b"-----BEGIN PRIVATE KEY-----\n")
+    with pytest.raises(InvalidRequestError) as exc:
+        MinerUApiParser(api_url="https://example.invalid").parse(key)
+    assert exc.value.code == "file_type_unsupported"
+    package = tmp_path / "book.pages"
+    package.mkdir()
+    (package / "embedded.csv").write_text("a,b")
+    assert expand_input_paths([str(package)]) == [package]
+    with pytest.raises(InvalidRequestError) as exc:
+        parse(package)
+    assert exc.value.code == "file_type_unsupported"
+
+
+def test_native_input_errors(tmp_path: Path) -> None:
+    """输入损坏、加密、超限进入现有错误模型，不应当作推理失败。"""
+    source = tmp_path / "paper.tex"
+    for data, code in [(b"\xff\xfe", "file_corrupted"), (b"x" * (8 * 1024**2 + 1), "resource_limit")]:
+        source.write_bytes(data)
+        with pytest.raises(InvalidRequestError) as exc:
+            parse(source)
+        assert exc.value.code == code
+    source = tmp_path / "bad.pages"
+    for encrypted, code in [(False, "file_corrupted"), (True, "file_encrypted")]:
+        with ZipFile(source, "w") as package:
+            package.writestr("Index/Document.iwa", b"bad")
+            if encrypted:
+                package.writestr(".iwpv2", b"")
+        with pytest.raises(InvalidRequestError) as exc:
+            parse(source)
+        assert exc.value.code == code

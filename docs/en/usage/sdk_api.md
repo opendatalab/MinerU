@@ -15,6 +15,16 @@ restored = ParseResult.from_json(result.to_json())
 assert restored.to_dict() == result.to_dict()
 ```
 
+Use the same entry point for iWork and LaTeX. Both LaTeX extensions map to `tex`. Word comments and Keynote presenter notes appear as `page_footnote` blocks. See [native document inputs](tiers.md).
+
+```python
+from mineru.parser import parse
+
+for path in ("report.pages", "budget.numbers", "slides.key", "paper.tex"):
+    result = parse(path, tier="flash")
+    print(result.middle_json.metadata.file_suffix, result.markdown())
+```
+
 For native documents, use `parse("report.docx", tier="flash")` without a PDF page range. For higher-quality PDF/image parsing, select `tier="standard"` or `tier="advanced"` and prepare the relevant runtime and models.
 
 The asynchronous entrypoint accepts the same parsing options:

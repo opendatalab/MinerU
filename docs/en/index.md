@@ -23,6 +23,8 @@ hide:
   <span class="mineru-format-chip">Word (DOC/DOCX)</span>
   <span class="mineru-format-chip">PPT (PPT/PPTX)</span>
   <span class="mineru-format-chip">Excel (XLS/XLSX)</span>
+  <span class="mineru-format-chip">Apple iWork</span>
+  <span class="mineru-format-chip">LaTeX</span>
   <span class="mineru-format-chip">HTML / MHTML</span>
   <span class="mineru-format-chip">EPUB</span>
   <span class="mineru-format-chip">OFD</span>
@@ -96,7 +98,7 @@ hide:
 
 -   :material-file-multiple-outline:{ .lg .middle } **Native document formats**
 
-    DocVortex runs local Flash parsing for DOC/DOCX, PPT/PPTX, XLS/XLSX, RTF, ODT/ODS/ODP, EPUB, OFD, HTML/MHTML, CSV/TSV.
+    DocVortex runs local Flash parsing for DOC/DOCX, PPT/PPTX, XLS/XLSX, RTF, ODT/ODS/ODP, Pages, Numbers, Keynote, LaTeX, EPUB, OFD, HTML/MHTML, CSV/TSV.
 
     :octicons-arrow-right-24: [Convert a native file](quick_start/index.md)
 

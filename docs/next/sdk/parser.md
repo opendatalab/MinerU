@@ -43,7 +43,7 @@ with MinerUParser(tier="flash", parse_mode="txt") as parser:
 Standard OCR 对明显缩小的宽幅单图，优先从验证过的整页图像中裁取小正文框，保留版面和页码。
 已经纠偏、无法确认原图坐标或超过像素预算时，继续使用页面渲染图。
 
-原生 Office、HTML/MHTML、CSV/TSV、EPUB、OFD 由 DocVortex 解析并记录实际 Flash/txt 元数据。
+原生 Office、iWork、LaTeX、HTML/MHTML、CSV/TSV、EPUB、OFD 由 DocVortex 解析并记录实际 Flash/txt 元数据。
 直接 Python parser 的有效 tier 参数不改变这些原生路径；CLI 单文件对显式质量档位另有校验，见 [档位边界](tiers-errors.md)。
 
 Flash PDF 的 `auto` 会分类，`txt` 直接走原生解析，`ocr` 走 Flash OCR；不会在显式 txt 后追加 OCR 回退。

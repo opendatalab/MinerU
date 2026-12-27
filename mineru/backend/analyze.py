@@ -1,5 +1,5 @@
 # Copyright (c) Opendatalab. All rights reserved.
-"""统一 PDF、EPUB、HTML、OFD、CSV/TSV 与 Office/RTF 文档分析的稳定公共门面。"""
+"""统一 PDF 推理和各类原生文档分析的稳定公共门面。"""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from docvortex.schema import DocumentMetadata, DocumentProperties, Producer
 from loguru import logger
 
 from ..config import VlmConfig, get_config
+from ..filetypes import IWORK_EXTENSIONS
 from ..integrations.docvortex import build_metadata, read_source_properties
 from ..types import FILE_SUFFIXES, FileSuffix, MiddleJson, ModelJson
 from ..utils.async_utils import run_sync
@@ -45,10 +46,22 @@ def doc_analyze(
     configure_global_log_level()
     _validate_analyze(effort, file_suffix, page_index_map)
 
-    if source_properties is None:
+    native_with_properties = file_suffix in IWORK_EXTENSIONS or file_suffix == "tex"
+    if source_properties is None and not native_with_properties:
         source_properties = read_source_properties(file_bytes, file_suffix, source_context)
 
-    if file_suffix == "pdf":
+    if native_with_properties:
+        from docvortex import analyze
+
+        # iWork 和 TeX 在读取正文时一并返回源属性，无需再次打开容器或遍历源码。
+        native = analyze(file_bytes, file_suffix=file_suffix)
+        for diagnostic in native.diagnostics:
+            logger.warning("Native analysis: {} code={} page={}", file_suffix, diagnostic.code, diagnostic.page_index)
+        source_properties = source_properties or native.model_json.metadata.document
+        result = AnalysisResult(
+            model_list=native.model_json.pages, effort="flash", parse_mode="txt", elapsed=native.elapsed_seconds
+        )
+    elif file_suffix == "pdf":
         from .analysis.pdf.pipeline import analyze_pdf
 
         result = analyze_pdf(
@@ -83,7 +96,7 @@ def doc_analyze(
 
         result = analyze_office(file_bytes, cast(OfficeSuffix, file_suffix))
 
-    model_json = _build_model_json(result, file_suffix, page_index_map, source_properties)
+    model_json = _build_model_json(result, file_suffix, page_index_map, source_properties or DocumentProperties())
     from .postprocess.document import model_json_to_middle_json
 
     middle_json = model_json_to_middle_json(

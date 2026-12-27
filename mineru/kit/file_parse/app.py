@@ -22,9 +22,11 @@ from starlette.exceptions import HTTPException
 from starlette.requests import ClientDisconnect
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from ...filetypes import validate_parse_filename
+from ...errors import InvalidRequestError
+from ...filetypes import validate_keynote_file, validate_parse_filename
 from ...task_types import TASK_OUTPUT_FORMATS
 from ...types import TIERS
+from ...utils.async_utils import run_sync
 from .models import GatewayError, ParseOptions, Record
 from .service import FileParseService
 from .settings import FileParseSettings
@@ -186,6 +188,11 @@ async def _receive_file(request: Request, service: FileParseService) -> tuple[Re
                 await asyncio.to_thread(os.fsync, destination.fileno())
             if size == 0:
                 raise GatewayError("invalid_request", "The file must not be empty", 400)
+            if filename.lower().endswith(".key"):
+                try:
+                    await run_sync(validate_keynote_file, source)
+                except InvalidRequestError as exc:
+                    raise GatewayError(exc.code, exc.message, 400) from exc
             operation = asyncio.create_task(service.accept(request_id, filename, size, hasher.hexdigest(), options, source))
             try:
                 record = await asyncio.shield(operation)

@@ -14,11 +14,13 @@ from ...filetypes import (
     CSV_EXTENSIONS,
     IMAGE_EXTENSIONS,
     INGESTIBLE_EXTENSIONS,
+    IWORK_EXTENSIONS,
     PAGE_RANGE_PARSE_EXTENSIONS,
     TEXT_EXTENSIONS,
     TIERED_PARSE_EXTENSIONS,
     file_type_for_extension,
     is_office_temp_lock_file,
+    validate_keynote_file,
 )
 from ...parser.page_range import expand_page_range
 from ...types import Tier
@@ -180,6 +182,14 @@ class IngestService:
 
         try:
             stat = await get_file_stat(path)
+            if ext in IWORK_EXTENSIONS and await asyncio.to_thread(os.path.isdir, path):
+                return FileRefreshResult(file=None, status="unsupported")
+            if ext == "key":
+                await asyncio.to_thread(validate_keynote_file, path)
+        except InvalidRequestError as exc:
+            if existing is None and exc.code == "file_type_unsupported":
+                return FileRefreshResult(file=None, status="unsupported")
+            return await self._refresh_stat_error(existing, exc.code, exc.message)
         except FileNotFoundError:
             return await self._refresh_missing_file(path, existing)
         except PermissionError as exc:
@@ -379,6 +389,9 @@ class IngestService:
         if ext not in INGESTIBLE_EXTENSIONS or (ext in IMAGE_EXTENSIONS and not allow_images) or is_office_temp_lock_file(path):
             return None
 
+        # 后台任务与发现文件之间有时间间隔，读取前再核实同名文件仍是演示文稿。
+        if ext == "key":
+            await asyncio.to_thread(validate_keynote_file, path)
         stat = await get_file_stat(path)
         sha256 = await compute_sha256(path)
         now = _now_ms()

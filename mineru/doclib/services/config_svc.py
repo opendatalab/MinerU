@@ -9,6 +9,7 @@ import time
 from typing import cast
 
 from ...errors import InvalidRequestError
+from ...filetypes import has_iwork_suffix
 from ...parser.page_range import normalize_page_range_input
 from ...types import Tier
 from ..config_defaults import CONFIG_DEFAULTS, CONFIG_SOURCE_DEFAULT, CONFIG_SOURCE_OVERRIDE, ConfigSource
@@ -105,6 +106,8 @@ class ConfigService:
             raise InvalidRequestError("invalid_request", f"Watch path must be normalized: {path}", "path")
         if not os.path.isdir(path):
             raise InvalidRequestError("invalid_request", f"Watch path does not exist or is not a directory: {path}", "path")
+        if has_iwork_suffix(path):
+            raise InvalidRequestError("file_type_unsupported", "Save the iWork package as a single file.", "path")
 
         watches = cast(list[WatchTargetRow], await self.db.fetchall("SELECT * FROM watches WHERE enabled=1"))
         for watch in watches:

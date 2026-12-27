@@ -108,7 +108,7 @@ class ParseResult:
 class DocumentParser(ABC):
     """Abstract base class for all document parsers.
 
-    Subclasses implement ``parse()`` for a specific document category (PDF, EPUB, HTML, CSV, or Office/RTF/ODF).
+    Subclasses implement ``parse()`` for supported document inputs such as PDF, Office, iWork, or LaTeX.
     """
 
     _closed: bool = False

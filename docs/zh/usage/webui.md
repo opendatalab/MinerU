@@ -32,6 +32,8 @@ mineru-kit webui
 
 ## 对照原文检查结果 {#source-tracing}
 
+上传 Pages、Numbers、Keynote 或 LaTeX 源文件后，点击**转换**即可预览和下载结果。源文件区暂不提供这些格式的原文预览。分享前请检查 Keynote 演讲者备注和 Word 批注（含作者及已解决的批注）。
+
 可直接预览 DOC/DOCX、PPT/PPTX、XLS/XLSX、ODT、ODS、ODP 和 RTF 原文。预览表格时可切换工作表。Office 阅读器、Markdown 公式、代码高亮和流程图资源随 WebUI 安装，无需访问外部 CDN。复杂排版和旧版 Office 符号可能与原文有差异。
 
 在 **Markdown** 标签中查看排版结果，用**目录**跳到对应标题。对于 PDF 或图片，点击左侧原文区域会高亮右侧结果；点击右侧有来源位置的段落、标题、公式或图表，会定位到左侧原文。跨页合并的段落或表格可以通过**来源页**切换关联页面。
