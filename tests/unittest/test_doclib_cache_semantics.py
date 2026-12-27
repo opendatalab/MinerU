@@ -2138,6 +2138,38 @@ def test_request_parse_reuses_ingested_path(tmp_path: Path, monkeypatch: pytest.
     asyncio.run(_run())
 
 
+@pytest.mark.parametrize("alias", ["relative", "home", "dot_segments"])
+def test_by_path_queries_find_normalized_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, alias: str) -> None:
+    """按路径查询文件和文档时，相对路径、~ 与 .. 均应命中入库时登记的绝对路径。"""
+    source = tmp_path / "notes.txt"
+    source.write_text("hello", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    path = {"relative": "notes.txt", "home": "~/notes.txt", "dot_segments": f"{tmp_path}/sub/../notes.txt"}[alias]
+
+    async def _run() -> None:
+        """使用真实 SQLite 和入库服务直接调用服务端接口，绕过客户端的路径展开。"""
+        db = DatabaseManager(str(tmp_path / "doclib.db"))
+        await db.initialize()
+        try:
+            services = create_parse_services(
+                db, FTSManager(db), ConfigService(db), str(tmp_path / "data"), parse_lock_timeout_sec=1800
+            )
+            server = create_doclib_server(SimpleNamespace(db=db, ingest_svc=services.ingest, data_dir=str(tmp_path / "data")))
+            file_info = await server.get_file_by_path(path)
+            doc_info = await server.get_doc_by_path(path)
+            assert file_info.file is not None
+            assert file_info.file.path == str(source)
+            assert doc_info.sha256 == file_info.file.sha256
+            with pytest.raises(NotFoundError):
+                await server.get_file_by_path("missing.txt")
+        finally:
+            await db.close()
+
+    asyncio.run(_run())
+
+
 def test_request_parse_raises_ingest_failed_when_file_row_has_no_sha(tmp_path: Path) -> None:
     async def _run() -> None:
         db = DatabaseManager(str(tmp_path / "doclib.db"))
