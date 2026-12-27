@@ -149,6 +149,7 @@ from .types import (
     WatchStats,
     WorkerStatus,
 )
+from .utils.path_utils import normalize_doclib_path
 from .utils.route_utils import get_route_info, has_route_info, route
 
 _NO_MATCHING_DOC_SHA256 = "__mineru_no_matching_doc__"
@@ -542,6 +543,8 @@ class DoclibServer(AsyncDoclibInterface):
 
     @route("GET", "/docs/by-path", tags=("docs",))
     async def get_doc_by_path(self, path: str) -> DocInfo:
+        """入库按规范化路径登记，查询也须使用同一路径。"""
+        path = normalize_doclib_path(path)
         await self.state.ingest_svc.ensure_ingested(path)
         row = await self.state.db.fetchone(
             "SELECT d.* FROM docs d JOIN files f ON f.sha256=d.sha256 WHERE f.path=? AND f.status=?",
@@ -710,6 +713,8 @@ class DoclibServer(AsyncDoclibInterface):
 
     @route("GET", "/files/by-path", tags=("files",))
     async def get_file_by_path(self, path: str) -> FileInfoResponse:
+        """入库按规范化路径登记，查询也须使用同一路径。"""
+        path = normalize_doclib_path(path)
         await self.state.ingest_svc.ensure_ingested(path)
         file_row = await self.state.db.fetchone(
             """
