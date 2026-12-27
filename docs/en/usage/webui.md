@@ -35,7 +35,14 @@ Open the address printed in the terminal.
 
 ## Compare results with the source {#source-tracing}
 
-For Pages, Numbers, Keynote, and LaTeX, select **Convert** to preview and download the result. Source previews are unavailable for these formats. Before sharing, check for Keynote presenter notes and Word comments, including authors and resolved comments.
+After uploading a single-file iWork document or LaTeX source, preview it on the left. Select **Convert** to compare it with the parsed result on the right.
+
+- **Pages** shows the embedded first-page image with zoom controls. You can still convert the document if this image is unavailable.
+- **Numbers** lets you switch sheets. Tables from the same sheet may appear on separate tabs.
+- **Keynote** shows the cover when available. Select **Slides (approximate)** to browse the presentation. Images may be missing and the layout may differ from the original. The preview may show hidden slides, which the parser skips.
+- **LaTeX** shows the `.tex` or `.latex` source with line wrapping and copying. Larger files open without highlighting or line numbers. The preview never compiles TeX or loads referenced files.
+
+Before sharing, check for Keynote presenter notes and Word comments, including authors and resolved comments.
 
 Preview DOC/DOCX, PPT/PPTX, XLS/XLSX, ODT, ODS, ODP and RTF files, and switch sheets in workbooks. The WebUI includes the Office reader and the assets for Markdown equations, code highlighting and flowcharts. These previews work without a CDN. Complex layouts and symbols in legacy Office files may differ from the original.
 

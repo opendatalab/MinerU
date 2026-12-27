@@ -18,7 +18,7 @@ export default defineConfig({
     },
     plugins: [{
         name: "mineru-exav-office",
-        // exav 0.0.3 未公开 math 选项。在三个 OOXML 阅读器共用的参数中启用公式，禁止远程字体。
+        // exav 0.0.4 未公开 math 选项。在三个 OOXML 阅读器共用的参数中启用公式，禁止远程字体。
         transform(source, id) {
             if (!id.endsWith("/@exav/viewer/dist/office/renderer.js")) return;
             const option = "useGoogleFonts: ctx.options.useGoogleFonts ?? false,";
