@@ -16,6 +16,8 @@ import re
 import numpy as np
 import torch
 
+from ....ocr.turkish_i import restore_turkish_i, turkish_i_class_ids
+
 
 class BaseRecLabelDecode(object):
     """ Convert between text-label and text-index """
@@ -180,20 +182,30 @@ class CTCLabelDecode(BaseRecLabelDecode):
                  **kwargs):
         super(CTCLabelDecode, self).__init__(character_dict_path,
                                              use_space_char)
+        self.turkish_i_ids = turkish_i_class_ids(self.character.tolist())
 
-    @staticmethod
-    def reduce_logits(logits: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """保留原精度完成 CTC 归约，只让每个时间步的最大概率和字符编号等待回读。"""
+    def reduce_logits(self, logits: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """保留原精度完成 CTC 归约，只让最大概率、字符编号和 i/I/ı/İ 的概率等待回读。"""
         preds_idx = logits.argmax(dim=2)
         max_logits = logits.amax(dim=2)
-        return torch.exp(max_logits - torch.logsumexp(logits, dim=2)), preds_idx
+        log_norm = torch.logsumexp(logits, dim=2)
+        class_probs = torch.exp(logits[:, :, list(self.turkish_i_ids)] - log_norm[:, :, None])
+        return torch.exp(max_logits - log_norm), preds_idx, class_probs
+
+    def restore_ids(self, preds_idx: np.ndarray, class_probs: np.ndarray) -> np.ndarray:
+        """在 CTC 折叠前恢复整批中被误识为 i/I 的 ı/İ，字符表不支持时原样返回。"""
+        if not self.turkish_i_ids:
+            return preds_idx
+        rows = zip(preds_idx, class_probs, strict=True)
+        return np.stack([restore_turkish_i(ids, probs, self.turkish_i_ids) for ids, probs in rows])
 
     def _decode_raw_logits(self, preds):
         """从 raw logits 直接计算 CTC argmax 和 max softmax 概率，避免完整 softmax。"""
         logits = preds["ctc_logits"]
         if torch.is_tensor(logits):
-            preds_prob, preds_idx = self.reduce_logits(logits)
-            return preds_prob.float().cpu().numpy(), preds_idx.cpu().numpy()
+            preds_prob, preds_idx, class_probs = self.reduce_logits(logits)
+            preds_idx = self.restore_ids(preds_idx.cpu().numpy(), class_probs.float().cpu().numpy())
+            return preds_prob.float().cpu().numpy(), preds_idx
 
         logits = np.asarray(logits)
         preds_idx = logits.argmax(axis=2)
@@ -201,14 +213,17 @@ class CTCLabelDecode(BaseRecLabelDecode):
         stable_logits = logits - max_logits[:, :, None]
         logsumexp = max_logits + np.log(np.exp(stable_logits).sum(axis=2))
         preds_prob = np.exp(max_logits - logsumexp).astype(np.float32)
+        class_probs = np.exp(logits[:, :, list(self.turkish_i_ids)] - logsumexp[:, :, None])
+        preds_idx = self.restore_ids(preds_idx, class_probs)
         return preds_prob, preds_idx
 
     def __call__(self, preds, label=None, return_word_box=False, *args, **kwargs):
         if isinstance(preds, dict) and preds.get("ctc_use_raw_logits"):
             preds_prob, preds_idx = self._decode_raw_logits(preds)
         else:
+            class_probs = preds[:, :, list(self.turkish_i_ids)].float().cpu().numpy()
             preds_prob, preds_idx = preds.max(axis=2)
-            preds_idx = preds_idx.cpu().numpy()
+            preds_idx = self.restore_ids(preds_idx.cpu().numpy(), class_probs)
             preds_prob = preds_prob.float().cpu().numpy()
         text = self.decode(
             preds_idx,

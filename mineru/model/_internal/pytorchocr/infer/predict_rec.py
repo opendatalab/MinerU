@@ -465,9 +465,12 @@ class TextRecognizer(BaseOCRV20):
                         pending.append((batch_indices, *self.postprocess_op.reduce_logits(preds["ctc_logits"])))
                         del preds
                         if len(pending) == 4 or batch_no == len(batches):
-                            for rows, probs, ids in pending:
+                            for rows, probs, ids, class_probs in pending:
                                 scores = probs.float().cpu().numpy()
-                                results = self.postprocess_op.decode(ids.cpu().numpy(), scores, is_remove_duplicate=True)
+                                restored = self.postprocess_op.restore_ids(
+                                    ids.cpu().numpy(), class_probs.float().cpu().numpy()
+                                )
+                                results = self.postprocess_op.decode(restored, scores, is_remove_duplicate=True)
                                 for row, result in zip(rows, results, strict=True):
                                     rec_res[row] = result
                                 pbar.update(len(rows))

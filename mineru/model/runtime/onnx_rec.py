@@ -21,6 +21,7 @@ if TYPE_CHECKING:
 REC_OUTPUT_FORMAT = "ctc-ids-scores-v1"
 REC_IDS_OUTPUT = "mineru_rec_ids"
 REC_SCORES_OUTPUT = "mineru_rec_scores"
+REC_CLASS_PROBS_OUTPUT = "mineru_rec_class_probs"
 
 
 @dataclass(frozen=True)
@@ -47,7 +48,8 @@ def _atomic_write(path: Path, data: bytes) -> None:
             temporary.unlink(missing_ok=True)
 
 
-def _reduce_graph(source: bytes) -> tuple[bytes, int]:
+def _reduce_graph(source: bytes, class_ids: tuple[int, ...] = ()) -> tuple[bytes, int]:
+    """归约 CTC 输出，class_ids 非空时额外保留这些类别的逐帧概率。"""
     import onnx
     from onnx import TensorProto, helper
 
@@ -65,6 +67,8 @@ def _reduce_graph(source: bytes) -> tuple[bytes, int]:
     if tensor.elem_type != TensorProto.FLOAT or len(tensor.shape.dim) != 3 or tensor.shape.dim[2].dim_value < 2:
         raise ValueError("OCR rec requires float32 probabilities with a fixed class dimension")
     classes = tensor.shape.dim[2].dim_value
+    if any(not 0 <= class_id < classes for class_id in class_ids):
+        raise ValueError("OCR rec class IDs are outside the model output")
     opset = next((item.version for item in model.opset_import if item.domain == ""), 0)
     if opset < 11:
         raise ValueError("Compact OCR rec requires ONNX opset >= 11")
@@ -72,7 +76,8 @@ def _reduce_graph(source: bytes) -> tuple[bytes, int]:
     names.update(item.name for item in model.graph.initializer)
     names.update(item.name for item in model.graph.input)
     axes_name = "mineru_rec_class_axis"
-    if names.intersection((REC_IDS_OUTPUT, REC_SCORES_OUTPUT, axes_name)):
+    class_ids_name = "mineru_rec_class_ids"
+    if names.intersection((REC_IDS_OUTPUT, REC_SCORES_OUTPUT, REC_CLASS_PROBS_OUTPUT, axes_name, class_ids_name)):
         raise ValueError("OCR rec model contains reserved compact output names")
     model.graph.node.append(
         helper.make_node("ArgMax", [original.name], [REC_IDS_OUTPUT], name=REC_IDS_OUTPUT, axis=2, keepdims=0)
@@ -92,14 +97,28 @@ def _reduce_graph(source: bytes) -> tuple[bytes, int]:
         output = helper.make_tensor_value_info(name, dtype, None)
         output.type.tensor_type.shape.dim.extend(tensor.shape.dim[:2])
         outputs.append(output)
+    if class_ids:
+        model.graph.initializer.append(helper.make_tensor(class_ids_name, TensorProto.INT64, [len(class_ids)], class_ids))
+        model.graph.node.append(
+            helper.make_node(
+                "Gather", [original.name, class_ids_name], [REC_CLASS_PROBS_OUTPUT], name=REC_CLASS_PROBS_OUTPUT, axis=2
+            )
+        )
+        output = helper.make_tensor_value_info(REC_CLASS_PROBS_OUTPUT, TensorProto.FLOAT, None)
+        output.type.tensor_type.shape.dim.extend(tensor.shape.dim[:2])
+        output.type.tensor_type.shape.dim.add().dim_value = len(class_ids)
+        outputs.append(output)
     del model.graph.output[:]
     model.graph.output.extend(outputs)
     onnx.checker.check_model(model)
     return model.SerializeToString(), classes
 
 
-def prepare_rec_model(model_path: str, *, cache_dir: Path | None = None) -> CompactRecModel:
-    """Keep the source immutable and atomically cache a checked, compact-output graph."""
+def prepare_rec_model(model_path: str, *, class_ids: tuple[int, ...] = (), cache_dir: Path | None = None) -> CompactRecModel:
+    """Keep the source immutable and atomically cache a checked, compact-output graph.
+
+    class_ids adds one output with the per-step probabilities of the selected classes.
+    """
     if cache_dir is None:
         from ...config import get_config
 
@@ -111,7 +130,9 @@ def prepare_rec_model(model_path: str, *, cache_dir: Path | None = None) -> Comp
     if source_sha is None:
         source = path.read_bytes()
         source_sha = hashlib.sha256(source).hexdigest()
-    target = cache_dir / f"{REC_OUTPUT_FORMAT}-{source_sha}.onnx"
+    # 附加输出改变计算图，类别编号须进入缓存文件名。
+    suffix = "".join(f"-{class_id}" for class_id in class_ids)
+    target = cache_dir / f"{REC_OUTPUT_FORMAT}-{source_sha}{suffix}.onnx"
     manifest = target.with_suffix(".json")
     cache_dir.mkdir(parents=True, exist_ok=True)
     with FileLock(str(target.with_suffix(".lock")), timeout=30):
@@ -135,7 +156,7 @@ def prepare_rec_model(model_path: str, *, cache_dir: Path | None = None) -> Comp
             source = path.read_bytes()
             if hashlib.sha256(source).hexdigest() != source_sha:
                 raise ValueError(f"Invalid OCR model checksum: {path}")
-        derived, classes = _reduce_graph(source)
+        derived, classes = _reduce_graph(source, class_ids)
         derived_sha = hashlib.sha256(derived).hexdigest()
         _atomic_write(target, derived)
         _atomic_write(
@@ -177,11 +198,28 @@ def validate_rec_outputs(outputs: list[np.ndarray], *, batch_size: int, num_clas
     return ids, scores
 
 
+def validate_rec_class_probs(class_probs: np.ndarray, *, ids: np.ndarray, num_selected: int) -> np.ndarray:
+    """校验附加类别概率与紧凑编号逐帧对齐，且数值有效。"""
+    import numpy as np
+
+    if (
+        class_probs.shape != (*ids.shape, num_selected)
+        or class_probs.dtype != np.float32
+        or not np.isfinite(class_probs).all()
+        or np.any(class_probs < 0)
+        or np.any(class_probs > 1 + 1e-5)
+    ):
+        raise ValueError("Invalid OCR rec class probabilities")
+    return class_probs
+
+
 __all__ = [
     "CompactRecModel",
+    "REC_CLASS_PROBS_OUTPUT",
     "REC_IDS_OUTPUT",
     "REC_OUTPUT_FORMAT",
     "REC_SCORES_OUTPUT",
     "prepare_rec_model",
+    "validate_rec_class_probs",
     "validate_rec_outputs",
 ]

@@ -111,7 +111,7 @@ def test_ocr_txt_dictionary_ctc_space_and_shape_validation(monkeypatch: pytest.M
         get_outputs=lambda: [SimpleNamespace(shape=["batch", "width", 4])],
     )
     monkeypatch.setattr(ocr, "ort_session", lambda *args, **kwargs: session)
-    monkeypatch.setattr(ocr, "prepare_rec_model", lambda path: CompactRecModel("compact.onnx", 4, "source", "compact"))
+    monkeypatch.setattr(ocr, "prepare_rec_model", lambda path, **_: CompactRecModel("compact.onnx", 4, "source", "compact"))
     recognizer = ocr.TextRecognizerONNX("rec.onnx", str(dictionary))
     logits = np.eye(4, dtype=np.float32)[[1, 1, 0, 2, 3, 3, 0, 1]]
     assert recognizer._decode(logits.argmax(-1), logits.max(-1)) == ("中A 中", 1.0)

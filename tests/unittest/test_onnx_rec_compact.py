@@ -148,7 +148,7 @@ def test_all_backends_use_compact_graph_and_restore_input_order(
 
     source = make_model(tmp_path / "original.onnx")
     compact = prepare_rec_model(str(source), cache_dir=tmp_path / "cache")
-    monkeypatch.setattr(ocr, "prepare_rec_model", lambda path: compact)
+    monkeypatch.setattr(ocr, "prepare_rec_model", lambda path, **_: compact)
     dictionary = tmp_path / "dict.txt"
     dictionary.write_text("A\nB\nC\n", encoding="utf-8")
     batches = []

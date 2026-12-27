@@ -27,7 +27,14 @@ from loguru import logger
 from tqdm import tqdm
 
 from ..runtime.onnx import DirectMLSession, WebGPUSession, ort_session
-from ..runtime.onnx_rec import REC_IDS_OUTPUT, REC_SCORES_OUTPUT, prepare_rec_model, validate_rec_outputs
+from ..runtime.onnx_rec import (
+    REC_CLASS_PROBS_OUTPUT,
+    REC_IDS_OUTPUT,
+    REC_SCORES_OUTPUT,
+    prepare_rec_model,
+    validate_rec_class_probs,
+    validate_rec_outputs,
+)
 from .._internal.pytorchocr.data.imaug.operators import DetResizeForTest, NormalizeImage
 from .batching import detection_batches, prepare_batches
 from .db_postprocess import DBPostProcess
@@ -41,6 +48,7 @@ from .image import (
     recognition_batches,
     resize_text_recognition_batch,
 )
+from .turkish_i import restore_turkish_i, turkish_i_class_ids
 
 DetectionBoxes = np.ndarray | list[np.ndarray]
 
@@ -263,8 +271,11 @@ class TextRecognizerONNX:
     """PP-OCRv6 rec 的 ONNX 推理封装。
 
     预处理: RecResizeImg (动态宽度, imgH=48) + Normalize (/127.5 - 1) + padding
-    后处理: CTC 解码
+    后处理: CTC 解码，并恢复被误识为 i/I 的土耳其语 ı/İ
     """
+
+    # 字符表不含 ı/İ 时保持为空，不请求附加输出。
+    turkish_i_ids: tuple[int, ...] = ()
 
     def __init__(
         self,
@@ -277,7 +288,12 @@ class TextRecognizerONNX:
         intra_op_num_threads: int = 0,
     ) -> None:
         """CPU、DML、WebGPU 共享精简 CTC 输出图，保持原始权重不变。"""
-        compact = prepare_rec_model(model_path)
+        # 字符表: ["blank"] + dict_chars + [" "]
+        # dict_path 可以是 txt 文件（每行一个字符）或 inference.yml（含 character_dict 列表）
+        chars = _load_character_dict(dict_path)
+        self.character = ["blank"] + chars + [" "]
+        self.turkish_i_ids = turkish_i_class_ids(self.character)
+        compact = prepare_rec_model(model_path, class_ids=self.turkish_i_ids)
         self.session = ort_session(compact.path, device, intra_op_num_threads, model_kind="ocr_rec")
         self.input_name = self.session.get_inputs()[0].name
 
@@ -285,10 +301,6 @@ class TextRecognizerONNX:
         self.rec_batch_num = rec_batch_num
         self.drop_score = drop_score
 
-        # 字符表: ["blank"] + dict_chars + [" "]
-        # dict_path 可以是 txt 文件（每行一个字符）或 inference.yml（含 character_dict 列表）
-        chars = _load_character_dict(dict_path)
-        self.character = ["blank"] + chars + [" "]
         if compact.num_classes != len(self.character):
             raise ValueError(f"OCR CTC output has {compact.num_classes} classes but dictionary requires {len(self.character)}")
 
@@ -337,6 +349,8 @@ class TextRecognizerONNX:
             should_close = True
 
         names = [REC_IDS_OUTPUT, REC_SCORES_OUTPUT]
+        if self.turkish_i_ids:
+            names.append(REC_CLASS_PROBS_OUTPUT)
 
         def prepare_batch(rows: np.ndarray) -> dict[str, np.ndarray]:
             """按当前批最宽的行准备输入，保留原有排序和缩放规则。"""
@@ -348,7 +362,10 @@ class TextRecognizerONNX:
 
         def decode_batch(outputs: list[np.ndarray], size: int) -> list[tuple[str, float]]:
             """校验紧凑输出后按批内顺序解码。"""
-            ids, scores = validate_rec_outputs(outputs, batch_size=size, num_classes=len(self.character))
+            ids, scores = validate_rec_outputs(outputs[:2], batch_size=size, num_classes=len(self.character))
+            if self.turkish_i_ids:
+                class_probs = validate_rec_class_probs(outputs[2], ids=ids, num_selected=len(self.turkish_i_ids))
+                ids = [restore_turkish_i(idx, prob, self.turkish_i_ids) for idx, prob in zip(ids, class_probs, strict=True)]
             return [self._decode(idx, prob) for idx, prob in zip(ids, scores, strict=True)]
 
         def recognize_batch(rows: np.ndarray) -> list[tuple[str, float]]:
