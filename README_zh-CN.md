@@ -163,6 +163,34 @@ Windows 和 Linux 支持兼容的 Intel、AMD、NVIDIA 集显与独显加速，m
 > - **Windows CUDA 加速**：基础包已支持 NVIDIA、AMD、Intel GPU 加速，日常使用无需额外配置 CUDA。若使用 `mineru[torch]` 或 `mineru[full]` 启用 NVIDIA CUDA 加速，则需额外安装 **CUDA** 和**支持 CUDA 的 GPU 版 PyTorch**。详见 [Windows CUDA 加速指南](https://opendatalab.github.io/MinerU/zh/faq/#windows-cuda-acceleration)。
 > - **Windows + WSL2**：通常建议直接在 Windows 中安装。若需通过 WSL2 使用 vLLM，必须在 **WSL2 环境中安装 `mineru[full]`**。部署前请阅读 [WSL2 部署说明](https://opendatalab.github.io/MinerU/zh/faq/#windows-wsl2)。
 
+### Python SDK
+
+`DoclibClient` 可在 Python 中驱动本地文档库。本例先用 `mineru server start` 启动文档库，并用 `mineru server status --json` 确认本地解析服务提供 `standard` 档。
+
+```python
+import time
+
+from mineru import DoclibClient
+from mineru.doclib import ParseRequest
+
+client = DoclibClient()
+submit = client.ensure_parse(ParseRequest(path="paper.pdf", tier="standard"))
+
+# ensure_parse returns immediately; poll the parse tasks it created.
+for parse_id in submit.wait_parse_ids:
+    parse = client.get_parse(parse_id)
+    while parse.status in ("pending", "parsing"):
+        time.sleep(1)
+        parse = client.get_parse(parse_id)
+    if parse.status != "done":
+        raise RuntimeError(f"parse {parse_id} ended as {parse.status}: {parse.error_code} {parse.error_msg}")
+
+content = client.read_content(f"doc:{submit.short_id}/tier:standard/page:1")
+print(content.content)
+```
+
+`DoclibClient` 还支持检索、监听目录、按页/块续读的定位符以及结果失效等功能，详见 `help(DoclibClient)` 或 [SDK 与 API 指南](https://opendatalab.github.io/MinerU/zh/usage/sdk_api/)。
+
 [安装指南](https://opendatalab.github.io/MinerU/zh/quick_start/) · [档位与运行环境](https://opendatalab.github.io/MinerU/zh/usage/tiers/) · [SDK 与 API](https://opendatalab.github.io/MinerU/zh/usage/sdk_api/) · [Docker 部署](https://opendatalab.github.io/MinerU/zh/quick_start/docker_deployment/) · [3.x → 4.0 迁移](https://opendatalab.github.io/MinerU/zh/reference/migration_4/) · [完整更新历史](https://opendatalab.github.io/MinerU/zh/reference/changelog/)
 
 > 非 NVIDIA 设备的 Docker 部署方案待更新，期间可参考[旧平台指南](https://opendatalab.github.io/MinerU/zh/usage/compatibility/)。
