@@ -16,6 +16,8 @@ const document = {
     querySelector: selector => selector === ".mineru-pdf-host" ? host : null,
     createElement: tag => ({
         tag, attributes: {},
+        // 单独保存帧的加载失败事件，模拟迟到的旧帧通知。
+        addEventListener(name, handler) { this[name] = handler; },
         setAttribute(name, value) { this.attributes[name] = value; },
         remove() { host.children = host.children.filter(node => node !== this); },
         contentWindow: { __mineruPdfDisposePreview() { disposed++; } },
@@ -154,4 +156,30 @@ invoke("prepared", JSON.stringify({ ...earlyTicket, pdf: derived, replace_previe
 assert.equal(state.frame, null);
 invoke("source", early, early, viewer);
 assert.equal(new URLSearchParams(new URL(state.frame.src).hash.slice(1)).get("file"), new URL(derived.url, location).href);
+
+// Pages 不依赖预览就绪即可转换，旧回执和旧 iframe 的错误均不能替换当前预览。
+const pages = file("文档 #1.PAGES");
+const pagesTicket = JSON.parse(invoke("prepare", pages));
+assert.equal(state.readyPath, pages.path);
+const pagesPdf = file("sources/文档 #1.pdf");
+const pagesReceipt = JSON.stringify({ ...pagesTicket, pdf: pagesPdf });
+invoke("prepared", pagesReceipt);
+const pagesFrame = state.frame;
+assert.equal(host.children[0].textContent, "pages_preview_hint");
+assert.equal(decodeURIComponent(new URL(new URLSearchParams(new URL(pagesFrame.src).hash.slice(1)).get("file")).pathname),
+    "/prefix/gradio_api/file=" + pagesPdf.path);
+pagesFrame["mineru-pdf-load-error"]();
+assert.equal(state.frame, null);
+assert.equal(host.children.length, 0);
+assert.equal(state.readyPath, pages.path);
+invoke("clear");
+invoke("prepared", pagesReceipt);
+assert.equal(state.frame, null);
+invoke("reset", first);
+invoke("source", first, first, viewer);
+const replaced = state.frame;
+pagesFrame["mineru-pdf-load-error"]();
+invoke("prepared", pagesReceipt);
+assert.equal(state.frame, replaced);
+assert.equal(host.children.length, 1);
 console.log("Persistent PDF, local upload identity, image preparation and URL checks passed");

@@ -45,6 +45,7 @@ from .epub_preview import register_epub_preview_resources
 from .i18n import MESSAGES, localized_text, preview_placeholder, translations
 from .lifecycle import with_setup_loop
 from .page_range import validate_max_pages
+from .pages_preview import use_pages_preview
 from .pdf_preview import pdf_preview_js, register_pdf_preview_resources
 from .preview_assets import preview_assets_route
 from .source_preview import prepare_source_preview
@@ -780,8 +781,9 @@ def build_gradio_app(
                 return ""
             session = getattr(request, "session_hash", "") or ""
             receipt = {"id": source_id, "path": file_path or "", "pdf": None, "error": ""}
+            pages = bool(file_path and use_pages_preview(Path(file_path)))
             try:
-                if not file_path or _file_suffix(file_path) not in PDF_EXTENSIONS | IMAGE_EXTENSIONS:
+                if not file_path or (not pages and _file_suffix(file_path) not in PDF_EXTENSIONS | IMAGE_EXTENSIONS):
                     await conversion_service.sources.retire(session, revision=revision)
                 else:
                     prepared = await conversion_service.sources.prepare(session, Path(file_path), source_id, revision)
@@ -796,7 +798,9 @@ def build_gradio_app(
                             "orig_name": prepared.preview_pdf_path.name,
                         }
             except Exception as exc:
-                receipt["error"] = str(exc)
+                # Pages 的准备文件只用于预览，失败不改变原件的转换就绪状态。
+                if not pages:
+                    receipt["error"] = str(exc)
             return json.dumps(receipt, ensure_ascii=False)
 
         prepare_uploaded_source.__annotations__["request"] = gr.Request

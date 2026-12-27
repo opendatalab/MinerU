@@ -151,5 +151,6 @@ try {
         status.setAttribute("role", "alert");
         document.body.dataset.rendered = "error";
         document.getElementById("toolbar").setAttribute("aria-busy", "false");
+        window.frameElement?.dispatchEvent(new Event("mineru-pdf-load-error"));
     }
 }

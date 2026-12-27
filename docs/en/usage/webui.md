@@ -37,7 +37,7 @@ Open the address printed in the terminal.
 
 After uploading a single-file iWork document or LaTeX source, preview it on the left. Select **Convert** to compare it with the parsed result on the right.
 
-- **Pages** shows the embedded first-page image with zoom controls. You can still convert the document if this image is unavailable.
+- **Pages** uses Quick Look when the WebUI server runs on macOS. You can browse and zoom the full document. Pagination, tables and images may differ from the original. Other platforms and failed previews fall back to the embedded first page. You can convert the original even if no preview is available.
 - **Numbers** lets you switch sheets. Tables from the same sheet may appear on separate tabs.
 - **Keynote** shows the cover when available. Select **Slides (approximate)** to browse the presentation. Images may be missing and the layout may differ from the original. The preview may show hidden slides, which the parser skips.
 - **LaTeX** shows the `.tex` or `.latex` source with line wrapping and copying. Larger files open without highlighting or line numbers. The preview never compiles TeX or loads referenced files.

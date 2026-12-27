@@ -50,6 +50,10 @@ MESSAGES: dict[str, tuple[str, str]] = {
         "此 Pages 文件没有可用的首页预览，仍可转换。",
     ),
     "preview_first_page": ("First page", "首页预览"),
+    "pages_preview_hint": (
+        "macOS Quick Look · Pagination, tables and images may differ from the original.",
+        "macOS 快速查看 · 分页、表格和图片可能与原文有差异。",
+    ),
     "preview_cover": ("Cover", "封面"),
     "preview_slides": ("Slides (approximate)", "幻灯片（近似预览）"),
     "preview_slide_hint": (

@@ -464,3 +464,10 @@ body.dark .gradio-container {
 .mineru-kit-preview:has(.mineru-pdf-host iframe, .mineru-pdf-host [role]) .mineru-kit-generic-preview { display: none !important; }
 
 .mineru-pdf-host { height: 100%; min-height: 0; }
+/* Quick Look 就绪后覆盖首页，失败或清除时恢复原文预览。 */
+.mineru-kit-preview:has(.mineru-pages-hint) .mineru-kit-source-preview { display: none !important; }
+.mineru-pdf-host:has(.mineru-pages-hint) { display: flex; flex-direction: column; }
+.mineru-pages-hint {
+    flex: none; padding: 6px 10px; font-size: 12px; line-height: 1.5;
+    color: var(--body-text-color); background: var(--background-fill-secondary);
+}
