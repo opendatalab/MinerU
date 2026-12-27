@@ -98,3 +98,23 @@ Basic 在 OCR 模式下将 PDF 页面分组处理，每组称为一个窗口。�
 Apple Silicon 建议使用至少 16 GB 统一内存并直接在 macOS 安装。Windows 和 Linux 上的 ONNX 后端支持兼容的 Intel、AMD、NVIDIA GPU。国产卡的旧适配教程仍以 [MinerU <4](compatibility.md) 为适用范围。
 
 安装组合见[扩展模块](../quick_start/extension_modules.md)，下载与配置见[模型源](model_source.md)。
+
+## 低配置 CPU 上的实测性能
+
+以下数据在约 1.5 vCPU、6 GB 内存的机器上，使用通过 pip 安装的 MinerU 4.5.6（基础安装，未安装 `full` 或 torch）测得。它们可作为小型纯 CPU 环境下的大致预期，而不是跨硬件的基准测试。
+
+| 文档 | 档位 | 页数 | 总耗时 | 每页耗时 | 峰值内存 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| demo1（首次运行） | `flash` | 13 | 110.9 s | — | 289 MB |
+| demo2（已缓存） | `flash` | 6 | 21.3 s | 3.5 s/页 | 353 MB |
+| 中文学位论文 | `flash` | 97 | 33.0 s | 0.34 s/页 | 866 MB |
+| demo1 | `basic` | 13 | 431.8 s | 26.4 s/页 | 3.87 GB |
+| demo2（已缓存） | `basic` | 6 | 257.5 s | 40.7 s/页 | 3.64 GB |
+| 中文学位论文（样本） | `basic` | 8 | 124.4 s | 15.5 s/页 | 3.89 GB |
+
+说明：
+
+- `flash` 能保留标题和表格，但会丢弃公式。`basic` 能将公式还原为 LaTeX，而公式识别占其运行时间的主要部分。
+- 在低配置 CPU 上，一个实用的做法是默认使用 `flash`，只对公式较多的页面用 `basic` 重新运行，并通过 `-p` 选择这些页面。
+- `basic` 的峰值内存约为 3.9 GB，无法装入小型容器。上述运行中 `flash` 的内存约为 300-900 MB，更容易满足限制。
+- 生成的 Markdown 会以 base64 形式嵌入图片，这会显著增大输出文件。
