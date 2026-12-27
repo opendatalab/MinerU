@@ -1,18 +1,27 @@
 # Python SDK
 
+| 使用场景 | Python 入口 | 所需服务 |
+| --- | --- | --- |
+| 在本地转换文档 | `parse()` 或 `parse_async()` | 无 |
+| 处理多个文件时复用本地解析器 | `MinerUParser` | 无 |
+| 连接自部署的 V1 API | `MinerUApiParser` | V1 API 服务 |
+| 缓存结果、跨文档搜索和按页阅读 | [`DoclibClient`](#doclib) | 本地文档库 |
+
 ## 本地 Python SDK
 
 `mineru.parser` 提供无状态的 `parse`、`parse_async`、`MinerUParser` 和统一的 `ParseResult`，不会建立文档库。PDF 页范围默认全部，`page_range="1-3"` 使用从 1 开始的页码。
 
 ```python
 from pathlib import Path
-from mineru.parser import parse, ParseResult
 
-result = parse("document.pdf", tier="flash", ocr_mode="txt", page_range="1-3")
-Path("document.md").write_text(result.markdown(), encoding="utf-8")
-Path("document.json").write_text(result.to_json(), encoding="utf-8")
-restored = ParseResult.from_json(result.to_json())
-assert restored.to_dict() == result.to_dict()
+from mineru import ParseResult, parse
+
+if __name__ == "__main__":
+    result = parse("document.pdf", tier="flash", ocr_mode="txt", page_range="1-3")
+    Path("document.md").write_text(result.markdown(), encoding="utf-8")
+    Path("document.json").write_text(result.to_json(), encoding="utf-8")
+    restored = ParseResult.from_json(result.to_json())
+    assert restored.to_dict() == result.to_dict()
 ```
 
 原生文档调用 `parse("report.docx", tier="flash")`；不传 PDF 专用页范围。PDF/图片的高质量解析可使用 `tier="standard"` 或 `tier="advanced"`，需要准备对应运行环境和模型。
@@ -90,6 +99,48 @@ if failures:
 ```
 
 关注吞吐时检查服务日志和 `GET /v1/usage`。档位选择见[档位与运行环境](tiers.md)，底层请求周期见 [V1 HTTP API 完整示例](http_api.md)。
+
+## 使用本地文档库 {#doclib}
+
+先启动文档库，查看本地解析服务支持的档位。
+
+```bash
+mineru server start
+mineru server status --json
+```
+
+运行示例前，请确认 `parse_server.local.supported_tiers` 中包含 `standard`。如果本地解析服务尚未启用，可运行 `mineru config set parse_server.local.mode managed`，由 MinerU 托管本地解析服务，默认使用标准档。启动后再次检查服务状态。
+
+下面的示例只请求第 1 页，再从缓存中读取该页。为兼容旧版客户端，示例使用绝对路径。省略 `page_range` 时，Doclib 默认请求 PDF 的前 10 页，独立调用 `parse()` 则默认解析整份 PDF。
+
+```python
+import time
+from pathlib import Path
+
+from mineru import DoclibClient
+from mineru.doclib import ParseRequest
+
+client = DoclibClient()
+try:
+    request = ParseRequest(path=str(Path("document.pdf").absolute()), tier="standard", page_range="1")
+    submit = client.ensure_parse(request)
+    for parse_id in submit.wait_parse_ids:
+        task = client.get_parse(parse_id)
+        while task.status in ("pending", "parsing"):
+            time.sleep(1)
+            task = client.get_parse(parse_id)
+        if task.status != "done":
+            raise RuntimeError(f"Parse {parse_id} ended as {task.status}: {task.error_code} {task.error_msg}")
+
+    page = client.read_content(f"doc:{submit.short_id}/tier:{submit.tier}/page:1")
+    print(page.content)
+finally:
+    client.close()
+```
+
+`ensure_parse()` 返回任务回执。等 `wait_parse_ids` 中的任务全部成功后，就可以读取结果。对同一文件再次运行示例时，已缓存的页面可以直接复用。全部命中缓存时，任务列表为空，代码会直接读取页面。
+
+跨文档搜索、目录监听和按定位符续读的用法见 [Doclib SDK 参考](../../next/sdk/doclib-client.md)。
 
 ## 不使用 SDK 的 HTTP 调用
 
