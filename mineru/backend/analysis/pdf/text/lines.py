@@ -3,12 +3,26 @@
 
 from __future__ import annotations
 
+from unicodedata import bidirectional
+
 from .....model.ocr.geometry import _is_overlaps_x_exceeds_threshold, _is_overlaps_y_exceeds_threshold
 from .....types import BBox, ContentType
 from .models import _AnalyzeLine, _AnalyzeSpan
 
 VERTICAL_SPAN_HEIGHT_TO_WIDTH_RATIO_THRESHOLD = 2
 VERTICAL_SPAN_IN_BLOCK_THRESHOLD = 0.8
+
+
+def is_rtl_text_fragment(text: str) -> bool:
+    """片段须有从右向左的强方向字符；双向混排、数字和显式方向控制符不参与重排。"""
+    has_rtl = False
+    for char in text:
+        direction = bidirectional(char)
+        if direction in {"R", "AL"}:
+            has_rtl = True
+        elif direction not in {"NSM", "WS", "ON", "CS", "BN"}:
+            return False
+    return has_rtl
 
 
 def is_vertical_text_block_by_spans(spans: list[_AnalyzeSpan]) -> bool:
