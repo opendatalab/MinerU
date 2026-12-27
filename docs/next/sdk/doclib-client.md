@@ -123,7 +123,7 @@ def ensure_parse(self, request: ParseRequest) -> ParseResponse: ...
 
 | 参数 | 说明 |
 |------|------|
-| `path` | 本地文件路径。 |
+| `path` | 本地文件路径。`DoclibClient.ensure_parse()` 以调用时的工作目录为基准把相对路径转为绝对路径，保留符号链接。直接调用 Doclib HTTP 接口时建议传入绝对路径，相对路径以服务进程的工作目录为准。 |
 | `tier` | `flash`、`basic`、`standard`、`advanced` 或 `None`。`None` 表示使用 doclib 规则和默认策略；非 PDF/image 单文件未指定 tier 时归一为 `flash`，显式质量 tier 报错。 |
 | `page_range` | 页码范围。 |
 | `coordinate_page_count` | 首次请求可省略。重试同一 PDF 的选页时，可传入上次回执的 `page_range` 和 `coordinate_page_count`。若等待期间长页被拆分，Doclib 按冻结计划选取对应的全部切片。无法恢复映射时返回 `stale_cache`。 |

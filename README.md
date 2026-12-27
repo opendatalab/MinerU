@@ -165,35 +165,24 @@ GPU acceleration is available on compatible Intel, AMD and NVIDIA hardware on Wi
 
 ### Python SDK
 
-`DoclibClient` drives the local document library from Python. For this example, start Doclib with `mineru server start` and confirm that the local parse server offers `standard` with `mineru server status --json`.
+Parse PDFs, images, and Office documents directly in Python without starting a server. This example parses the entire PDF once and saves both Markdown and structured JSON.
 
 ```python
-import time
+from pathlib import Path
 
-from mineru import DoclibClient
-from mineru.doclib import ParseRequest
+from mineru import parse
 
-client = DoclibClient()
-submit = client.ensure_parse(ParseRequest(path="paper.pdf", tier="standard"))
-
-# ensure_parse returns immediately; poll the parse tasks it created.
-for parse_id in submit.wait_parse_ids:
-    parse = client.get_parse(parse_id)
-    while parse.status in ("pending", "parsing"):
-        time.sleep(1)
-        parse = client.get_parse(parse_id)
-    if parse.status != "done":
-        raise RuntimeError(f"parse {parse_id} ended as {parse.status}: {parse.error_code} {parse.error_msg}")
-
-content = client.read_content(f"doc:{submit.short_id}/tier:standard/page:1")
-print(content.content)
+if __name__ == "__main__":
+    result = parse("document.pdf", tier="standard")
+    Path("document.md").write_text(result.markdown(), encoding="utf-8")
+    Path("document.json").write_text(result.to_json(), encoding="utf-8")
 ```
 
-`DoclibClient` also covers search, watched directories, locators for
-page/block continuation, and result invalidation — see
-`help(DoclibClient)` or the [SDK and API guide](https://opendatalab.github.io/MinerU/usage/sdk_api/).
+Use `parse_async()` for asynchronous calls or `MinerUApiParser` to connect to a self-hosted API. For cached results, cross-document search, watched folders, and page-by-page reading, use `DoclibClient` with the local document library.
 
-[Installation](https://opendatalab.github.io/MinerU/quick_start/) · [Tiers and runtimes](https://opendatalab.github.io/MinerU/usage/tiers/) · [SDK and API](https://opendatalab.github.io/MinerU/usage/sdk_api/) · [Docker deployment](https://opendatalab.github.io/MinerU/quick_start/docker_deployment/) · [3.x → 4.0 migration](https://opendatalab.github.io/MinerU/reference/migration_4/) · [Release history](https://opendatalab.github.io/MinerU/reference/changelog/)
+[Python SDK guide](https://opendatalab.github.io/MinerU/usage/sdk_api/) · [Document library SDK](https://opendatalab.github.io/MinerU/usage/sdk_api/#doclib)
+
+[Installation](https://opendatalab.github.io/MinerU/quick_start/) · [Tiers and runtimes](https://opendatalab.github.io/MinerU/usage/tiers/) · [HTTP API](https://opendatalab.github.io/MinerU/usage/http_api/) · [Docker deployment](https://opendatalab.github.io/MinerU/quick_start/docker_deployment/) · [3.x → 4.0 migration](https://opendatalab.github.io/MinerU/reference/migration_4/) · [Release history](https://opendatalab.github.io/MinerU/reference/changelog/)
 
 > Docker deployment for non-NVIDIA devices is pending an update; see the [legacy platform guides](https://opendatalab.github.io/MinerU/usage/compatibility/) in the meantime.
 
