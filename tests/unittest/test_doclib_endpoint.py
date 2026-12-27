@@ -3,7 +3,9 @@ from __future__ import annotations
 from doclib_test_utils import TEST_DOCLIB_TOKEN
 
 import json
+from contextlib import closing
 from pathlib import Path
+from unittest.mock import patch
 
 import httpx
 import pytest
@@ -134,6 +136,19 @@ def test_read_endpoint_file_accepts_legacy_v1_with_pid(tmp_path: Path) -> None:
 def test_doclib_client_rejects_explicit_uds_and_tcp() -> None:
     with pytest.raises(ValueError, match="socket_path and base_url"):
         DoclibClient(socket_path="/tmp/doclib.sock", base_url="http://127.0.0.1:15980")
+
+
+@pytest.mark.parametrize("path", ["note.txt", "~/note.txt", Path("sub") / ".." / "note.txt"])
+def test_by_path_client_sends_caller_absolute_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str | Path) -> None:
+    """即使后台服务在其他目录，两个查询也应发送调用方的绝对路径，并保留 Path 兼容性。"""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    with closing(DoclibClient(base_url="http://test", token=TEST_DOCLIB_TOKEN)) as client:
+        for lookup in (client.get_file_by_path, client.get_doc_by_path):
+            with patch.object(client, "_request_model") as request:
+                lookup(path)
+                assert request.call_args.kwargs["params"] == {"path": str(tmp_path / "note.txt")}
 
 
 @pytest.mark.parametrize(

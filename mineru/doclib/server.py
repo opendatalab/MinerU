@@ -149,6 +149,7 @@ from .types import (
     WatchStats,
     WorkerStatus,
 )
+from .utils.path_utils import normalize_doclib_path
 from .utils.route_utils import get_route_info, has_route_info, route
 
 _NO_MATCHING_DOC_SHA256 = "__mineru_no_matching_doc__"
@@ -542,10 +543,12 @@ class DoclibServer(AsyncDoclibInterface):
 
     @route("GET", "/docs/by-path", tags=("docs",))
     async def get_doc_by_path(self, path: str) -> DocInfo:
-        await self.state.ingest_svc.ensure_ingested(path)
+        """直接 HTTP 查询也要用入库时登记的路径关联文档。"""
+        normalized_path = normalize_doclib_path(path)
+        await self.state.ingest_svc.ensure_ingested(normalized_path)
         row = await self.state.db.fetchone(
             "SELECT d.* FROM docs d JOIN files f ON f.sha256=d.sha256 WHERE f.path=? AND f.status=?",
-            (path, FILE_STATUS_ACTIVE),
+            (normalized_path, FILE_STATUS_ACTIVE),
         )
         if row is None:
             raise NotFoundError("doc_not_found", f"Document for file {path} not found.", "path")
@@ -710,7 +713,9 @@ class DoclibServer(AsyncDoclibInterface):
 
     @route("GET", "/files/by-path", tags=("files",))
     async def get_file_by_path(self, path: str) -> FileInfoResponse:
-        await self.state.ingest_svc.ensure_ingested(path)
+        """用同一条规范化路径刷新并查询文件，错误信息保留请求原文。"""
+        normalized_path = normalize_doclib_path(path)
+        await self.state.ingest_svc.ensure_ingested(normalized_path)
         file_row = await self.state.db.fetchone(
             """
             SELECT f.*, d.short_id AS short_id
@@ -718,7 +723,7 @@ class DoclibServer(AsyncDoclibInterface):
             LEFT JOIN docs d ON d.sha256=f.sha256
             WHERE f.path=? AND f.status=?
             """,
-            (path, FILE_STATUS_ACTIVE),
+            (normalized_path, FILE_STATUS_ACTIVE),
         )
         if file_row is None:
             raise NotFoundError("file_not_found", f"File record {path} not found in doclib.", "path")

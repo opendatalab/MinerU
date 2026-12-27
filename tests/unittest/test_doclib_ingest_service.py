@@ -88,6 +88,33 @@ def test_initial_parse_failure_rolls_back_file_binding(tmp_path: Path) -> None:
     asyncio.run(scenario())
 
 
+def test_by_path_http_reuses_ingested_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """绕过 SDK 直接查询时，不同写法的路径也应命中同一条文件记录和文档。"""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setenv("MINERU_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(doclib_app, "_create_background_task", lambda *args: None)
+    source = tmp_path / "note.txt"
+    source.write_text("same document", encoding="utf-8")
+    cfg = PatchedConfig(doclib={"data_dir": str(tmp_path / "data"), "sqlite": {"path": str(tmp_path / "db.sqlite")}})
+    with TestClient(doclib_app.create_app(authenticated_doclib_config(cfg)), headers=DOCLIB_AUTH_HEADERS) as client:
+        for path in ("note.txt", "~/note.txt", str(tmp_path / "sub" / ".." / "note.txt"), str(source)):
+            file_response = client.get("/api/v1/files/by-path", params={"path": path})
+            doc_response = client.get("/api/v1/docs/by-path", params={"path": path})
+            assert file_response.status_code == doc_response.status_code == 200
+            file_info = file_response.json()["file"]
+            assert file_info["path"] == str(source)
+            assert file_info["sha256"] == doc_response.json()["sha256"]
+        assert client.get("/api/v1/files").json()["total"] == 1
+
+        source.unlink()
+        for resource, code in (("files", "file_not_found"), ("docs", "doc_not_found")):
+            missing = client.get(f"/api/v1/{resource}/by-path", params={"path": "note.txt"})
+            assert missing.status_code == 404
+            assert missing.json()["error"]["code"] == code
+
+
 def test_doclib_instances_share_ingest_only_with_their_own_components(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """同一应用各入口共用入库服务，两个应用的数据库和入库状态保持隔离。"""
     monkeypatch.setenv("MINERU_HOME", str(tmp_path / "home"))
