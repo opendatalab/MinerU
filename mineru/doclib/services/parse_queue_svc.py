@@ -103,7 +103,7 @@ class ParseQueueService:
         if refreshed.file is None:
             raise MineruError("ingest_failed", "File could not be ingested.", "path")
 
-        file_row = cast(FileRow | None, await self.db.fetchone("SELECT * FROM files WHERE path=?", (path,)))
+        file_row = cast(FileRow | None, await self.db.fetchone("SELECT * FROM files WHERE path=?", (refreshed.file.path,)))
         if file_row is None:
             raise MineruError("ingest_failed", "File could not be ingested.", "path")
         sha256 = file_row["sha256"]

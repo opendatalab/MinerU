@@ -2109,6 +2109,35 @@ def test_request_parse_accepts_legacy_office_formats(tmp_path: Path, ext: str) -
     asyncio.run(_run())
 
 
+def test_request_parse_reuses_ingested_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """绕过 SDK 直接提交相对路径，入库和排队仍应复用绝对路径对应的记录。"""
+    monkeypatch.chdir(tmp_path)
+    source = Path("scan.png")
+    Image.new("RGB", (32, 32), "white").save(source)
+
+    async def _run() -> None:
+        """使用真实 SQLite 文件表和任务队列检查路径、任务复用与缺失文件错误。"""
+        db = DatabaseManager(str(tmp_path / "doclib.db"))
+        await db.initialize()
+        try:
+            service = create_parse_services(
+                db, FTSManager(db), ConfigService(db), str(tmp_path / "data"), parse_lock_timeout_sec=1800
+            )
+            first = await service.queue.request_parse(str(source), tier="standard")
+            second = await service.queue.request_parse(str(source.absolute()), tier="standard")
+            assert first.wait_parse_ids
+            assert second.reused_parse_ids == first.wait_parse_ids
+            assert not second.created_parse_ids
+            assert await db.fetchall("SELECT path FROM files") == [{"path": str(source.absolute())}]
+            with pytest.raises(InvalidRequestError) as exc:
+                await service.queue.request_parse("missing.png", tier="standard")
+            assert exc.value.code == "file_not_found"
+        finally:
+            await db.close()
+
+    asyncio.run(_run())
+
+
 def test_request_parse_raises_ingest_failed_when_file_row_has_no_sha(tmp_path: Path) -> None:
     async def _run() -> None:
         db = DatabaseManager(str(tmp_path / "doclib.db"))
