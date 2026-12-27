@@ -163,7 +163,26 @@ Windows 和 Linux 支持兼容的 Intel、AMD、NVIDIA 集显与独显加速，m
 > - **Windows CUDA 加速**：基础包已支持 NVIDIA、AMD、Intel GPU 加速，日常使用无需额外配置 CUDA。若使用 `mineru[torch]` 或 `mineru[full]` 启用 NVIDIA CUDA 加速，则需额外安装 **CUDA** 和**支持 CUDA 的 GPU 版 PyTorch**。详见 [Windows CUDA 加速指南](https://opendatalab.github.io/MinerU/zh/faq/#windows-cuda-acceleration)。
 > - **Windows + WSL2**：通常建议直接在 Windows 中安装。若需通过 WSL2 使用 vLLM，必须在 **WSL2 环境中安装 `mineru[full]`**。部署前请阅读 [WSL2 部署说明](https://opendatalab.github.io/MinerU/zh/faq/#windows-wsl2)。
 
-[安装指南](https://opendatalab.github.io/MinerU/zh/quick_start/) · [档位与运行环境](https://opendatalab.github.io/MinerU/zh/usage/tiers/) · [SDK 与 API](https://opendatalab.github.io/MinerU/zh/usage/sdk_api/) · [Docker 部署](https://opendatalab.github.io/MinerU/zh/quick_start/docker_deployment/) · [3.x → 4.0 迁移](https://opendatalab.github.io/MinerU/zh/reference/migration_4/) · [完整更新历史](https://opendatalab.github.io/MinerU/zh/reference/changelog/)
+### Python SDK
+
+用 Python 直接解析 PDF、图片和办公文档，无需启动额外服务。下面的示例只需解析一次整份 PDF，就能同时保存 Markdown 和结构化 JSON。
+
+```python
+from pathlib import Path
+
+from mineru import parse
+
+if __name__ == "__main__":
+    result = parse("document.pdf", tier="standard")
+    Path("document.md").write_text(result.markdown(), encoding="utf-8")
+    Path("document.json").write_text(result.to_json(), encoding="utf-8")
+```
+
+异步解析可使用 `parse_async()`，连接自部署的 API 可使用 `MinerUApiParser`。如果需要缓存解析结果、跨文档搜索、监听目录变化或按页阅读，可以用 `DoclibClient` 接入本地文档库。
+
+[Python SDK 使用指南](https://opendatalab.github.io/MinerU/zh/usage/sdk_api/) · [本地文档库 SDK](https://opendatalab.github.io/MinerU/zh/usage/sdk_api/#doclib)
+
+[安装指南](https://opendatalab.github.io/MinerU/zh/quick_start/) · [档位与运行环境](https://opendatalab.github.io/MinerU/zh/usage/tiers/) · [HTTP API](https://opendatalab.github.io/MinerU/zh/usage/http_api/) · [Docker 部署](https://opendatalab.github.io/MinerU/zh/quick_start/docker_deployment/) · [3.x → 4.0 迁移](https://opendatalab.github.io/MinerU/zh/reference/migration_4/) · [完整更新历史](https://opendatalab.github.io/MinerU/zh/reference/changelog/)
 
 > 非 NVIDIA 设备的 Docker 部署方案待更新，期间可参考[旧平台指南](https://opendatalab.github.io/MinerU/zh/usage/compatibility/)。
 
