@@ -98,3 +98,23 @@ Basic PDF OCR groups pages into windows. By default, MinerU can process two wind
 For Apple Silicon, at least 16 GB of unified memory and a direct macOS installation are recommended. The ONNX backend supports compatible Intel, AMD, and NVIDIA GPUs on Windows and Linux. Legacy vendor-accelerator guides apply to [MinerU <4](compatibility.md).
 
 See [extension modules](../quick_start/extension_modules.md) for installation and [Model Source](model_source.md) for downloads and configuration.
+
+## Measured performance on low-spec CPU
+
+The following numbers were measured with MinerU 4.5.6 installed from pip (base install, without `full` or torch) on a machine with roughly 1.5 vCPU and 6 GB of RAM. They are intended as rough expectations for small CPU-only environments, not as a benchmark across hardware.
+
+| Document | Tier | Pages | Total time | Time per page | Peak memory |
+| --- | --- | ---: | ---: | ---: | ---: |
+| demo1 (first run) | `flash` | 13 | 110.9 s | — | 289 MB |
+| demo2 (cached) | `flash` | 6 | 21.3 s | 3.5 s/page | 353 MB |
+| Chinese thesis | `flash` | 97 | 33.0 s | 0.34 s/page | 866 MB |
+| demo1 | `basic` | 13 | 431.8 s | 26.4 s/page | 3.87 GB |
+| demo2 (cached) | `basic` | 6 | 257.5 s | 40.7 s/page | 3.64 GB |
+| Chinese thesis (sample) | `basic` | 8 | 124.4 s | 15.5 s/page | 3.89 GB |
+
+Notes:
+
+- `flash` keeps headings and tables but drops formulas. `basic` restores formulas as LaTeX, and formula recognition dominates its running time.
+- A practical pattern on low-spec CPU is to use `flash` by default and re-run only formula-heavy pages with `basic`, selecting those pages with `-p`.
+- `basic` peaks at roughly 3.9 GB, which does not fit in small containers. `flash` stayed within about 300-900 MB in these runs and fits much more easily.
+- The generated Markdown embeds images as base64, which can inflate the output file size considerably.
