@@ -222,6 +222,29 @@ def _middle_json(pages: list[PageInfo], *, is_full_document: bool = True) -> Mid
     )
 
 
+@pytest.mark.parametrize("send_temperature", [True, False])
+def test_llm_client_temperature_for_both_features(send_temperature: bool) -> None:
+    """默认保留各功能的采样温度，关闭后两个请求都省略该字段。"""
+    config = _llm_config(title=True, table=True, enable_thinking=False)
+    if not send_temperature:
+        config = config.model_copy(update={"send_temperature": False})
+    completions = _FakeCompletions(['{"0": 3}', "[0, 1]"])
+    client = LLMAidedClient(config, client=SimpleNamespace(chat=SimpleNamespace(completions=completions)))
+    title = ParagraphTitleBlock(type=BlockType.PARAGRAPH_TITLE, index=0, content=_inline("Section"), level=2)
+
+    asyncio.run(apply_llm_title_leveling([PageInfo(page_idx=0, blocks=[title])], client))
+    asyncio.run(apply_llm_cross_page_cell_merge(_cross_page_table_pages(), client))
+
+    title_call, table_call = completions.calls
+    if send_temperature:
+        assert title_call["temperature"] == 0.7
+        assert table_call["temperature"] == 0.1
+    else:
+        assert "temperature" not in title_call
+        assert "temperature" not in table_call
+    assert all(call["extra_body"] == {"enable_thinking": False} for call in completions.calls)
+
+
 def test_llm_client_injects_optional_thinking_parameter() -> None:
     """验证显式 enable_thinking 通过 extra_body 发送且返回经过结构校验。"""
     completions = _FakeCompletions(['</think>{"0": 2}'])

@@ -54,10 +54,11 @@ class LLMAidedClient:
         request_params: dict[str, Any] = {
             "model": self._config.model,
             "messages": [{"role": "user", "content": prompt}],
-            "temperature": temperature,
         }
         if self._config.enable_thinking is not None:
             request_params["extra_body"] = {"enable_thinking": self._config.enable_thinking}
+        if self._config.send_temperature:
+            request_params["temperature"] = temperature
 
         # 同一候选的重试复用请求标识，便于关联并发执行的完整请求和原始返回。
         request_id = uuid.uuid4().hex

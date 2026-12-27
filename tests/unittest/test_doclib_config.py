@@ -265,6 +265,7 @@ def test_llm_aided_config_defaults_to_disabled() -> None:
     assert llm_config.base_url == "https://dashscope.aliyuncs.com/compatible-mode/v1"
     assert llm_config.model == "qwen3.8-flash"
     assert llm_config.enable_thinking is None
+    assert llm_config.send_temperature is True
     assert llm_config.max_concurrency == 16
     assert llm_config.allow_partial_title_leveling is False
     assert llm_config.features.title_leveling is False
@@ -281,6 +282,7 @@ llm_aided:
   base_url: https://example.test/v1
   model: test-model
   enable_thinking: false
+  send_temperature: false
   max_concurrency: 24
   allow_partial_title_leveling: true
   features:
@@ -296,6 +298,7 @@ llm_aided:
     assert cfg.llm_aided.base_url == "https://example.test/v1"
     assert cfg.llm_aided.model == "test-model"
     assert cfg.llm_aided.enable_thinking is False
+    assert cfg.llm_aided.send_temperature is False
     assert cfg.llm_aided.max_concurrency == 24
     assert cfg.llm_aided.allow_partial_title_leveling is True
     assert cfg.llm_aided.features.title_leveling is True
@@ -308,6 +311,7 @@ def test_llm_aided_config_supports_environment_overrides(monkeypatch: pytest.Mon
     monkeypatch.setenv(f"{prefix}LLM_AIDED_API_KEY", "env-secret")
     monkeypatch.setenv(f"{prefix}LLM_AIDED_MODEL", "env-model")
     monkeypatch.setenv(f"{prefix}LLM_AIDED_ENABLE_THINKING", "false")
+    monkeypatch.setenv(f"{prefix}LLM_AIDED_SEND_TEMPERATURE", "0")
     monkeypatch.setenv(f"{prefix}LLM_AIDED_MAX_CONCURRENCY", "32")
     monkeypatch.setenv(f"{prefix}LLM_AIDED_ALLOW_PARTIAL_TITLE_LEVELING", "true")
     monkeypatch.setenv(f"{prefix}LLM_AIDED_FEATURES_TITLE_LEVELING", "true")
@@ -319,6 +323,7 @@ def test_llm_aided_config_supports_environment_overrides(monkeypatch: pytest.Mon
     assert cfg.llm_aided.api_key == "env-secret"
     assert cfg.llm_aided.model == "env-model"
     assert cfg.llm_aided.enable_thinking is False
+    assert cfg.llm_aided.send_temperature is False
     assert cfg.llm_aided.max_concurrency == 32
     assert cfg.llm_aided.allow_partial_title_leveling is True
     assert cfg.llm_aided.features.title_leveling is True

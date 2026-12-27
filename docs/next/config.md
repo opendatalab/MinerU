@@ -133,6 +133,7 @@ llm_aided:
   base_url: https://dashscope.aliyuncs.com/compatible-mode/v1
   model: qwen3.8-flash
   enable_thinking: false
+  send_temperature: true
   max_concurrency: 16
   allow_partial_title_leveling: false
   features:
@@ -151,8 +152,11 @@ llm_aided:
 标题分级结果允许 1 到 6，段落标题的 1 会归一为 2，最终严格标题层级范围为 2 到 6。前置
 MinerU VLM 的跨页单元格检测保持关闭。任一功能启用时，`api_key`、`base_url` 和 `model`
 均必须为非空字符串；省略 `enable_thinking` 时不会发送该扩展参数。
+默认情况下，标题分级的 `temperature` 为 `0.7`，跨页表格单元格合并为 `0.1`。
+如果模型仅支持默认温度，设置 `send_temperature: false` 即可让两个功能都省略该参数。
 
 环境变量可覆盖任意强类型字段，例如 `MINERU_LLM_AIDED_API_KEY`、
+`MINERU_LLM_AIDED_SEND_TEMPERATURE`、
 `MINERU_LLM_AIDED_MAX_CONCURRENCY`、
 `MINERU_LLM_AIDED_ALLOW_PARTIAL_TITLE_LEVELING`、
 `MINERU_LLM_AIDED_FEATURES_TITLE_LEVELING` 和
