@@ -131,3 +131,12 @@ llm_aided:
 ## Download troubleshooting
 
 Hugging Face uses `hf_xet` by default. If your network cannot reach Xet CAS, set `HF_HUB_DISABLE_XET=1` before downloading to use regular HTTP, or switch to ModelScope. For offline deployment, download and verify before selecting `local`. See [extension modules](../quick_start/extension_modules.md) for installation combinations.
+### First-run download stalls on the Xet endpoint
+
+On the first run, model downloads from Hugging Face can stall or time out on the Xet endpoint, which makes the first parse look like it is hanging. If that happens, disable Xet and retry:
+
+```bash
+export HF_HUB_DISABLE_XET=1
+```
+
+Then run the same command again. This only changes how Hugging Face downloads the files; it does not change which models are used.
