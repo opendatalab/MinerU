@@ -5678,3 +5678,18 @@ def test_doclib_bbox_precedes_embedded_image(
         assert actual.size == (asset.width, asset.height)
         assert actual.width > 1
         assert min(actual.convert("RGB").getpixel((0, 0))) > 240
+
+
+def test_exclude_rule_pattern_expands_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _run() -> None:
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("USERPROFILE", str(tmp_path))
+        db = DatabaseManager(str(tmp_path / "doclib.db"))
+        await db.initialize()
+        config_svc = ConfigService(db)
+        await config_svc.add_rule("private", "exclude", "~/Private/*")
+        matched = await config_svc.match_rules(str(tmp_path / "Private" / "note.md"), "exclude")
+        await db.close()
+        assert [rule["name"] for rule in matched] == ["private"]
+
+    asyncio.run(_run())
