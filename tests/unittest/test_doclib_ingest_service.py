@@ -18,8 +18,10 @@ from fastapi.testclient import TestClient
 
 from mineru.config import PatchedConfig
 from mineru.doclib import app as doclib_app
+from mineru.doclib.background.ingest import IngestWorkerPool
 from mineru.doclib.core.db import DatabaseManager
 from mineru.doclib.core.fts import FTSManager
+from mineru.doclib.services import ingest_svc
 from mineru.doclib.services.config_svc import ConfigService
 from mineru.doclib.services.ingest_svc import IngestService
 
@@ -86,6 +88,57 @@ def test_initial_parse_failure_rolls_back_file_binding(tmp_path: Path) -> None:
         assert await db.fetchall("SELECT sha256, status FROM parses") == [{"sha256": first["sha256"], "status": "pending"}]
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "failure,error_code",
+    [
+        (PermissionError(13, "File is in use"), "file_permission_denied"),
+        (OSError(22, "Cloud file is unavailable"), "stat_failed"),
+    ],
+)
+def test_refresh_retries_unchanged_file_after_read_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: OSError, error_code: str
+) -> None:
+    """文件被占用或暂不可读后恢复，即使大小和修改时间未变，下次刷新也要重新入库。"""
+
+    async def run() -> None:
+        """通过真实入库工作池重现后台失败、恢复读取和再次领取。"""
+        db = DatabaseManager(str(tmp_path / "doclib.db"))
+        await db.initialize()
+        ingest = IngestService(db, FTSManager(db), ConfigService(db), health=ParseServerHealth())
+        pool = IngestWorkerPool(ingest, num_workers=1, lock_timeout_sec=60)
+        source = tmp_path / "notes.md"
+        source.write_text("quarterly report", encoding="utf-8")
+
+        async def unreadable(_path: str) -> str:
+            """模拟其他程序占用文件或云盘占位文件暂不可读。"""
+            raise failure
+
+        await ingest.refresh_file(str(source))
+        with monkeypatch.context() as patch:
+            patch.setattr(ingest_svc, "compute_sha256", unreadable)
+            task = await pool._acquire_task()
+            assert task is not None
+            with pytest.raises(Exception) as exc_info:
+                await ingest.ingest_file(task["path"])
+            await pool._handle_ingest_error(task, exc_info.value)
+        failed = await db.fetchone("SELECT * FROM files")
+        assert failed is not None and failed["error_code"] == error_code
+        assert await pool._acquire_task() is None
+
+        refreshed = await ingest.refresh_file(str(source))
+        assert refreshed.status == "known"
+        assert refreshed.needs_ingest
+        task = await pool._acquire_task()
+        assert task is not None
+        await ingest.ingest_file(task["path"])
+
+        row = await db.fetchone("SELECT * FROM files")
+        assert row is not None and row["sha256"] is not None
+        assert row["error_code"] is None and row["error_msg"] is None
+
+    asyncio.run(run())
 
 
 def test_by_path_http_reuses_ingested_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -51,6 +51,9 @@ def _now_ms() -> int:
     return int(time.time() * 1000)
 
 
+# 文件被占用、权限不足或存储暂不可读时，内容未变也可能恢复，刷新时需重新入库。
+_RETRYABLE_FILE_ERRORS = frozenset({"file_permission_denied", "stat_failed"})
+
 FileRefreshStatus = Literal["known", "new", "changed", "missing", "deleted", "unreachable", "unsupported", "error"]
 
 
@@ -212,6 +215,12 @@ class IngestService:
                     await self.db.execute(
                         "UPDATE files SET watch_id=?, updated_at=? WHERE id=? AND watch_id IS NULL",
                         (watch_id, now, existing["id"]),
+                    )
+                    existing = cast(FileRow | None, await self.db.fetchone("SELECT * FROM files WHERE id=?", (existing["id"],)))
+                if existing is not None and existing.get("error_code") in _RETRYABLE_FILE_ERRORS:
+                    await self.db.execute(
+                        "UPDATE files SET error_code=NULL, error_msg=NULL, updated_at=? WHERE id=? AND error_code=?",
+                        (now, existing["id"], existing["error_code"]),
                     )
                     existing = cast(FileRow | None, await self.db.fetchone("SELECT * FROM files WHERE id=?", (existing["id"],)))
                 return FileRefreshResult(file=_file_info(existing), status="known")
