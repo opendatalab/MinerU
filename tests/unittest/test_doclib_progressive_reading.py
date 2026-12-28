@@ -142,6 +142,41 @@ def test_non_contiguous_pages_suggest_after_last_requested_page() -> None:
     assert next_request.page_range == "26-35"
 
 
+@pytest.mark.parametrize(
+    "limit,expected_range,cut_inside_page",
+    [
+        (10, "5,20,25", False),
+        (4, "1,5,20,25", True),
+    ],
+)
+def test_truncated_non_contiguous_pages_continue_only_requested_pages(
+    limit: int, expected_range: str, cut_inside_page: bool
+) -> None:
+    """截断后只续读用户选择的剩余页，不能补入跳过的 2-4、6-19 和 21-24 页。"""
+    rendered = _render_progressive_markdown(
+        [_page(0, "page one"), _page(4, "page five"), _page(19, "page twenty"), _page(24, "page twenty-five")],
+        short_id="ab12cd3",
+        tier="standard",
+        after=None,
+        limit=limit,
+        add_markers=False,
+        latex_delimiters=LatexDelimitersConfig(),
+    )
+    next_request = _next_content_request(
+        rendered=rendered,
+        request_page_range="1,5,20,25",
+        after=None,
+        page_count=38,
+        paginated=True,
+    )
+
+    assert rendered.truncated is True
+    assert rendered.cut_inside_page is cut_inside_page
+    assert next_request is not None
+    assert next_request.page_range == expected_range
+    assert next_request.after == (rendered.content_ranges[-1].end if cut_inside_page else None)
+
+
 def test_truncated_false_can_still_have_next_request() -> None:
     rendered = _render_progressive_markdown(
         [_page(index, f"page {index + 1}") for index in range(10)],
