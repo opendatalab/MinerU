@@ -73,6 +73,10 @@ class DatabaseManager:
             for sql in _CREATE_TABLES_SQL:
                 await conn.execute(sql)
 
+            # 首个版本尚未登记说明是新建数据库，默认排除规则只在此时写入。
+            cursor = await conn.execute("SELECT 1 FROM _migrations WHERE version=1")
+            is_new_database = await cursor.fetchone() is None
+
             # ── migrations ──────────────────────────────────────────
             for version in range(1, SCHEMA_VERSION + 1):
                 cursor = await conn.execute("SELECT 1 FROM _migrations WHERE version=?", (version,))
@@ -89,14 +93,14 @@ class DatabaseManager:
             for key, value in CONFIG_DEFAULTS.items():
                 await conn.execute("DELETE FROM config WHERE key=? AND value=?", (key, value))
 
-            now = _now_ms()
-            for name, pattern in DEFAULT_EXCLUDE_RULES:
-                await conn.execute(
-                    "INSERT INTO exclude_rules (name, pattern, priority, created_at, updated_at) "
-                    "SELECT ?, ?, 0, ?, ? "
-                    "WHERE NOT EXISTS (SELECT 1 FROM exclude_rules WHERE pattern=?)",
-                    (name, pattern, now, now, pattern),
-                )
+            # 已有数据库保留用户对默认规则的删除，重启时不重新写入。
+            if is_new_database:
+                now = _now_ms()
+                for name, pattern in DEFAULT_EXCLUDE_RULES:
+                    await conn.execute(
+                        "INSERT INTO exclude_rules (name, pattern, priority, created_at, updated_at) VALUES (?, ?, 0, ?, ?)",
+                        (name, pattern, now, now),
+                    )
 
             await conn.commit()
         except Exception:

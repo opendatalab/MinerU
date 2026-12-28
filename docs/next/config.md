@@ -401,7 +401,7 @@ mineru config parsing-rules add "*/合同/*" --tier standard --remote
 
 ### 8.3 Exclude
 
-Exclude 使用 glob 模式排除路径。默认 exclude 规则由 DB 初始化写入 `exclude_rules` 表，而不是写死在 config KV 中。
+Exclude 使用 glob 模式排除路径。默认 exclude 规则仅在新建数据库时写入 `exclude_rules` 表，而不是写死在 config KV 中；用户删除后，重启服务不会恢复。
 
 默认规则覆盖：
 
