@@ -91,6 +91,47 @@ def test_joint_grid_check_respects_ocr_density() -> None:
     assert first_choice(lines, 3, joint=True) == first_choice(lines, 3)
 
 
+@pytest.mark.parametrize("prepare", [False, True])
+@pytest.mark.parametrize(
+    "joint,transpose,split,text_rows,expected",
+    [
+        (True, False, 386, [50, 250], "L"),
+        (True, True, 386, [50, 250], "L"),
+        (False, False, 386, [50, 250], "U"),  # 未做联合矫正
+        (True, False, 320, [50, 250], "U"),  # 文字之外仍有内部长线
+        (True, True, 386, [50, 388], "U"),  # 边缘线外还有文字
+        (True, False, 386, [50, 90, 250], "U"),  # 原格中有多段文字
+        (True, False, 386, [194, 250], "U"),  # 原结构在 200 处切字，UNet 在 210 处分格
+    ],
+)
+def test_joint_lynx_review_checks_border_lines(
+    prepare: bool, joint: bool, transpose: bool, split: int, text_rows: list[int], expected: str
+) -> None:
+    """外框前的零星墨迹会触发穿线复核，只有逐格对应且缺少内部分隔线时才保留原结构。"""
+    rgb = np.full((400, 400, 3), 255, np.uint8)
+    rgb[200, :140] = rgb[:140, 200] = 0
+    rgb[397, 24] = rgb[split] = 0
+
+    def box(top: int, bottom: int, width: int = 400) -> np.ndarray:
+        """横向和纵向用例使用相同的格子和文字位置。"""
+        points = np.array([[0, top], [width, top], [width, bottom], [0, bottom]])
+        return points[:, ::-1] if transpose else points
+
+    if transpose:
+        rgb = rgb.transpose(1, 0, 2).copy()
+    lynx, wired = Mock(), Mock()
+    lynx.detect.return_value = SimpleNamespace(boxes=np.array([box(0, 200), box(200, 400)]))
+    wired.detect.return_value = (np.array([box(0, 210), box(210, split), box(split, 400)]), None)
+    lynx.render.return_value, wired.render.return_value = "L", "U"
+    ctx = SimpleNamespace(lynx_table_model=lynx, wired_table_model=wired)
+    tokens = [[box(y, y + 10, 16), "A", 1.0] for y in text_rows]
+    prepared = selection.prepare_table_structure(ctx, rgb, joint=joint) if prepare else None
+    assert recognize_table(ctx, rgb, tokens, frozenset(), prepared=prepared, joint=joint) == expected
+    lynx.detect.assert_called_once()
+    wired.detect.assert_called_once()
+    assert lynx.render.call_count + wired.render.call_count == 1
+
+
 def test_padded_frame_does_not_veto_lynx_grid() -> None:
     """复现 demo2 第四页，首行从裁图顶部开始，外框两行像素恰好落在内缩区。"""
     rgb = np.full((247, 608, 3), 255, np.uint8)

@@ -53,6 +53,7 @@ Standard OCR 对明显缩小的宽幅单图，优先从验证过的整页图像�
 
 Basic 在实际执行整页联合矫正后，会检查表格切图的横竖线。规整的全线表仍可首选 UNet，
 网格证据不足时优先使用 LynxTSR。只有横竖线都支持分格且结构存在穿线或切字风险时，才用 UNet 复核。
+如果 LynxTSR 的单元格与文字框一一对应且没有切字，只有表格内部也有分隔线证据，才会采用单元格更多的 UNet 结果。
 未经联合矫正的页面（包括仅做直角旋转的页面）沿用原有选型。
 
 原生 Office、iWork、LaTeX、HTML/MHTML、CSV/TSV、EPUB、OFD 由 DocVortex 解析并记录实际 Flash/txt 元数据。

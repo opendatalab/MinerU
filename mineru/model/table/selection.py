@@ -286,6 +286,27 @@ def choose(first: Route, u: Evidence, lynx: Evidence, count: int) -> Route:
     return "LynxTSR" if text_repaired or blanks_repaired else first
 
 
+def _review_lynx(lynx: Evidence, u: Evidence, lines: LineMap, grid: np.ndarray, boxes: np.ndarray, *, joint: bool) -> Route:
+    """联合矫正后，若原格与文字一一对应且没有切字，新增空格需要内部分隔线支持。"""
+    pick = choose("LynxTSR", u, lynx, len(boxes))
+    if not joint or pick != "UNet" or u.cells <= lynx.cells:
+        return pick
+    if lynx.cut or not (lynx.cells == lynx.occupied == len(boxes)):
+        return pick
+
+    def interior(active: slice, size: int, axis: int) -> slice:
+        """只排除靠近裁图边缘且位于全部文字之外的区域，保留紧邻外框的文字和分隔线。"""
+        positions = boxes[:, :, axis] * lines.scale
+        border = _border_width(size)
+        start = min(border, int(np.floor(positions.min())))
+        stop = max(size - border, int(np.ceil(positions.max())))
+        return slice(max(active.start, start), min(active.stop, stop))
+
+    h, w = lines.horizontal.shape
+    core = replace(lines, inner_rows=interior(lines.inner_rows, h, 1), inner_cols=interior(lines.inner_cols, w, 0))
+    return "LynxTSR" if core.conflict(grid) < LINE_ALERT else pick
+
+
 def _review_unet(u: Evidence, lynx: Evidence, count: int, conflict: float, *, standard_review: bool) -> Route:
     """首选 UNet 时区分文字框冲突与可能漏切行列，避免仅凭一项证据改选。"""
     if conflict > UNET_MAX_CONFLICT:
@@ -405,7 +426,7 @@ def recognize_table(
                 wired = context.wired_table_model.detect(rgb)
                 if wired is not None and accept_unet(wired[0], boxes, *rgb.shape[:2]):
                     other = evidence(wired[0], boxes, lines.scale, lines.conflict(wired[0]))
-                    pick = choose(first, other, primary, len(boxes))
+                    pick = _review_lynx(primary, other, lines, grid, boxes, joint=joint)
     if pick == "UNet" and wired is not None:
         if image_boxes:
             wired = _recover_image_cells(context.wired_table_model, rgb, wired, image_boxes.values(), lines, boxes)
