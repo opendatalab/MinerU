@@ -273,7 +273,7 @@ class ConfigService:
         table = _rule_table(rule_type)
         matched: list[RuleRow] = []
         for rule in rules:
-            if fnmatch.fnmatch(file_path, rule["pattern"]):
+            if fnmatch.fnmatch(file_path, os.path.expanduser(rule["pattern"])):
                 matched.append(rule)
                 await self.db.execute(
                     f"UPDATE {table} SET hit_count=hit_count+1, updated_at=? WHERE id=?",
