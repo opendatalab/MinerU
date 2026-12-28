@@ -23,6 +23,7 @@ mineru-kit parse saved-page.mhtml -o saved-page.md --tier flash
 
 ## Native document inputs
 
+- **WPS Office** accepts modern Writer (`.wps`), Spreadsheets (`.et`) and Presentation (`.dps`) files. Run `mineru-kit parse budget.et -o budget.md --tier flash` directly. Flash selects the matching Office reader from the file content. JSON reports `doc/docx`, `xls/xlsx` or `ppt/pptx` respectively in `metadata.file_suffix`. Use unencrypted, Office-compatible files. Early proprietary formats are unsupported. Some WPS-specific objects may be omitted or appear as preview images.
 - **Apple iWork** accepts modern, unencrypted single files (`.pages`, `.numbers`, `.key`). Save directory packages as single files in iWork first. Pages uses logical pages. Numbers reads stored values and creates a page per visible sheet. Keynote skips hidden slides and retains presenter notes.
 - **LaTeX** accepts a single UTF-8 source file (`.tex` or `.latex`) up to 8 MiB as one logical page. The parser reads sections, math, and simple tables without running TeX, expanding custom macros, or loading external files. Complex structures may remain as source text. LaTeX export generates a new document from the parsed structure.
 - **Word comments** appear as superscript links such as `[C1]` in DOC and DOCX text. Follow a link to the comment and replies at the end of that logical page. Anchored paragraphs and headings support return links. DOCX exports use linked notes that cannot be edited as Word comments.

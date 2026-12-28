@@ -18,7 +18,7 @@ from mineru.errors import InvalidRequestError
 _SAMPLES = Path(__file__).parents[1] / "fixtures/native_documents"
 
 
-@pytest.mark.parametrize("ext", ["tex", "latex", "doc", "docx", "key", "numbers", "pages"])
+@pytest.mark.parametrize("ext", ["tex", "latex", "doc", "docx", "wps", "key", "numbers", "pages"])
 def test_doclib_native_upgrade_and_read(tmp_path: Path, ext: str) -> None:
     """旧 TeX 直接索引下次解析时升级，旧 Word 缓存仅主动重解析后更新，iWork 记录实际页数。"""
 
@@ -31,13 +31,14 @@ def test_doclib_native_upgrade_and_read(tmp_path: Path, ext: str) -> None:
             config = ConfigService(db)
             services = create_parse_services(db, fts, config, str(tmp_path), parse_lock_timeout_sec=60)
             source = tmp_path / f"sample.{ext}"
-            word = ext in {"doc", "docx"}
+            word = ext in {"doc", "docx", "wps"}
             tex = ext in {"tex", "latex"}
             if tex:
                 source.write_text(r"\section{Introduction}Nebula $x^2$", encoding="utf-8")
             else:
                 stem = "review" if word else "sample"
-                source.write_bytes((_SAMPLES / f"{stem}.{ext}").read_bytes())
+                fixture_ext = "doc" if ext == "wps" else ext
+                source.write_bytes((_SAMPLES / f"{stem}.{fixture_ext}").read_bytes())
             row = await services.ingest.ensure_ingested(str(source))
             assert row and row["sha256"]
             sha = row["sha256"]

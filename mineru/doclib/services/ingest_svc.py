@@ -18,6 +18,7 @@ from ...filetypes import (
     PAGE_RANGE_PARSE_EXTENSIONS,
     TEXT_EXTENSIONS,
     TIERED_PARSE_EXTENSIONS,
+    WPS_EXTENSIONS,
     file_type_for_extension,
     is_office_temp_lock_file,
     validate_keynote_file,
@@ -485,7 +486,7 @@ class IngestService:
         if page_count is None:
             if ext in ("doc", "docx", "rtf"):
                 page_count = 1  # reflow docs
-            elif ext in ("ppt", "pptx", "xls", "xlsx"):
+            elif ext in ("ppt", "pptx", "xls", "xlsx") or ext in WPS_EXTENSIONS:
                 page_count = 1  # will be updated by metadata extraction
             elif ext in CSV_EXTENSIONS:
                 page_count = 1

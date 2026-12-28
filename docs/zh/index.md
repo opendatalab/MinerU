@@ -23,6 +23,7 @@ hide:
   <span class="mineru-format-chip">Word (DOC/DOCX)</span>
   <span class="mineru-format-chip">PPT (PPT/PPTX)</span>
   <span class="mineru-format-chip">Excel (XLS/XLSX)</span>
+  <span class="mineru-format-chip">WPS Office (WPS/ET/DPS)</span>
   <span class="mineru-format-chip">Apple iWork</span>
   <span class="mineru-format-chip">LaTeX</span>
   <span class="mineru-format-chip">HTML / MHTML</span>
@@ -98,7 +99,7 @@ hide:
 
 -   :material-file-multiple-outline:{ .lg .middle } **多格式原生解析**
 
-    DocVortex 在本地原生解析 DOC/DOCX、PPT/PPTX、XLS/XLSX、RTF、ODT/ODS/ODP、Pages、Numbers、Keynote、LaTeX、EPUB、OFD、HTML/MHTML、CSV/TSV。
+    DocVortex 在本地原生解析 DOC/DOCX、PPT/PPTX、XLS/XLSX、WPS/ET/DPS、RTF、ODT/ODS/ODP、Pages、Numbers、Keynote、LaTeX、EPUB、OFD、HTML/MHTML、CSV/TSV。
 
     :octicons-arrow-right-24: [用 Flash 转换文件](quick_start/index.md)
 

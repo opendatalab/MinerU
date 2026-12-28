@@ -23,6 +23,7 @@ mineru-kit parse saved-page.mhtml -o saved-page.md --tier flash
 
 ## 原生文档的输入范围
 
+- **WPS Office** 支持现代 WPS 文字（`.wps`）、表格（`.et`）和演示（`.dps`）。可直接用 `mineru-kit parse 预算.et -o 预算.md --tier flash` 解析。Flash 按文件内容复用对应的 Office 解析器，JSON 的 `metadata.file_suffix` 分别为 `doc/docx`、`xls/xlsx`、`ppt/pptx`。支持未加密的兼容文档，早期私有格式不在支持范围内。部分专有对象可能省略或仅保留预览图。
 - **Apple iWork** 支持未加密的现代单文件文档（`.pages`、`.numbers`、`.key`）。目录包请先在 iWork 中另存为单文件。Pages 按逻辑内容分页，Numbers 按可见工作表分页并读取已保存的值，Keynote 跳过隐藏幻灯片并保留演讲者备注。
 - **LaTeX** 支持不超过 8 MiB 的 UTF-8 单文件源码（`.tex`、`.latex`），每份文件生成一个逻辑页。解析保留章节、公式和简单表格，不运行 TeX、不展开自定义宏、不加载外部文件。复杂结构可能保留为源码。导出 LaTeX 会根据解析结果生成新文档。
 - **Word 批注** 在 DOC/DOCX 正文中显示为 `[C1]` 等上标链接，点击可查看本页末尾的批注和回复。有锚点的段落和标题支持回跳。导出的 DOCX 将批注保留为链接脚注，无法作为 Word 批注继续编辑。

@@ -44,7 +44,7 @@ After uploading a single-file iWork document or LaTeX source, preview it on the 
 
 Before sharing, check for Keynote presenter notes and Word comments, including authors and resolved comments.
 
-Preview DOC/DOCX, PPT/PPTX, XLS/XLSX, ODT, ODS, ODP and RTF files, and switch sheets in workbooks. The WebUI includes the Office reader and the assets for Markdown equations, code highlighting and flowcharts. These previews work without a CDN. Complex layouts and symbols in legacy Office files may differ from the original.
+Preview DOC/DOCX, PPT/PPTX, XLS/XLSX, [modern WPS Office](tiers.md#native-document-inputs) (WPS/ET/DPS), ODT, ODS, ODP and RTF files, and switch sheets in workbooks. The WebUI includes the Office reader and the assets for Markdown equations, code highlighting and flowcharts. These previews work without a CDN. Complex layouts and symbols in legacy Office files may differ from the original. You can still submit a workbook for parsing if a large sheet exceeds the browser preview limit.
 
 Open the **Markdown** tab to review the formatted result. Use **Contents** to jump to a heading. For PDFs and images, click a region in the source to highlight its parsed content. Click a paragraph, heading, formula, or figure with a source location to return to that region. For a paragraph or table merged across pages, use **Source page** to switch between its source pages.
 

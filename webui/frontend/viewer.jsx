@@ -4,7 +4,17 @@ import "@exav/viewer/styles.css";
 import { doc, docx, keynote, numbers, odp, ods, odt, ppt, pptx, rtf, xls, xlsx } from "@exav/viewer/office";
 import { ViewerBody, ViewerProvider, builtinTranslate } from "@exav/viewer/react";
 
-const plugins = [docx(), xlsx(), pptx(), doc(), xls(), ppt(), odt(), ods(), odp(), rtf(), numbers(), keynote()];
+// OLE 预览按扩展名选阅读器，OOXML 仍由包内容判型。保留用户上传的原始文件名。
+function withWpsExtension(plugin, extension) {
+    const match = { ...plugin.match, extensions: [...plugin.match.extensions, extension] };
+    return { ...plugin, match };
+}
+
+const plugins = [
+    docx(), xlsx(), pptx(),
+    withWpsExtension(doc(), ".wps"), withWpsExtension(xls(), ".et"), withWpsExtension(ppt(), ".dps"),
+    odt(), ods(), odp(), rtf(), numbers(), keynote(),
+];
 const root = document.getElementById("viewer");
 const i18n = window.parent.__mineruI18n;
 const fallback = builtinTranslate("en");

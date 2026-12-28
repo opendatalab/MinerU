@@ -17,14 +17,49 @@ from mineru.filetypes import (
     OFFICE_EXTENSIONS,
     TEXT_EXTENSIONS,
     TEXT_FILE_TYPES,
+    batch_effective_parse_tier,
     file_type_for_extension,
+    is_office_temp_lock_file,
     mime_type_for_extension,
 )
+from mineru.kit.batch_parse import validate_parse_input
 from mineru.kit.common import expand_input_paths
 from mineru.parser import MinerUApiParser, ParseResult, parse, parse_async
 from mineru.render import render_content_list, render_content_list_v2
 
 _SAMPLES = Path(__file__).parents[1] / "fixtures/native_documents"
+
+
+@pytest.mark.parametrize("ext,suffix", [("wps", "doc"), ("et", "xlsx"), ("dps", "pptx")])
+def test_wps_office_flash_input(tmp_path: Path, ext: str, suffix: str) -> None:
+    """目录发现、上传校验和 Flash 解析接受 WPS 原名，结果保留实际的 Office 格式。"""
+    source = tmp_path / f"报告.{ext.upper()}"
+    if ext == "et":
+        from openpyxl import Workbook
+
+        workbook = Workbook()
+        workbook.active.append(["季度", "收入"])
+        workbook.active.append(["一季度", 120])
+        workbook.save(source)
+    elif ext == "wps":
+        source.write_bytes((_SAMPLES / "review.doc").read_bytes())
+    else:
+        source.write_bytes((_SAMPLES.parent / "pr5389/table-links.pptx").read_bytes())
+
+    assert ext in OFFICE_EXTENSIONS & FLASH_ONLY_PARSE_EXTENSIONS & DISCOVERABLE_EXTENSIONS
+    assert file_type_for_extension(source) == ext
+    assert mime_type_for_extension(source) == f"application/wps-office.{ext}"
+    assert batch_effective_parse_tier("standard", source) == "flash"
+    assert is_office_temp_lock_file(f"~$报告.{ext}")
+    assert expand_input_paths([str(tmp_path)]) == [source]
+    validate_parse_input(source)
+    result = parse(source, tier="flash")
+    assert result.middle_json.metadata.file_suffix == suffix
+    assert result.middle_json.extensions["mineru"]["tier"] == "flash"
+    assert result.markdown().strip()
+    with pytest.raises(InvalidRequestError) as exc:
+        parse(source, page_range="1")
+    assert exc.value.code == "page_range_invalid"
 
 
 @pytest.mark.parametrize(
