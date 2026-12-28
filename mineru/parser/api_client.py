@@ -1048,6 +1048,7 @@ _IMAGE_DATA_URI_SUBTYPES: dict[str, str] = {
     "gif": "gif",
     "webp": "webp",
     "bmp": "bmp",
+    "tif": "tiff",
     "tiff": "tiff",
     "svg": "svg+xml",
 }
