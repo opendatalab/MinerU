@@ -347,7 +347,10 @@ parsing-rules 用于按路径规则指定自动解析策略。
 ```bash
 mineru config parsing-rules add "*/论文/*" --tier basic --pages all
 mineru config parsing-rules add "*/合同/*" --tier standard --remote
+mineru config parsing-rules add "~/Documents/*" --tier basic
 ```
+
+parsing-rules 和 exclude-rules 的规则与文件的完整绝对路径匹配。规则开头的 `~/` 表示 doclib server 所属用户的主目录。
 
 parsing-rule 的 `tier` 和 `remote` 适用于 PDF 和 image，但 `page_range` 只适用于 PDF。image 忽略 page_range 并整文件解析；EPUB、Office、HTML、MHTML、CSV 和 TSV 命中规则时忽略 tier、page_range 和 remote，按 `flash` 整本解析，并且 parse row 记录为 `flash`；其它 text 只入库和索引，不创建 parse row。
 

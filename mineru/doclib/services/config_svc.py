@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fnmatch
+import glob
 import hashlib
 import os
 import time
@@ -273,7 +274,7 @@ class ConfigService:
         table = _rule_table(rule_type)
         matched: list[RuleRow] = []
         for rule in rules:
-            if fnmatch.fnmatch(file_path, rule["pattern"]):
+            if fnmatch.fnmatch(file_path, _expand_home_pattern(rule["pattern"])):
                 matched.append(rule)
                 await self.db.execute(
                     f"UPDATE {table} SET hit_count=hit_count+1, updated_at=? WHERE id=?",
@@ -286,6 +287,13 @@ class ConfigService:
     async def is_path_excluded(self, file_path: str) -> bool:
         matched = await self.match_rules(file_path, RULE_TYPE_EXCLUDE)
         return len(matched) > 0
+
+
+def _expand_home_pattern(pattern: str) -> str:
+    """将规则开头的 ~/ 展开为用户主目录；主目录按普通文本匹配，其他 ~ 保持原样。"""
+    if pattern.startswith("~") and pattern[1:2] in {"/", os.sep}:
+        return glob.escape(os.path.expanduser("~")) + pattern[1:]
+    return pattern
 
 
 def _rule_table(rule_type: RuleType) -> str:
