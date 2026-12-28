@@ -9,6 +9,11 @@ import re
 _ARRAY = re.compile(r"\\begin\{array\}\s*\{[lcr |]+\}")
 _PERIOD = re.compile(r"([^\\&\n]{1,24}?)\1{9,}")
 _WINDOW = 512
+# \text 参数内的脚标，只接受简单内容和一层嵌套分组。
+_TEXT_SCRIPT = r"[_^]\s*\{(?:[^{}$\\]|\\[A-Za-z]|\{[^{}$\\]*\})*\}"
+# 先消耗成对的换行反斜线。参数含命令、重音、内嵌公式或无花括号的脚标时不匹配，保持原样。
+_TEXT_WITH_SCRIPT = re.compile(rf"\\\\|\\text\s*\{{((?:[^{{}}$\\_^]|\\[^A-Za-z()\[\]\\]|{_TEXT_SCRIPT})*)\}}")
+_SCRIPTED_BASE = re.compile(rf"((?<![A-Za-z])[A-Za-z]+|(?<![0-9])[0-9]+|\\.|\S)?((?:{_TEXT_SCRIPT})+)")
 
 
 def recover_repeated_array(content: str) -> str | None:
@@ -42,3 +47,29 @@ def recover_repeated_array(content: str) -> str | None:
             return None
         return prefix + r" \end{array}"
     return None
+
+
+def move_text_scripts_to_math(content: str) -> str:
+    r"""把 \text{} 内的上下标移到数学模式，例如 \text{of 2^{14}} 转为 {\text{of }2^{14}}。"""
+
+    def _text(value: str) -> str:
+        """非空片段保留为正体文本，包括两侧空格。"""
+        return rf"\text{{{value}}}" if value else ""
+
+    def _split(match: re.Match[str]) -> str:
+        """按带脚标的底符拆分单个文本参数，并用分组保持其原有的单参数边界。"""
+        argument = match[1]
+        if argument is None or not _SCRIPTED_BASE.search(argument):
+            return match[0]
+        parts: list[str] = []
+        cursor = 0
+        for scripted in _SCRIPTED_BASE.finditer(argument):
+            base = scripted[1] or ""
+            parts.append(_text(argument[cursor : scripted.start()]))
+            parts.append((base if base.isdecimal() else _text(base)) or "{}")
+            parts.append(scripted[2])
+            cursor = scripted.end()
+        parts.append(_text(argument[cursor:]))
+        return "{" + "".join(parts) + "}"
+
+    return _TEXT_WITH_SCRIPT.sub(_split, content)

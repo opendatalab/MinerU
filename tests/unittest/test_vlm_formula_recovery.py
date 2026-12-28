@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 
 from mineru.backend.analysis.pdf.layout import _convert_vlm_results_to_model_list
-from mineru.model.vlm.formula import recover_repeated_array
+from mineru.model.vlm.formula import move_text_scripts_to_math, recover_repeated_array
 
 _PREFIX = r"\begin{array} { r l } a & = b \\ c & = d"
 _LOOP = _PREFIX + r" \\ & x" + " . " * 70 + " [ " * 70 + " C _" * 60
@@ -48,6 +48,56 @@ def test_vlm_equation_recovers_only_complete_rows() -> None:
 def test_ambiguous_formula_is_untouched(text: str) -> None:
     """闭合、重复排版、多行矩阵、无可信行和歧义前缀都不能截断。"""
     assert recover_repeated_array(text) is None
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            r"\text {Output (\% of 2^{14} counts)} = \frac{80\%}{P_{\text{max.}}}",
+            r"{\text{Output (\% of }2^{14}\text{ counts)}} = \frac{80\%}{P_{\text{max.}}}",
+        ),
+        (r"\text{area in mm^{2}}", r"{\text{area in }\text{mm}^{2}}"),
+        (r"\text{V_{CC}^{+} and V_{EE}}", r"{\text{V}_{CC}^{+}\text{ and }\text{V}_{EE}}"),
+        (r"\text{at P_{\text{max}}}", r"{\text{at }\text{P}_{\text{max}}}"),
+        (r"\text{of ^{14}C}", r"{\text{of }{}^{14}\text{C}}"),
+        # 原参数仍是单个分组，外层脚标不与参数内的脚标冲突。
+        (r"x_\text{10^{2}}^{3}", r"x_{10^{2}}^{3}"),
+        (r"a \\\text{10^{2} counts}", r"a \\{10^{2}\text{ counts}}"),
+    ],
+)
+def test_text_scripts_move_to_math_mode(source: str, expected: str) -> None:
+    """文本参数中的上下标改用数学模式，文字与空格保留，重复处理结果不变。"""
+    assert move_text_scripts_to_math(source) == expected
+    assert move_text_scripts_to_math(expected) == expected
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        r"\text{Pressure}_{\text{applied}} + \text{ counts}^{2}",
+        r"\text{file\_name and 5\%}",
+        r"\text{r\^{o}le}",
+        r"\text{of $2^{14}$ counts}",
+        r"\text{of \(2^{14}\) counts}",
+        r"\text{a_b and 2^{14}}",
+        r"\text{\textbf{x} 2^{14}}",
+        r"\text{unclosed 2^{14}",
+        r"\mathrm{m^{2}} + \textstyle{x^{2}}",
+        r"a \\text{2^{14}}",
+    ],
+)
+def test_valid_or_ambiguous_text_is_untouched(source: str) -> None:
+    """合法文本、重音、内嵌公式和无法确定边界的参数保持原样。"""
+    assert move_text_scripts_to_math(source) == source
+
+
+def test_vlm_text_script_repair_is_limited_to_equations() -> None:
+    """只修复行间公式块，正文与表格内容不变。"""
+    blocks = [{"type": kind, "content": r"\[\text{2^{14} counts}\]"} for kind in ("equation", "text", "table")]
+    result = _convert_vlm_results_to_model_list([blocks])[0]
+    assert result[0]["content"] == r"\[{2^{14}\text{ counts}}\]"
+    assert result[1:] == blocks[1:]
 
 
 class _Delta:
