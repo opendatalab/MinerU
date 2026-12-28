@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        [使用文档](https://opendatalab.github.io/MinerU/zh/) · [交流讨论](https://github.com/opendatalab/MinerU/discussions) · [AI 助手（可选）](https://deepwiki.com/opendatalab/MinerU)
+        [使用文档](https://opendatalab.github.io/MinerU/zh/) · [贡献指南](https://github.com/opendatalab/MinerU/blob/master/CONTRIBUTING_zh-CN.md) · [交流讨论](https://github.com/opendatalab/MinerU/discussions) · [AI 助手（可选）](https://deepwiki.com/opendatalab/MinerU)
 
   - type: checkboxes
     id: precheck
@@ -14,6 +14,10 @@ body:
       label: 提交前确认
       options:
         - label: 我已搜索现有 [Issues](https://github.com/opendatalab/MinerU/issues) 和 [Discussions](https://github.com/opendatalab/MinerU/discussions)，未找到相同问题。
+          required: true
+        - label: 我已附带能够复现问题的样例文件（解析/文档类问题请附原始文件或仍能复现的最小脱敏/裁剪样例；纯安装、构建或非文档类问题请提供完整最小命令与报错输出）。
+          required: true
+        - label: 若使用了 AI 或 AI Agent 辅助排查，我已亲自在真实场景下复现并验证该问题，并知悉低质量的 AI 批量提交可能会在不通知的情况下被关闭全部提交并禁止后续提交。
           required: true
 
   - type: textarea
@@ -30,8 +34,8 @@ body:
   - type: markdown
     attributes:
       value: |
-        解析问题请附原始文件，并注明问题页码或区域；也可提供仍能复现问题的最小脱敏样例。
-        安装或构建问题只需提供完整命令和输出，无需文档样例。
+        **样例文件要求**：解析或文档处理类问题**必须**附带能够复现问题的样例文件（原始文档，或仍能复现的最小脱敏/裁剪真实样例），并注明问题页码或区域；缺少可复现样例的 Issue 可能会被直接关闭。
+        纯安装、构建或与具体文档无关的问题，请提供完整最小命令、配置和报错输出。
 
   - type: textarea
     id: reproduce
