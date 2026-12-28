@@ -14,9 +14,7 @@
     font-size: 13px;
     font-weight: 550;
 }
-.native-preview header > button:first-child, .native-preview .zoom { margin-left: auto; }
-.native-preview header div:not([hidden]) { display: flex; gap: 3px; }
-.native-preview header span { color: #626e80; font-weight: 400; font-size: 12px; }
+.native-preview .zoom { display: flex; gap: 3px; margin-left: auto; }
 .native-preview header button {
     border: 1px solid #dce2eb;
     border-radius: 6px;
@@ -27,7 +25,7 @@
     min-width: 32px;
     cursor: pointer;
 }
-.native-preview header button:hover, .native-preview header button[aria-pressed=true] {
+.native-preview header button:hover {
     background: #eff6ff;
     color: #175cca;
     border-color: #bad4fc;
@@ -45,10 +43,10 @@
     padding: 14px;
     font: 13px/1.7 ui-monospace, Menlo, Consolas, monospace;
     tab-size: 4;
-    white-space: pre;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
 }
 .tex-source code { font: inherit; }
-.tex-source.wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
 .tex-source .comment { color: #677787; }
 .tex-source .function { color: #155edc; }
 .tex-source .equation, .tex-source .equation-command { color: #7d3fbb; }
@@ -67,5 +65,4 @@
     user-select: none;
 }
 .tex-source .line-numbers-rows > span { display: block; padding-right: .65em; }
-.tex-source:not(.wrap) .line-numbers-rows > span { height: auto !important; }
 .tex-source .line-numbers-rows > span::before { counter-increment: line; content: counter(line); }

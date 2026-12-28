@@ -45,9 +45,9 @@ from .epub_preview import register_epub_preview_resources
 from .i18n import MESSAGES, localized_text, preview_placeholder, translations
 from .lifecycle import with_setup_loop
 from .page_range import validate_max_pages
-from .pages_preview import use_pages_preview
 from .pdf_preview import pdf_preview_js, register_pdf_preview_resources
 from .preview_assets import preview_assets_route
+from .quicklook_preview import use_quicklook_preview
 from .source_preview import prepare_source_preview
 from .status import (
     DEFAULT_STATUS as _DEFAULT_STATUS,
@@ -194,7 +194,7 @@ _KIT_MENU_CSS = """
 }
 .mineru-kit-pdf-preview .html-container, .mineru-kit-pdf-preview .prose,
 .mineru-kit-source-preview .html-container, .mineru-kit-source-preview .prose { height: 100%; padding: 0 !important; }
-.mineru-kit-pdf-preview:not(:has(.mineru-pdf-frame, [role="alert"], [role="status"])) { display: none !important; }
+.mineru-kit-pdf-preview:not(:has(.mineru-pdf-host > *)) { display: none !important; }
 /* HTML 源预览用固定 viewport 裁剪逻辑舞台。缩放舞台而不是 iframe 本体，
    避免 Safari/WebKit 在 transform iframe 时把子文档绘制层裁成局部区域。 */
 .mineru-source-viewport {
@@ -781,9 +781,9 @@ def build_gradio_app(
                 return ""
             session = getattr(request, "session_hash", "") or ""
             receipt = {"id": source_id, "path": file_path or "", "pdf": None, "error": ""}
-            pages = bool(file_path and use_pages_preview(Path(file_path)))
+            quicklook = use_quicklook_preview(_file_suffix(file_path))
             try:
-                if not file_path or (not pages and _file_suffix(file_path) not in PDF_EXTENSIONS | IMAGE_EXTENSIONS):
+                if not file_path or (not quicklook and not _is_pdf_or_image(file_path)):
                     await conversion_service.sources.retire(session, revision=revision)
                 else:
                     prepared = await conversion_service.sources.prepare(session, Path(file_path), source_id, revision)
@@ -798,17 +798,19 @@ def build_gradio_app(
                             "orig_name": prepared.preview_pdf_path.name,
                         }
             except Exception as exc:
-                # Pages 的准备文件只用于预览，失败不改变原件的转换就绪状态。
-                if not pages:
+                # 快速查看只用于预览，失败不改变原件的转换就绪状态。
+                if not quicklook:
                     receipt["error"] = str(exc)
             return json.dumps(receipt, ensure_ascii=False)
 
         prepare_uploaded_source.__annotations__["request"] = gr.Request
+        # 按部署主机决定是否等待 Keynote 快速查看，其他平台直接加载幻灯片。
+        keynote_quicklook = json.dumps(use_quicklook_preview("key"))
         prepare_input = input_file.change(
             fn=None,
             inputs=input_file,
             outputs=[source_preparation_ticket, source_ready],
-            js=f"file => [({pdf_preview_js('prepare')})(file), window.__mineruPdfPreview.readyPath]",
+            js=f"file => [({pdf_preview_js('prepare')})(file, {keynote_quicklook}), window.__mineruPdfPreview.readyPath]",
             **private_event_kwargs,
         )
         prepare_input.then(

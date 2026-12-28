@@ -34,29 +34,25 @@ async function showDocument() {
     if (source.origin !== location.origin || !source.pathname.startsWith(prefix)) throw new Error("Invalid Office preview URL");
     const name = decodeURIComponent(source.pathname.split("/").pop());
     const suffix = name.split(".").pop().toLowerCase();
-    // 浏览器仅在需要显示内容时读取原件，预览封面不下载整个包。
+    // Pages 首页只用内嵌图，无需下载整个包。
     async function loadBlob() {
         const response = await fetch(source, { mode: "same-origin", redirect: "error" });
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         return response.blob();
     }
-    // Keynote 和已有 Office 文件共用只读引擎。
-    async function openOffice(target) {
-        const blob = await loadBlob();
-        const file = { id: name, name, type: blob.type, source: { blob } };
-        target.removeAttribute("role");
-        target.replaceChildren();
-        createRoot(target).render(
-            <ViewerProvider plugins={plugins} translate={translate}>
-                <ViewerBody file={file} />
-            </ViewerProvider>
-        );
-    }
-    if (["pages", "key", "tex", "latex"].includes(suffix)) {
+    if (["pages", "tex", "latex"].includes(suffix)) {
         const { showNative } = await import("./native-preview.js");
-        return showNative(root, suffix, i18n.text, loadBlob, openOffice);
+        return showNative(root, suffix, i18n.text, loadBlob);
     }
-    return openOffice(root);
+    const blob = await loadBlob();
+    const file = { id: name, name, type: blob.type, source: { blob } };
+    root.removeAttribute("role");
+    root.replaceChildren();
+    createRoot(root).render(
+        <ViewerProvider plugins={plugins} translate={translate}>
+            <ViewerBody file={file} />
+        </ViewerProvider>
+    );
 }
 
 root.textContent = translate("loading");

@@ -365,14 +365,13 @@ def _native_preview(path: Path, suffix: str) -> dict[str, str]:
     if guess_suffix_by_path(path) != suffix:
         return {"html": preview_placeholder("keynote_only" if suffix == "key" else "office_error_office")}
     cover = ""
-    if suffix in {"pages", "key"}:
+    if suffix == "pages":
         try:
             cover = _iwork_cover(path)
         except Exception:
-            # 内嵌封面损坏时，Keynote 仍可使用幻灯片阅读器。
-            logger.debug("Embedded iWork preview unavailable for '{}'", suffix)
-    if suffix == "pages" and not cover:
-        return {"html": preview_placeholder("pages_preview_missing")}
+            logger.debug("Embedded Pages preview unavailable")
+        if not cover:
+            return {"html": preview_placeholder("pages_preview_missing")}
     return {"kind": "native", "cover": cover}
 
 

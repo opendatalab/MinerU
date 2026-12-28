@@ -39,8 +39,8 @@ After uploading a single-file iWork document or LaTeX source, preview it on the 
 
 - **Pages** uses Quick Look when the WebUI server runs on macOS. You can browse and zoom the full document. Pagination, tables and images may differ from the original. Other platforms and failed previews fall back to the embedded first page. You can convert the original even if no preview is available.
 - **Numbers** lets you switch sheets. Tables from the same sheet may appear on separate tabs.
-- **Keynote** shows the cover when available. Select **Slides (approximate)** to browse the presentation. Images may be missing and the layout may differ from the original. The preview may show hidden slides, which the parser skips.
-- **LaTeX** shows the `.tex` or `.latex` source with line wrapping and copying. Larger files open without highlighting or line numbers. The preview never compiles TeX or loads referenced files.
+- **Keynote** uses Quick Look to generate a PDF you can browse and zoom when the WebUI server runs on macOS. On other platforms or if the PDF preview fails, the browser opens the slide viewer, which may show hidden slides. Conversion always reads the original `.key` file and skips hidden slides.
+- **LaTeX** shows the `.tex` or `.latex` source and automatically wraps long lines. Larger files open without highlighting or line numbers. The preview never compiles TeX or loads referenced files.
 
 Before sharing, check for Keynote presenter notes and Word comments, including authors and resolved comments.
 

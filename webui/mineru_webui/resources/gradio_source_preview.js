@@ -162,9 +162,10 @@
         const url = new URL(viewerUrl);
         if (native) {
             url.search = new URLSearchParams({file: source, document: receipt.id});
-            // 封面只交给当前 iframe，不把图片写入 URL 或浏览历史。
+            // 被快速查看隐藏的 Keynote 阅读器在回退时才加载，Pages 首页图不进入 URL。
+            const loading = /\.key$/i.test(window[fileKey].path) ? 'loading="lazy" ' : "";
             return `<iframe class="mineru-native-frame" title="${escapeHtml(text("source_preview", "Source preview"))}" ` +
-                `data-cover="${escapeHtml(receipt.cover || "")}" src="${escapeHtml(url.href)}" ` +
+                `${loading}data-cover="${escapeHtml(receipt.cover || "")}" src="${escapeHtml(url.href)}" ` +
                 'sandbox="allow-scripts allow-same-origin" allowfullscreen referrerpolicy="no-referrer"></iframe>';
         }
         const params = new URLSearchParams({

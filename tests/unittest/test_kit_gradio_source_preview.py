@@ -490,7 +490,7 @@ def _native_receipt(source: Path) -> dict:
 
 @pytest.mark.parametrize("suffix", ["pages", "key", "numbers"])
 def test_iwork_uses_verified_container_and_optional_cover(tmp_path: Path, suffix: str) -> None:
-    """真实 iWork 容器没有内嵌图时仍可切表或翻页，Pages 只显示提示。"""
+    """仅 Pages 使用内嵌首页，Keynote 和 Numbers 始终直接打开阅读器。"""
     fixture = Path(__file__).parents[1] / "fixtures/native_documents" / f"sample.{suffix}"
     source = tmp_path / f"示例.{suffix.upper()}"
     source.write_bytes(fixture.read_bytes())
@@ -506,7 +506,7 @@ def test_iwork_uses_verified_container_and_optional_cover(tmp_path: Path, suffix
         package.writestr("preview.jpg", image.getvalue())
     receipt = _native_receipt(source)
     assert receipt["id"] == 7 and receipt["kind"] == "native"
-    assert base64.b64decode(receipt["cover"]) == (b"" if suffix == "numbers" else image.getvalue())
+    assert base64.b64decode(receipt["cover"]) == (image.getvalue() if suffix == "pages" else b"")
 
 
 def test_keynote_preview_rejects_other_containers_and_ignores_broken_cover(tmp_path: Path) -> None:

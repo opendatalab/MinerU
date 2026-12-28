@@ -17,7 +17,7 @@ from mineru.parser.pagination import prepare_image_for_mineru, prepare_pdf_for_m
 from mineru.utils.atomic_file import atomic_output_path
 
 from .conversion import await_task_completion, run_sync_output
-from .pages_preview import build_pages_preview
+from .quicklook_preview import build_quicklook_preview, use_quicklook_preview
 
 if TYPE_CHECKING:
     from .document_io import GradioDocumentIO
@@ -91,9 +91,9 @@ def prepare_source(path: Path, *, source_id: str, output_root: Path) -> Prepared
         preview = None
         output_page_count = None
         parse_path = source
-        if suffix == "pages":
-            # 预览使用上传租期，转换始终读取原始 Pages 文件。
-            preview = build_pages_preview(source)
+        if use_quicklook_preview(suffix):
+            # 快速查看的 PDF 随上传租期回收，转换始终读取原始 iWork 文件。
+            preview = build_quicklook_preview(source)
         elif suffix in IMAGE_EXTENSIONS or suffix in PDF_EXTENSIONS:
             if suffix in IMAGE_EXTENSIONS:
                 prepared = prepare_image_for_mineru(source.read_bytes())
