@@ -31,6 +31,8 @@ from ..types import (
     FILE_STATUS_ACTIVE,
     FILE_STATUS_DELETED,
     FILE_STATUS_UNREACHABLE,
+    PARSE_STATUS_DONE,
+    PARSE_STATUS_PARSING,
     PARSE_STATUS_PENDING,
     RULE_TYPE_PARSING_RULE,
     WATCH_STATUS_UNREACHABLE,
@@ -565,15 +567,22 @@ class IngestService:
         created = False
 
         async def bind_and_enqueue(conn: aiosqlite.Connection) -> None:
-            """只有首次绑定哈希的调用负责入队；入队失败时一并回滚绑定，允许后续重试。"""
+            """只有首次绑定哈希且内容尚无有效解析时才入队；入队失败时一并回滚绑定，允许后续重试。"""
             nonlocal created
             bound = await conn.execute(
                 "UPDATE files SET sha256=?, locked_at=NULL, updated_at=? WHERE path=? AND sha256 IS NOT ?",
                 (sha256, now, path, sha256),
             )
-            created = bound.rowcount > 0
-            if not created:
+            if bound.rowcount == 0:
                 return
+            # 仅修改时间变化或删除后恢复的文件内容不变，沿用已有解析，不重复入队或上传。
+            existing_parse = await conn.execute(
+                "SELECT 1 FROM parses WHERE sha256=? AND status IN (?, ?, ?) LIMIT 1",
+                (sha256, PARSE_STATUS_PENDING, PARSE_STATUS_PARSING, PARSE_STATUS_DONE),
+            )
+            if await existing_parse.fetchone() is not None:
+                return
+            created = True
             await conn.execute(
                 "INSERT INTO parses (sha256, tier, page_range, status, privacy, priority, created_at, updated_at) "
                 "VALUES (?, ?, ?, ?, ?, 0, ?, ?)",

@@ -10,6 +10,7 @@ from mineru.doclib.services.parse_queue_svc import ParseQueueService
 from mineru.doclib.services.parse_execution_svc import ParseExecutionService
 
 import asyncio
+import os
 import sqlite3
 from pathlib import Path
 
@@ -84,6 +85,61 @@ def test_initial_parse_failure_rolls_back_file_binding(tmp_path: Path) -> None:
         assert first and first["sha256"]
         assert all(row and row["sha256"] == first["sha256"] for row in rows)
         assert await db.fetchall("SELECT sha256, status FROM parses") == [{"sha256": first["sha256"], "status": "pending"}]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("status", ["pending", "parsing", "done"])
+@pytest.mark.parametrize("change", ["touched", "restored"])
+def test_unchanged_content_keeps_existing_parse(tmp_path: Path, status: str, change: str) -> None:
+    """仅修改时间变化或删除后恢复的文件沿用已有解析，不重复入队。"""
+
+    async def scenario() -> None:
+        """使用真实文件和 SQLite 重新入库内容不变的文件。"""
+        db = DatabaseManager(str(tmp_path / "library.sqlite"))
+        await db.initialize()
+        ingest = IngestService(db, FTSManager(db), ConfigService(db), health=ParseServerHealth())
+        path = tmp_path / "source.html"
+        path.write_text("<html><body>Same content</body></html>", encoding="utf-8")
+        first = await ingest.ensure_ingested(str(path))
+        assert first and first["sha256"]
+        await db.execute("UPDATE parses SET status=?", (status,))
+        before = await db.fetchall("SELECT * FROM parses")
+
+        if change == "restored":
+            content = path.read_bytes()
+            path.unlink()
+            assert (await ingest.refresh_file(str(path))).status == "deleted"
+            path.write_bytes(content)
+        os.utime(path, ns=(path.stat().st_atime_ns, path.stat().st_mtime_ns + 5_000_000_000))
+        refreshed = await ingest.refresh_file(str(path), ensure_ingested=True)
+
+        assert refreshed.status == "changed"
+        assert refreshed.file and refreshed.file.sha256 == first["sha256"]
+        assert await db.fetchall("SELECT * FROM parses") == before
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("status", ["failed", "superseded"])
+def test_touched_file_without_usable_parse_is_queued_again(tmp_path: Path, status: str) -> None:
+    """已有解析失败或失效时，重新入库仍会创建新的解析任务。"""
+
+    async def scenario() -> None:
+        """将首个任务置为不可用状态，再更新文件修改时间。"""
+        db = DatabaseManager(str(tmp_path / "library.sqlite"))
+        await db.initialize()
+        ingest = IngestService(db, FTSManager(db), ConfigService(db), health=ParseServerHealth())
+        path = tmp_path / "source.html"
+        path.write_text("<html><body>Same content</body></html>", encoding="utf-8")
+        await ingest.ensure_ingested(str(path))
+        await db.execute("UPDATE parses SET status=?", (status,))
+
+        os.utime(path, ns=(path.stat().st_atime_ns, path.stat().st_mtime_ns + 5_000_000_000))
+        await ingest.ensure_ingested(str(path))
+
+        rows = await db.fetchall("SELECT status FROM parses ORDER BY id")
+        assert [row["status"] for row in rows] == [status, "pending"]
 
     asyncio.run(scenario())
 
