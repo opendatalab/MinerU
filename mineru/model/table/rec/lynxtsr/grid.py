@@ -172,7 +172,7 @@ def align_columns(
             mid, count = candidates[0]
             # 空列需要超过半数有字行支持，避免把少量币种符号拆成一列。
             if empty and count <= decode.MOVE_POOR * len(set(row[active])):
-                return columns
+                continue
             adjusted[i] = mid
 
     if adjusted == columns or np.any(np.diff(adjusted) <= 0):

@@ -165,3 +165,69 @@ def test_unet_requires_complete_reconstruction(mode: str) -> None:
         assert model.ocr_engine.ocr.call_count == 1
     else:
         assert "<td></td><td>九</td><td></td><td></td>" in actual.pred_html
+
+
+@pytest.mark.parametrize("minority_position", ["before", "after"])
+def test_lynx_minority_empty_column_does_not_abort_other_column_alignment(minority_position: str) -> None:
+    """单条空列界因少数行支持被跳过时，不应放弃同表其余穿字列界的校正。"""
+    rgb = np.full((160, 400, 3), 255, np.uint8)
+    grid = np.zeros((4, 4), np.int64)
+    words = []
+    if minority_position == "before":
+        columns = [0.0, 55.0, 200.0, 305.0, 400.0]
+        for i in range(4):
+            y = 40 * i + 10
+            words.append(_word(70, y, 90, y + 16, "A"))
+            if i < 2:
+                words.append(_word(140, y, 170, y + 16, "C"))
+            words.append(_word(210, y, 230, y + 16, "D"))
+            if i < 3:
+                words.append(_word(270, y, 320, y + 16, "E"))
+            else:
+                words.append(_word(315, y, 350, y + 16, "F"))
+    else:
+        columns = [0.0, 105.0, 200.0, 345.0, 400.0]
+        for i in range(4):
+            y = 40 * i + 10
+            words.append(_word(10, y, 30, y + 16, "D"))
+            if i < 3:
+                words.append(_word(70, y, 120, y + 16, "E"))
+            else:
+                words.append(_word(115, y, 150, y + 16, "F"))
+            words.append(_word(210, y, 230, y + 16, "A"))
+            if i < 2:
+                words.append(_word(280, y, 310, y + 16, "C"))
+
+    model, structure = _lynx(grid, columns, words)
+    html = model.render(rgb, structure)
+    assert html.count("<td>E</td>") == 3
+    assert html.count("<td>F</td>") == 1
+    assert html.count("<td>C</td>") == 0
+    model.ocr_engine.ocr.assert_not_called()
+
+
+def test_unet_fill_blank_rec_preserves_bgr_color_order_and_contrast() -> None:
+    """空格补读应复用已转 BGR 的图像，不重复翻转通道导致蓝字被对比度门槛误丢。"""
+    rgb = np.full((40, 80, 3), 255, np.uint8)
+    rgb[10:30, 10:30] = (200, 0, 0)
+    rgb[10:30, 50:70] = (0, 160, 255)
+    model = object.__new__(WiredTableRecognition)
+    model.load_img = LoadImage()
+    model.ocr_engine = Mock()
+    model.table_recover = Mock(return_value=(None, np.array([[0, 0, 0, 0], [0, 0, 1, 1]])))
+    model.ocr_engine.ocr.side_effect = lambda crops, **_kwargs: [[(f"CELL{i}", 0.99) for i in range(len(crops))]]
+    boxes = np.asarray(
+        [
+            [[0, 0], [0, 40], [40, 40], [40, 0]],
+            [[40, 0], [40, 40], [80, 40], [80, 0]],
+        ]
+    )
+
+    actual = model(rgb, [], structure=(boxes, boxes.copy()))
+
+    assert actual.pred_html is not None
+    assert "<td>CELL0</td><td>CELL1</td>" in actual.pred_html
+    crops = model.ocr_engine.ocr.call_args_list[0].args[0]
+    assert len(crops) == 2
+    assert crops[0][15, 15].tolist() == [0, 0, 200]
+    assert crops[1][15, 15].tolist() == [255, 160, 0]
