@@ -16,6 +16,11 @@ from ..utils.path_utils import normalize_doclib_path
 FORGET_WATCH_ROOT_WARNING = "Path is a configured watch root and may be rediscovered on the next scan."
 FORGET_UNDER_ACTIVE_WATCH_WARNING = "Path is under an active watch and may be rediscovered on the next scan."
 
+# SQLite caps the number of bound variables per statement (32766 in a standard
+# build, 250000 on some Linux distros). Chunk deletes so a large forget never
+# exceeds the limit.
+FORGET_DELETE_CHUNK = 500
+
 
 class CleanupService:
     def __init__(self, db: DatabaseManager, data_dir: str) -> None:
@@ -121,15 +126,7 @@ class CleanupService:
         warnings = _forget_warnings(normalized, watches)
 
         if not dry_run and file_ids:
-            placeholders = ",".join("?" * len(file_ids))
-            await self.db.execute(
-                f"DELETE FROM fts_filenames WHERE file_id IN ({placeholders})",
-                tuple(file_ids),
-            )
-            await self.db.execute(
-                f"DELETE FROM files WHERE id IN ({placeholders})",
-                tuple(file_ids),
-            )
+            await self._delete_file_ids(file_ids)
             await self.db.commit()
 
         return {
@@ -151,6 +148,26 @@ class CleanupService:
             ),
         )
         return [row["id"] for row in rows]
+
+    async def _delete_file_ids(self, file_ids: list[int]) -> None:
+        """Delete file rows and their FTS entries in bounded chunks.
+
+        Each chunk runs one statement pair (fts first, then files), so no
+        single statement ever binds more than ``FORGET_DELETE_CHUNK`` variables
+        and stays safely under SQLite's variable limit.
+        """
+        for start in range(0, len(file_ids), FORGET_DELETE_CHUNK):
+            chunk = file_ids[start : start + FORGET_DELETE_CHUNK]
+            placeholders = ",".join("?" * len(chunk))
+            params = tuple(chunk)
+            await self.db.execute(
+                f"DELETE FROM fts_filenames WHERE file_id IN ({placeholders})",
+                params,
+            )
+            await self.db.execute(
+                f"DELETE FROM files WHERE id IN ({placeholders})",
+                params,
+            )
 
     async def _forget_matched_as(self, path: str, file_ids: list[int]) -> str:
         if not file_ids:
