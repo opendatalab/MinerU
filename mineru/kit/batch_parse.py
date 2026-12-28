@@ -17,7 +17,17 @@ from ..types import FILE_SUFFIXES
 from ..utils.i18n import t
 
 _INPUT_FAILURE_CODES = frozenset(
-    {"file_corrupted", "file_encrypted", "file_too_large", "resource_limit", "file_not_found", "file_permission_denied"}
+    {
+        "file_corrupted",
+        "file_encrypted",
+        "file_too_large",
+        "resource_limit",
+        "file_not_found",
+        "file_permission_denied",
+        # --pages 语法在批次开始前已校验，此错误只表示当前文档没有所选页
+        # （或该格式不支持选页），不应终止其余文档。
+        "page_range_invalid",
+    }
 )
 
 

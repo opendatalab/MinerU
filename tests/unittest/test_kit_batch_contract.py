@@ -147,8 +147,25 @@ def test_stat_permission_error_is_not_reported_as_missing(tmp_path: Path, monkey
     assert raised.value.code == "file_permission_denied"
 
 
+def test_page_range_invalid_for_one_document_does_not_abort_batch(tmp_path: Path) -> None:
+    """--pages 语法已在批次前校验；单文档无所选页只记失败，后续文档继续处理。"""
+    first = _csv(tmp_path / "docs" / "a.csv")
+    _csv(tmp_path / "docs" / "b.csv")
+    result = _invoke([first.parent], tmp_path / "out", "--pages", "4-6")
+    assert result.exit_code == 1, result.output
+    assert result.output.count("[page_range_invalid]") == 2
+    assert "succeeded=0, skipped=0, failed=2, unprocessed=0" in " ".join(result.output.split())
+
+
 @pytest.mark.parametrize(
-    "code,remaining", [("file_encrypted", True), ("engine_dead", False), ("invalid_api_key", False), ("parse_failed", False)]
+    "code,remaining",
+    [
+        ("file_encrypted", True),
+        ("page_range_invalid", True),
+        ("engine_dead", False),
+        ("invalid_api_key", False),
+        ("parse_failed", False),
+    ],
 )
 def test_remote_preserves_error_codes_and_batch_policy(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: str, remaining: bool
