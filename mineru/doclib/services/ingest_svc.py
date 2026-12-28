@@ -559,7 +559,12 @@ class IngestService:
                 privacy = "local"
             rule_page_range = rule.get("page_range")
             if rule_page_range and ext in PAGE_RANGE_PARSE_EXTENSIONS:
-                initial_page_range = expand_page_range(rule_page_range, page_count or 1)
+                try:
+                    initial_page_range = expand_page_range(rule_page_range, page_count or 1)
+                except InvalidRequestError:
+                    # 规则未选中文档的任何一页时视为未命中，恢复本地默认解析，避免上传规则之外的页面。
+                    tier = "flash"
+                    privacy = "local"
 
         parse_page_range = expand_page_range(initial_page_range, page_count or 1)
         created = False

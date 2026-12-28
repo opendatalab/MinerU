@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from pypdf import PdfWriter
 
 from mineru.config import PatchedConfig
 from mineru.doclib import app as doclib_app
@@ -22,6 +23,7 @@ from mineru.doclib.core.db import DatabaseManager
 from mineru.doclib.core.fts import FTSManager
 from mineru.doclib.services.config_svc import ConfigService
 from mineru.doclib.services.ingest_svc import IngestService
+from mineru.doclib.types import RULE_TYPE_PARSING_RULE
 
 
 def test_ingestion_queues_native_document_without_constructing_parse_service(
@@ -84,6 +86,39 @@ def test_initial_parse_failure_rolls_back_file_binding(tmp_path: Path) -> None:
         assert first and first["sha256"]
         assert all(row and row["sha256"] == first["sha256"] for row in rows)
         assert await db.fetchall("SELECT sha256, status FROM parses") == [{"sha256": first["sha256"], "status": "pending"}]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("page_count", "expected"),
+    [
+        (5, {"tier": "flash", "privacy": "local", "page_range": "1-5"}),
+        (12, {"tier": "standard", "privacy": "remote", "page_range": "11-12"}),
+    ],
+)
+def test_parsing_rule_without_matching_pages_keeps_document_ingestable(
+    tmp_path: Path, page_count: int, expected: dict[str, str]
+) -> None:
+    """规则页范围不含文档任何一页时按未命中规则入库，不得上传规则未选中的页面。"""
+
+    async def scenario() -> None:
+        """用真实 PDF 和远端规则检查短文档回退，以及页数足够时规则照常生效。"""
+        db = DatabaseManager(str(tmp_path / "library.sqlite"))
+        await db.initialize()
+        config = ConfigService(db)
+        await config.add_rule("", RULE_TYPE_PARSING_RULE, "*.pdf", tier="standard", page_range="11-20", remote=True)
+        ingest = IngestService(db, FTSManager(db), config, health=ParseServerHealth())
+        path = tmp_path / "report.pdf"
+        writer = PdfWriter()
+        for _ in range(page_count):
+            writer.add_blank_page(width=200, height=200)
+        writer.write(path)
+
+        row = await ingest.ensure_ingested(str(path))
+
+        assert row and row["sha256"] and row["error_code"] is None
+        assert await db.fetchall("SELECT tier, privacy, page_range FROM parses") == [expected]
 
     asyncio.run(scenario())
 
