@@ -20,6 +20,7 @@ from mineru.filetypes import (
     PAGE_RANGE_PARSE_EXTENSIONS,
     PARSEABLE_EXTENSIONS,
     TEXT_EXTENSIONS,
+    file_type_for_extension,
     is_flash_only_parse_extension,
     is_page_range_parse_extension,
     is_tiered_parse_extension,
@@ -27,6 +28,7 @@ from mineru.filetypes import (
     normalize_parse_extension,
     validate_parse_filename,
 )
+from mineru.kit.batch_parse import validate_parse_input
 from mineru.kit.common import expand_input_paths
 from mineru.parser import parse
 
@@ -234,6 +236,20 @@ def test_additional_text_extensions_are_ingestible_but_not_parseable() -> None:
     assert FILE_TYPE_BY_EXTENSION["latex"] == "tex"
     assert FILE_TYPE_BY_EXTENSION["adoc"] == "asciidoc"
     assert FILE_TYPE_BY_EXTENSION["asciidoc"] == "asciidoc"
+
+
+@pytest.mark.parametrize("name", ["scan.tif", "SCAN.TIF", "scan.tiff"])
+def test_tiff_inputs_accept_both_common_extensions(tmp_path: Path, name: str) -> None:
+    """TIFF 图片的 .tif 与 .tiff 后缀在发现、校验、档位和 MIME 上行为一致。"""
+    source = tmp_path / name
+    Image.new("RGB", (32, 32), "white").save(source, format="TIFF")
+
+    assert expand_input_paths([tmp_path]) == [source]
+    validate_parse_input(source)
+    assert is_tiered_parse_extension(source)
+    assert not is_page_range_parse_extension(source)
+    assert file_type_for_extension(source) == "image"
+    assert mime_type_for_extension(source) == "image/tiff"
 
 
 def test_mineru_kit_discovers_and_accepts_csv_inputs(tmp_path: Path) -> None:
