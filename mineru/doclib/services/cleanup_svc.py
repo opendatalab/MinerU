@@ -121,16 +121,14 @@ class CleanupService:
         warnings = _forget_warnings(normalized, watches)
 
         if not dry_run and file_ids:
-            placeholders = ",".join("?" * len(file_ids))
-            await self.db.execute(
-                f"DELETE FROM fts_filenames WHERE file_id IN ({placeholders})",
-                tuple(file_ids),
+            # 按路径范围删除，避免逐个绑定文件编号时超出 SQLite 的变量数量上限。
+            where, params = _forget_filter(normalized)
+            await self.db.execute_atomic(
+                [
+                    (f"DELETE FROM fts_filenames WHERE file_id IN (SELECT id FROM files WHERE {where})", params),
+                    (f"DELETE FROM files WHERE {where}", params),
+                ]
             )
-            await self.db.execute(
-                f"DELETE FROM files WHERE id IN ({placeholders})",
-                tuple(file_ids),
-            )
-            await self.db.commit()
 
         return {
             "path": normalized,
@@ -141,15 +139,8 @@ class CleanupService:
         }
 
     async def _forget_file_ids(self, path: str) -> list[int]:
-        prefix = _path_prefix(path)
-        upper = prefix + "\U0010ffff"
-        rows = cast(
-            list[IdRow],
-            await self.db.fetchall(
-                "SELECT id FROM files WHERE path=? OR (path>=? AND path<?) ORDER BY path",
-                (path, prefix, upper),
-            ),
-        )
+        where, params = _forget_filter(path)
+        rows = cast(list[IdRow], await self.db.fetchall(f"SELECT id FROM files WHERE {where} ORDER BY path", params))
         return [row["id"] for row in rows]
 
     async def _forget_matched_as(self, path: str, file_ids: list[int]) -> str:
@@ -205,6 +196,12 @@ def _normalize_path(path: str) -> str:
 
 def _path_prefix(path: str) -> str:
     return path if path.endswith(os.sep) else path + os.sep
+
+
+def _forget_filter(path: str) -> tuple[str, tuple[str, str, str]]:
+    """返回匹配路径自身及其目录下全部文件的查询条件和参数。"""
+    prefix = _path_prefix(path)
+    return "path=? OR (path>=? AND path<?)", (path, prefix, prefix + "\U0010ffff")
 
 
 # TODO
