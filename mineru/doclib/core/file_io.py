@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import codecs
 import hashlib
 import os
 from dataclasses import dataclass
@@ -57,6 +58,27 @@ async def get_file_stat(filepath: str) -> FileStat:
         return FileStat(size_bytes=st.st_size, mtime_ms=int(st.st_mtime * 1000))
 
     return await asyncio.to_thread(_stat)
+
+
+# ── plain text ─────────────────────────────────────────────────────
+
+
+def _read_text_sync(filepath: str) -> str:
+    """依次按 BOM、UTF-8、GB18030 严格解码，均不匹配时按 UTF-8 替换无效字节。"""
+    data = Path(filepath).read_bytes()
+    if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return data.decode("utf-16", errors="replace")
+    for encoding in ("utf-8-sig", "gb18030"):
+        try:
+            return data.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    return data.decode("utf-8", errors="replace")
+
+
+async def read_text_file(filepath: str) -> str:
+    """在线程中读取纯文本文件，供检索索引使用。"""
+    return await asyncio.to_thread(_read_text_sync, filepath)
 
 
 # ── metadata extraction ────────────────────────────────────────────
@@ -142,5 +164,6 @@ __all__ = [
     "compute_sha256",
     "get_file_stat",
     "extract_metadata",
+    "read_text_file",
     "metadata_to_doclib",
 ]

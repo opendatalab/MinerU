@@ -88,6 +88,44 @@ def test_initial_parse_failure_rolls_back_file_binding(tmp_path: Path) -> None:
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "utf-16", "gb18030"])
+def test_plain_text_is_searchable_in_common_encodings(tmp_path: Path, encoding: str) -> None:
+    """常见中文文本编码入库后，中英文内容均可检索。"""
+
+    async def scenario() -> None:
+        """使用真实文件和全文索引查询。"""
+        db = DatabaseManager(str(tmp_path / "library.sqlite"))
+        await db.initialize()
+        fts = FTSManager(db)
+        ingest = IngestService(db, fts, ConfigService(db), health=ParseServerHealth())
+        path = tmp_path / "note.txt"
+        path.write_bytes("季度采购合同 invoice".encode(encoding))
+        row = await ingest.ensure_ingested(str(path))
+        assert row is not None
+        for query in ("合同", "invoice"):
+            assert [match["sha256"] for match in await fts.search(query)] == [row["sha256"]]
+
+    asyncio.run(scenario())
+
+
+def test_undecodable_plain_text_keeps_readable_words(tmp_path: Path) -> None:
+    """无法严格解码的文本仍入库，有效的单词保持可检索。"""
+
+    async def scenario() -> None:
+        """混入在 UTF-8 和 GB18030 中均无效的字节。"""
+        db = DatabaseManager(str(tmp_path / "library.sqlite"))
+        await db.initialize()
+        fts = FTSManager(db)
+        ingest = IngestService(db, fts, ConfigService(db), health=ParseServerHealth())
+        path = tmp_path / "note.txt"
+        path.write_bytes(b"invoice \xff\xff total")
+        row = await ingest.ensure_ingested(str(path))
+        assert row is not None and row["error_code"] is None
+        assert [match["sha256"] for match in await fts.search("invoice total")] == [row["sha256"]]
+
+    asyncio.run(scenario())
+
+
 def test_by_path_http_reuses_ingested_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """绕过 SDK 直接查询时，不同写法的路径也应命中同一条文件记录和文档。"""
     monkeypatch.chdir(tmp_path)

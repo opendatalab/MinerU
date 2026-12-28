@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import os
 import time
 from dataclasses import dataclass
@@ -24,7 +23,14 @@ from ...parser.page_range import expand_page_range
 from ...types import Tier
 from ..core.db import DatabaseManager
 from ..parse_server_state import ParseServerHealth
-from ..core.file_io import FileStat, MetadataExtractionError, compute_sha256, extract_metadata, get_file_stat
+from ..core.file_io import (
+    FileStat,
+    MetadataExtractionError,
+    compute_sha256,
+    extract_metadata,
+    get_file_stat,
+    read_text_file,
+)
 from ..core.fts import FTSManager, truncate_head_tail
 from ..rows import FileRow, Sha256Row, ShortIdRow, WatchTargetRow
 from ..types import (
@@ -526,7 +532,7 @@ class IngestService:
                 "UPDATE files SET sha256=?, locked_at=NULL, updated_at=? WHERE path=?",
                 (sha256, now, path),
             )
-            text = await asyncio.to_thread(Path(path).read_text, encoding="utf-8", errors="replace")
+            text = await read_text_file(path)
             await self.fts.replace(
                 sha256=sha256,
                 tier=None,
