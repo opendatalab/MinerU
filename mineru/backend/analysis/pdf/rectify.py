@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import NamedTuple
 
 import numpy as np
@@ -23,6 +23,8 @@ __all__ = [
     "keystone_deg",
     "plan_page_correction",
     "project_raw_layout_prediction",
+    "quarter_turn_matrix",
+    "rectify_layout_page",
     "rectify_page_image",
     "split_roll",
     "transform_points_projective",
@@ -38,6 +40,7 @@ _MAX_RECTIFIED_SIDE = 4096
 _ALIGNED_LAYOUT_DEG = 0.5  # 百像素内偏移不足一像素，才认为版面已端正。
 _MIN_EDGE_SPAN = 0.08  # 按页宽高归一化，排除短边上少量像素偏差造成的角度噪声。
 _MIN_PERSPECTIVE_DEG = 1.0  # 透视或残余偏角不足一度时，无需继续调整。
+_MIN_WEAK_DEG = 0.75  # 仅在多处版面长边支持时尝试小角度联合矫正。
 _Frame = tuple[np.ndarray, tuple[int, int], float]
 
 
@@ -201,16 +204,11 @@ def _would_skew_aligned_layout(quads: np.ndarray, warped: np.ndarray, shape: Seq
     return True
 
 
-def _moderate_perspective(
-    shape: Sequence[int], matrix: np.ndarray, rot90_k: int, quads: np.ndarray, labels: np.ndarray
-) -> np.ndarray | None:
-    """只为已通过整页检查的透视变换选择较弱的候选，证据不足时保留原预测。"""
-    h, w = shape[:2]
-    # 未定框矩阵的末行保存了按页宽高缩放的实际透视系数。
-    if len(quads) < 2 or keystone_deg(shape, matrix[2, 0] * w, matrix[2, 1] * h) < _MIN_PERSPECTIVE_DEG:
-        return None
+def _layout_angles(shape: Sequence[int], quads: np.ndarray, labels: np.ndarray) -> Callable[[np.ndarray | None], float] | None:
+    """固定空间分散的长边及权重，给全量、半强度、仿射和原图使用同一把尺。"""
     from ....model.layout.pp_doclayout_v4_base import PP_DOCLAYOUT_V4_LABEL_TO_ID
 
+    h, w = shape[:2]
     # 图案的方向未必与页面一致，行内公式与正文重复计票。
     excluded = ("image", "chart", "header_image", "footer_image", "seal", "inline_formula")
     ignore = np.isin(labels, [PP_DOCLAYOUT_V4_LABEL_TO_ID[name] for name in excluded])
@@ -224,23 +222,48 @@ def _moderate_perspective(
         return None
     weights = span[long]
 
-    def projected_angle(transform: np.ndarray) -> float:
+    def projected_angle(transform: np.ndarray | None) -> float:
         """始终比较原图上的同一组长边，不能靠丢掉投影无效的框降低偏角。"""
+        if transform is None:
+            return _mean_axis_angle(edges[long], weights)
         points, valid = transform_points_projective(quads, transform)
         if not valid.all():
             return math.inf
         return _mean_axis_angle((np.roll(points, -1, axis=1) - points)[long], weights)
 
+    return projected_angle
+
+
+def _half_projection(shape: Sequence[int], matrix: np.ndarray, rot90_k: int) -> np.ndarray:
+    """保留可信直角，只减弱定框之前的连续形变。"""
+    # 两个矩阵在页中心的齐次分母都是 1，取中点保留直角旋转，只减弱剩余形变。
+    upright = build_page_homography(shape, (90 * ((-rot90_k) % 4), 1))
+    return ((np.eye(3) if upright is None else upright) + matrix) * 0.5
+
+
+def _improves(after: float, before: float) -> bool:
+    """改善须同时超过相对比例和绝对角度噪声。"""
+    return after < 0.8 * before and before - after > 0.1
+
+
+def _moderate_perspective(
+    shape: Sequence[int], matrix: np.ndarray, rot90_k: int, quads: np.ndarray, labels: np.ndarray
+) -> np.ndarray | None:
+    """只为已通过整页检查的透视变换选择较弱的候选，证据不足时保留原预测。"""
+    h, w = shape[:2]
+    if len(quads) < 2 or keystone_deg(shape, matrix[2, 0] * w, matrix[2, 1] * h) < _MIN_PERSPECTIVE_DEG:
+        return None
+    projected_angle = _layout_angles(shape, quads, labels)
+    if projected_angle is None:
+        return None
     full = projected_angle(matrix)
     if not math.isfinite(full) or full < _MIN_PERSPECTIVE_DEG:
         return None
-    # 两个矩阵在页中心的齐次分母都是 1，取中点保留直角旋转，只减弱剩余形变。
-    upright = build_page_homography(shape, (90 * ((-rot90_k) % 4), 1))
-    half = ((np.eye(3) if upright is None else upright) + matrix) * 0.5
-    best = min(_mean_axis_angle(edges[long], weights), full)
+    half = _half_projection(shape, matrix, rot90_k)
+    best = min(projected_angle(None), full)
     reduced = projected_angle(half)
     # 同时优于原图和完整投影，且改善超过角度噪声，才改变整页变换。
-    if not (reduced < 0.8 * best and best - reduced > 0.1):
+    if not _improves(reduced, best):
         return None
     if reduced >= _MIN_PERSPECTIVE_DEG:
         # 仍有明显偏斜时比较页中心的一阶仿射近似，透视项收益有限时避免局部拉伸。
@@ -304,6 +327,71 @@ def _select_projection(
     return correction, frame
 
 
+def _weak_projection(
+    shape: Sequence[int],
+    plan: PageCorrection,
+    selected: PageCorrection,
+    frame: _Frame,
+    quads: np.ndarray,
+    labels: np.ndarray,
+) -> tuple[PageCorrection, _Frame | None]:
+    """小角度整页投影必须有跨区域长边收益；未通过时可独立检查局部块。"""
+    measure = _layout_angles(shape, quads, labels)
+    original = PageCorrection(rot90_k=plan.rot90_k)
+    if measure is None or (before := measure(None)) <= _ALIGNED_LAYOUT_DEG:
+        return original, None
+    after = measure(frame[0])
+    if not math.isfinite(after):
+        return original, None
+    if _improves(after, before):
+        return selected, frame
+    if selected.homography is plan.homography and plan.homography is not None:
+        half = _half_projection(shape, plan.homography, plan.rot90_k)
+        if _improves(measure(half), min(before, after)):
+            reduced = _frame_homography(shape, half, quads, shear_dominant=plan.shear_dominant)
+            if reduced is not None:
+                return plan._replace(homography=half), reduced
+    return original, None
+
+
+def rectify_layout_page(
+    pil_image: Image.Image,
+    np_image: np.ndarray,
+    scale: float,
+    params: Sequence[float],
+    quads: np.ndarray,
+    labels: np.ndarray,
+) -> tuple[RectifiedPage | None, bool]:
+    """一次选定整页投影，同时返回是否允许局部处理，避免绕过低置信度和原有误矫保护。"""
+    if len(params) != 5 or not all(map(math.isfinite, params)) or params[1] < DEFAULT_CONF_THRESH:
+        return None, False
+    shape = np_image.shape
+    # 先按原阈值判定，尤其不能把仅剪切触发的变换误判为旋转主导。
+    plan = plan_page_correction(shape, params)
+    weak = plan is None or plan.homography is None
+    if weak:
+        plan = plan_page_correction(shape, params, min_roll=_MIN_WEAK_DEG, min_shear=_MIN_WEAK_DEG, min_keystone=_MIN_WEAK_DEG)
+    if plan is None:
+        return None, True
+    selected, frame = _select_projection(shape, plan, quads, labels)
+    allowed = plan.homography is None or frame is not None
+    if weak and frame is not None:
+        selected, frame = _weak_projection(shape, plan, selected, frame, quads, labels)
+    return _render_page(pil_image, np_image, scale, selected, frame), allowed
+
+
+def quarter_turn_matrix(shape: Sequence[int], k: int) -> np.ndarray:
+    """与 np.rot90 使用同一连续边界，局部回取原图时仍保留可信直角。"""
+    h, w = shape[:2]
+    rotations = (
+        [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+        [[0, 1, 0], [-1, 0, w], [0, 0, 1]],
+        [[-1, 0, w], [0, -1, h], [0, 0, 1]],
+        [[0, -1, h], [1, 0, 0], [0, 0, 1]],
+    )
+    return np.array(rotations[k % 4], dtype=np.float64)
+
+
 def rectify_page_image(
     pil_image: Image.Image,
     np_image: np.ndarray,
@@ -314,25 +402,26 @@ def rectify_page_image(
     labels: np.ndarray | None = None,
 ) -> RectifiedPage | None:
     """同步更新整页 RGB 像素、几何映射和渲染比例，联合变换被否决时保留可信的直角旋转。"""
+    selected, frame = _select_projection(np_image.shape, correction, quads, labels)
+    return _render_page(pil_image, np_image, scale, selected, frame)
+
+
+def _render_page(
+    pil_image: Image.Image, np_image: np.ndarray, scale: float, correction: PageCorrection, frame: _Frame | None
+) -> RectifiedPage | None:
+    """对已确定的整页方案只采样一次，几何与像素共用最终矩阵。"""
     h, w = np_image.shape[:2]
     if pil_image.size != (w, h) or not math.isfinite(scale) or scale <= 0:
         return None
     if np_image.ndim != 3 or np_image.shape[2] != 3 or np_image.dtype != np.uint8:
         np_image = np.asarray(pil_image.convert("RGB"))
     new_scale = float(scale)
-    correction, frame = _select_projection(np_image.shape, correction, quads, labels)
     if frame is None:
         k = correction.rot90_k % 4
         if not k:
             return None
         correction = PageCorrection(rot90_k=k)
-        # 连续坐标使用整页宽高平移，使像素中心与 np.rot90 严格对应。
-        rotations = {
-            1: [[0, 1, 0], [-1, 0, w], [0, 0, 1]],
-            2: [[-1, 0, w], [0, -1, h], [0, 0, 1]],
-            3: [[0, -1, h], [1, 0, 0], [0, 0, 1]],
-        }
-        matrix = np.array(rotations[k], dtype=np.float64)
+        matrix = quarter_turn_matrix(np_image.shape, k)
         pixels = np.ascontiguousarray(np.rot90(np_image, k))
     else:
         matrix, size, page_scale = frame

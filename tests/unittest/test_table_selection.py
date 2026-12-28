@@ -48,6 +48,47 @@ def test_line_gate_uses_grid_and_rejects_an_empty_background() -> None:
     page[::60] = 0
     page[:, ::60] = 0
     assert first_choice(LineMap.prepare(page, np.empty((0, 4, 2))), 18)[0] == "UNet"
+    assert first_choice(LineMap.prepare(page), None, joint=True)[0] == "UNet"
+
+
+@pytest.mark.parametrize("prepare", [False, True])
+@pytest.mark.parametrize(
+    "joint,horizontal,vertical,review",
+    [(False, 0, 100, True), (True, 29, 100, False), (True, 30, 24, False), (True, 30, 25, True)],
+)
+def test_joint_lynx_review_requires_both_directions(
+    monkeypatch: pytest.MonkeyPatch, prepare: bool, joint: bool, horizontal: int, vertical: int, review: bool
+) -> None:
+    """即使 LynxTSR 发生穿线，联合矫正页也要有足够的横竖线响应才允许复核。"""
+    rgb = np.full((100, 100, 3), 255, np.uint8)
+    lines = LineMap.prepare(rgb)
+    lines.horizontal[50, :horizontal] = True
+    lines.vertical[:vertical, 50] = True
+    monkeypatch.setattr(LineMap, "prepare", Mock(return_value=lines))
+    box = np.array([[[0, 0], [100, 0], [100, 100], [0, 100]]])
+    lynx, wired = Mock(), Mock()
+    lynx.detect.return_value = SimpleNamespace(boxes=box)
+    lynx.render.return_value = "L"
+    wired.detect.return_value = (box, box)
+    wired.render.return_value = "U"
+    ctx = SimpleNamespace(lynx_table_model=lynx, wired_table_model=wired)
+    monkeypatch.setattr(selection, "evidence", Mock(side_effect=[Evidence(1, 0, 0, 0, 0.6), Evidence(1, 0, 0, 0)]))
+    prepared = selection.prepare_table_structure(ctx, rgb, joint=joint) if prepare else None
+    result = recognize_table(ctx, rgb, [[box[0], "A", 1.0]], frozenset(), prepared=prepared, joint=joint)
+    assert wired.detect.call_count == int(review)
+    assert result == ("U" if review else "L")
+
+
+def test_joint_grid_check_respects_ocr_density() -> None:
+    """缺少侧边框时先等 OCR 数量，只拦截原本直达 UNet 的不完整网格。"""
+    rgb = np.full((120, 180, 3), 255, np.uint8)
+    rgb[:, 70] = 0
+    rgb[[30, 90]] = 0
+    lines = LineMap.prepare(rgb)
+    assert first_choice(lines, None, joint=True)[0] is None
+    assert first_choice(lines, 2)[0] == "UNet"
+    assert first_choice(lines, 2, joint=True) == ("LynxTSR", None)
+    assert first_choice(lines, 3, joint=True) == first_choice(lines, 3)
 
 
 def test_padded_frame_does_not_veto_lynx_grid() -> None:

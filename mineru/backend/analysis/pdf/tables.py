@@ -968,16 +968,19 @@ def _apply_medium_table_recognition(
     inline_formula_list: list[list[dict[str, Any]]],
     np_images: list[np.ndarray],
     table_detections: TableDetections | None = None,
+    *,
+    joint_pages: frozenset[int] = frozenset(),
 ) -> None:
     """基于共享 OCR 和物理格证据选择 UNet 或 LynxTSR，只有不确定的表格才双跑。"""
     table_tasks = _collect_medium_table_tasks(model_list, inline_formula_list, np_images, table_detections)
     if table_tasks:
-        _recognize_medium_tables(local_model_context, table_tasks)
+        _recognize_medium_tables(local_model_context, table_tasks, joint_pages)
 
 
 def _recognize_medium_tables(
     local_model_context: HybridLocalModelContext,
     table_tasks: list[dict[str, Any]],
+    joint_pages: frozenset[int],
 ) -> None:
     """窗口内相邻表格交叠主 OCR 和结构识别，按原顺序完成回填。"""
     from ....model.table.selection import prepare_table_structure, recognize_table
@@ -994,6 +997,7 @@ def _recognize_medium_tables(
             task["atomic_token_indices"],
             image_boxes=task["image_boxes"],
             prepared=prepared,
+            joint=task["page_idx"] in joint_pages,
         )
         if html_code:
             task["table_block"]["content"] = _trim_medium_table_html(html_code)
@@ -1008,7 +1012,13 @@ def _recognize_medium_tables(
         current = table_tasks[0]
         if len(table_tasks) == 1:
             # 单表没有相邻任务，只把不依赖 OCR 的图像计算交给工作线程。
-            geometry = worker.submit(copy_context().run, prepare_table_structure, local_model_context, current["table_img"])
+            geometry = worker.submit(
+                copy_context().run,
+                prepare_table_structure,
+                local_model_context,
+                current["table_img"],
+                joint=current["page_idx"] in joint_pages,
+            )
             _prepare_medium_table_ocr_results(table_ocr_model, table_tasks)
             render(current, geometry.result())
             return

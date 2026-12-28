@@ -1,0 +1,316 @@
+# Copyright (c) Opendatalab. All rights reserved.
+"""为 OCR 识别选择块图。矩阵只在窗口内使用，版面与公开坐标保留在最终页面。"""
+
+from __future__ import annotations
+
+import math
+from collections import Counter
+from typing import Any, NamedTuple
+
+import numpy as np
+from docvortex.geometry import normalize_to_int_bbox
+from docvortex.image import gray_image, minimum_rectangle, perspective_matrix, warp_image
+from PIL import Image
+
+from ....model.layout.pp_doclayout_v4_base import PP_DOCLAYOUT_V4_LABELS
+from .constants import PIPELINE_DET_TYPE, VLM_LAYOUT_LABEL_MAP
+from .model_inputs import _normalize_layout_bbox_to_unit
+from .rectify import RectifiedPage, quarter_turn_matrix, transform_points_projective
+
+__all__ = ["BlockCrop", "BlockCrops", "RecognitionPage", "build_block_crops", "prepare_formula_crops"]
+
+_Box = tuple[int, int, int, int]
+_Ink = list[tuple[float, float]]
+_MIN_FLAT_DROP = 12.0  # 当前页横边平均落差，只限制拉平，不限制短块回取。
+_MIN_TILT_DAMAGE = 2.0  # 整页或局部变换使字行倾斜加重至少两度才触发保护。
+_MIN_FLAT_GAIN = 0.5  # 拉平相对已验证的原图还需改善至少半度，避免无收益插值。
+_CENTER = np.array([[1.0, 0.0, 0.5], [0.0, 1.0, 0.5], [0.0, 0.0, 1.0]])
+_CORNER = np.array([[1.0, 0.0, -0.5], [0.0, 1.0, -0.5], [0.0, 0.0, 1.0]])
+
+
+class BlockCrop(NamedTuple):
+    """矩阵始终从最终页矩形映射到识别图。source 可保存原图回取或一次采样得到的 RGB 裁片。"""
+
+    matrix: np.ndarray
+    size: tuple[int, int]
+    source: np.ndarray | None = None
+
+    def render(self, pixels: np.ndarray) -> np.ndarray:
+        """已有识别图直接返回，否则对输入裁片采样并保留其通道顺序。"""
+        if self.source is not None:
+            return self.source
+        return warp_image(
+            pixels, _CORNER @ self.matrix @ _CENTER, self.size, interpolation="linear", border="constant", value=255
+        )
+
+
+BlockCrops = dict[_Box, BlockCrop]
+
+
+class RecognitionPage:
+    """仅供外部版面抽取使用的 RGB 页视图，保持原尺寸，按实际裁剪范围取识别图。"""
+
+    def __init__(self, page: Image.Image, crops: BlockCrops) -> None:
+        """借用窗口页图，不接管原图生命周期。"""
+        self.page = page
+        self.size = page.size
+        self.mode = page.mode
+        self.crops = crops
+
+    def crop(self, box: tuple[float, float, float, float]) -> Image.Image:
+        """与 PIL 采用一致的像素取整。未命中时原样交给页图裁剪。"""
+        plan = self.crops.get(tuple(map(round, box)))
+        if plan is None:
+            return self.page.crop(box)
+        if plan.source is not None:
+            return Image.fromarray(plan.source)
+        with self.page.crop(box) as patch:
+            return Image.fromarray(plan.render(np.asarray(patch)))
+
+
+def _angle(quad: np.ndarray) -> float:
+    """在同一边序下计算两条横边合向量的偏转角，顺时针为正。"""
+    dx, dy = quad[1] - quad[0] + quad[2] - quad[3]
+    return math.degrees(math.atan2(dy, dx))
+
+
+def _ink_profile(patch: np.ndarray) -> _Ink | None:
+    """分别在两个灰度阈值下测量墨迹外包络方向和水平投影集中度。"""
+    gray = gray_image(patch) if patch.ndim == 3 else patch
+    low, high = int(gray.min()), int(gray.max())
+    if high - low < 64:
+        return None
+    profile = []
+    for fraction in (0.5, 0.7):
+        mask = gray < low + (high - low) * fraction
+        if mask[[0, -1]].any() or mask[:, [0, -1]].any():
+            return None
+        # 只保留每列最高和最低的点，不改变最小外接矩形。
+        x = np.flatnonzero(mask.any(axis=0))
+        if len(x) < 8 or x[-1] - x[0] < gray.shape[1] / 2:
+            return None
+        y = np.concatenate((mask.argmax(axis=0)[x], len(mask) - 1 - mask[::-1].argmax(axis=0)[x]))
+        rect = minimum_rectangle(np.column_stack((np.tile(x, 2), y)))
+        tilt = (rect[2] + 45) % 90 - 45
+        if abs(tilt) > 30 or min(rect[1]) < 4:
+            return None
+        # 上下标或不同长度的多行文本会干扰外包络。用各行墨迹量独立复核，
+        # 平方和随等比缩放呈三次方变化，除以墨迹面积的 3/2 次方消除尺度影响。
+        rows = mask.sum(axis=1)
+        concentration = float(rows @ rows) / float(rows.sum()) ** 1.5
+        profile.append((tilt, concentration))
+    return profile
+
+
+def _improves_ink(candidate: _Ink, baseline: _Ink, min_gain: float) -> bool:
+    """两次二值化均支持字行更集中，且最不利的角度估计也有足够收益。"""
+    return min(abs(a) for a, _ in baseline) >= max(abs(a) for a, _ in candidate) + min_gain and all(
+        new > old for (_, new), (_, old) in zip(candidate, baseline, strict=True)
+    )
+
+
+def _prefer_source(original: np.ndarray, current: np.ndarray, delta: float) -> bool:
+    """整页投影确实加重偏斜且前后实测变化与矩阵相符，才回用正向原图。"""
+    before = _ink_profile(original)
+    if before is None or any(abs(a + delta) < abs(a) + _MIN_TILT_DAMAGE for a, _ in before):
+        return False
+    after = _ink_profile(current)
+    if after is None or not _improves_ink(before, after, _MIN_TILT_DAMAGE):
+        return False
+    return all(abs(b - a - delta) <= 2 for (a, _), (b, _) in zip(before, after, strict=True))
+
+
+def _clean_edges(gray: np.ndarray, four: bool) -> bool:
+    """在 31×31 邻域均值下测首末两行的墨迹，短行和独立公式同时检查左右。"""
+    # 分离求和，复制边缘像素。使用整数阈值以复现均值取整后灰度差至少 26。
+    side = 31
+    area = side * side
+    sums = gray
+    for axis in (1, 0):
+        pad = [(0, 0), (0, 0)]
+        pad[axis] = (side // 2 + 1, side // 2)
+        acc = np.pad(sums, pad, mode="edge").cumsum(axis=axis, dtype=np.uint32)
+        sums = acc[:, side:] - acc[:, :-side] if axis else acc[side:] - acc[:-side]
+        del acc
+    cutoff = gray.astype(np.uint32)
+    cutoff *= area
+    cutoff += 26 * area - area // 2
+    ink = sums >= cutoff
+    edge = max(ink[:2].mean(), ink[-2:].mean())
+    if four:
+        edge = max(edge, ink[:, :2].mean(), ink[:, -2:].mean())
+    return edge < 0.25 * ink.mean()
+
+
+def _flat_geometry(q: np.ndarray, shape: tuple[int, ...]) -> BlockCrop | None:
+    """从最终页矩形的局部四角计算识别图尺寸和映射，每边保留 6 px 实边。"""
+    sides = np.roll(q, -1, axis=0) - q
+    lengths = np.linalg.norm(sides, axis=1)
+    if min(lengths) < 5:
+        return None
+    w, h = np.rint((lengths[:2] + lengths[2:]) / 2).astype(int)
+    if w > 2 * shape[1] or h > 2 * shape[0]:
+        return None
+    size = int(w) + 12, int(h) + 12
+    target = np.float32([[0, 0], [w, 0], [w, h], [0, h]])
+    try:
+        m = perspective_matrix(q.astype(np.float32), target)
+    except (ValueError, np.linalg.LinAlgError):
+        return None
+    m[:2] += 6 * m[2]
+    return BlockCrop(m, size)
+
+
+def _choose_crop(patch: np.ndarray, q: np.ndarray, four: bool, original: BlockCrop | None) -> BlockCrop | None:
+    """在已验证的原图或当前矩形上比较拉平收益，未通过切边保护时保留已有选择。"""
+    plan = _flat_geometry(q, patch.shape)
+    if plan is None:
+        return original
+    if original is not None and original.source is not None:
+        # 只在两种候选竞争时组合映射。识别像素从原图采样一次，回写坐标仍用最终页矩阵。
+        sampling = BlockCrop(plan.matrix @ np.linalg.inv(original.matrix), plan.size)
+        pixels = sampling.render(original.source)
+        plan = plan._replace(source=pixels)
+        baseline = original.source
+        target = gray_image(pixels)
+    else:
+        baseline = gray_image(patch)
+        target = plan.render(baseline)
+    if not _clean_edges(target, four):
+        return original
+    before = _ink_profile(baseline)
+    after = _ink_profile(target) if before else None
+    if original is not None:
+        # 原图已证实优于整页结果，只有拉平进一步改善时才替换。
+        return plan if before and after and _improves_ink(after, before, _MIN_FLAT_GAIN) else original
+    # 当前矩形可能混入邻行。无法测角时沿用四角和切边证据，仅在实测明确变差时否决。
+    if before and after and _improves_ink(before, after, _MIN_TILT_DAMAGE):
+        return None
+    return plan
+
+
+def _crop_box(block: dict[str, Any], size: tuple[int, int], vlm: bool) -> _Box | None:
+    """VLM 按 PIL 四舍五入，Basic 检测取整，MFR 直接使用像素框。"""
+    if not vlm and block["label"] == "display_formula":
+        return tuple(block["bbox"])
+    unit = _normalize_layout_bbox_to_unit(block["bbox"], size)
+    if unit is None:
+        return None
+    quantize = round if vlm else int
+    return tuple(quantize(x * side) for x, side in zip(unit, size * 2, strict=True))
+
+
+def _source_crop(source: np.ndarray, patch: np.ndarray, quad: np.ndarray, box: _Box, to_source: np.ndarray) -> BlockCrop | None:
+    """先用同一块前后四角的方向差消除框本身的偏差，再用两个裁片的墨迹验证。"""
+    original, valid = transform_points_projective(quad, to_source)
+    if not valid.all():
+        return None
+    delta = _angle(quad) - _angle(original)
+    if not _MIN_TILT_DAMAGE <= abs(delta) <= 30:
+        return None
+    # 消除单应矩阵往返产生的浮点尾差，避免整数边界向外多取一行或一列。
+    bounds = normalize_to_int_bbox(original.round(8), image_size=source.shape[:2])
+    if bounds is None:
+        return None
+    unit = _normalize_layout_bbox_to_unit(bounds, source.shape[1::-1])
+    if unit is None:
+        return None
+    x, y, r, d = (round(v * side) for v, side in zip(unit, source.shape[1::-1] * 2, strict=True))
+    before = source[y:d, x:r]
+    if not before.size or not _prefer_source(before, patch, delta):
+        return None
+    # 局部矩形原点 -> 最终页 -> 直角回正后的原页 -> 原裁片原点。
+    matrix = to_source.copy()
+    matrix[:, 2] += matrix[:, :2] @ box[:2]
+    matrix[:2] -= np.outer((x, y), matrix[2])
+    return BlockCrop(matrix, (r - x, d - y), before.copy())
+
+
+def build_block_crops(
+    blocks: list[dict[str, Any]],
+    prediction: dict[str, np.ndarray],
+    original: np.ndarray,
+    page: RectifiedPage | None,
+    *,
+    vlm: bool,
+) -> BlockCrops:
+    """只处理唯一匹配的横排识别块。合并框、旋转表格、行内对象等沿用既有裁图。"""
+    pixels = page.np_image if page is not None else original
+    joint = page is not None and page.correction.homography is not None
+    source = original
+    to_source = None
+    if joint:
+        k = page.correction.rot90_k
+        source = np.rot90(original, k)
+        to_source = quarter_turn_matrix(original.shape, k) @ np.linalg.inv(page.matrix)
+
+    size = pixels.shape[1::-1]
+    boxes = [_crop_box(b, size, vlm) for b in blocks]
+    counts = Counter(boxes)
+    lookup = {
+        (b["label"], tuple(b["bbox"])): box
+        for b, box in zip(blocks, boxes, strict=True)
+        if box and counts[box] == 1 and not b.get("angle")
+    }
+    crops: BlockCrops = {}
+    seen = set()
+    for label_id, bbox, points in zip(prediction["labels"], prediction["boxes"], prediction["quads"], strict=True):
+        label = PP_DOCLAYOUT_V4_LABELS[int(label_id)]
+        if label in {"vertical_text", "header_image", "footer_image"}:
+            continue
+        if label != "display_formula" and VLM_LAYOUT_LABEL_MAP.get(label) not in PIPELINE_DET_TYPE:
+            continue
+        key = label, normalize_to_int_bbox(bbox, image_size=pixels.shape[:2])
+        box = lookup.get(key)
+        if box is None:
+            continue
+        if box in seen:
+            crops.pop(box, None)
+            continue
+        seen.add(box)
+        x, y, r, d = box
+        if min(r - x, d - y) < 5 or not np.isfinite(points).all():
+            continue
+        # 可信直角旋转后，模型给出的角点起点未必仍是左上。
+        q = np.asarray(points, dtype=np.float64)
+        q = q[np.argsort(q[:, 0])]
+        left = q[:2][np.argsort(q[:2, 1])]
+        right = q[2:][np.argsort(q[2:, 1])]
+        q = np.array([left[0], right[0], right[1], left[1]])
+        a = abs(_angle(q))
+        dy = abs(q[1, 1] - q[0, 1] + q[2, 1] - q[3, 1]) / 2
+        flat = a >= (1.5 if joint else 0.65) and dy >= _MIN_FLAT_DROP
+        if a > 30 or not (flat or (joint and r - x > d - y)):
+            continue
+        sides = np.roll(q, -1, axis=0) - q
+        if np.any(sides[:, 0] * np.roll(sides[:, 1], -1) <= sides[:, 1] * np.roll(sides[:, 0], -1)):
+            continue
+        patch = pixels[y:d, x:r]
+        plan = None
+        if to_source is not None and r - x > d - y:
+            plan = _source_crop(source, patch, q, box, to_source)
+        if flat:
+            plan = _choose_crop(patch, q - (x, y), label != "text", plan)
+        if plan is not None:
+            crops[box] = plan
+    return crops
+
+
+def prepare_formula_crops(items: list[dict[str, Any]], pixels: np.ndarray, crops: BlockCrops) -> list[dict[str, Any]]:
+    """保留 MFR 原有亮度处理与页级定位，避免把局部像素写进共享的公式遮罩。"""
+    from ....model.mfr.pp_formulanet.processors import crop_formula_image
+
+    inputs = items.copy()
+    for index, item in enumerate(items):
+        if item["label"] != "display_formula":
+            continue
+        box = tuple(item["bbox"])
+        plan = crops.get(box)
+        if plan is None:
+            continue
+        if plan.source is not None:
+            image = crop_formula_image(plan.source, (0, 0, *plan.size), item["label"])
+        else:
+            image = plan.render(crop_formula_image(pixels, box, item["label"]))
+        inputs[index] = {**item, "_recognition_crop": image}
+    return inputs

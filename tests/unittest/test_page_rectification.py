@@ -566,6 +566,40 @@ def test_rectified_page_sizes_follow_layout_normalization() -> None:
     ]
 
 
+def test_basic_table_selection_follows_applied_window_geometry(monkeypatch: pytest.MonkeyPatch) -> None:
+    """非首窗按相对页号传递实际联合矫正结果，原图、纯直角和未采纳的小角度不收紧选型。"""
+    from mineru.backend.analysis.pdf import ocr
+    from mineru.backend.analysis.pdf.text import content
+    from mineru.model.table import selection
+
+    images = [{"img_pil": Image.new("RGB", (120, 80), (angle, 0, 0)), "scale": 2} for angle in (0, 10, 90, 1)]
+    model = SimpleNamespace(
+        device="cpu",
+        layout_model=_Layout(label=21),
+        table_orientation_cls_model=Mock(batch_predict=Mock(return_value=["0"] * 4)),
+        table_ocr_model=Mock(ocr=Mock(return_value=[None])),
+    )
+    recognize = Mock(return_value="<table></table>")
+    monkeypatch.setattr(window, "get_config", Config)
+    monkeypatch.setattr(window, "_get_window_pdf_pages", lambda *_: [object()] * 4)
+    monkeypatch.setattr(window, "load_images_from_pdf_bytes_range", Mock(return_value=images))
+    monkeypatch.setattr(ocr, "_ocr_det", Mock(return_value=[[] for _ in images]))
+    monkeypatch.setattr(content, "_fill_window_block_content_and_lines", lambda *args, **kwargs: args[2])
+    monkeypatch.setattr(selection, "recognize_table", recognize)
+    window._process_pdf_window(
+        b"",
+        MagicMock(),
+        window._ProcessingWindow(1, 2, 4, 7),
+        page_count=8,
+        effort="medium",
+        parse_mode="ocr",
+        image_analysis=False,
+        hybrid_model=model,
+        vlm_predictor=None,
+    )
+    assert [call.kwargs["joint"] for call in recognize.call_args_list] == [False, True, False, False]
+
+
 @pytest.mark.parametrize("asynchronous", [False, True])
 @pytest.mark.parametrize("effort,enabled", [("high", True), ("xhigh", False), ("xhigh", True)])
 @pytest.mark.parametrize("window_size", [2, 8])

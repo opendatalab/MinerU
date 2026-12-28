@@ -205,7 +205,9 @@ class FormulaRecognizer(BaseOCRV20):
             )
 
             for formula_item, bbox in crop_targets:
-                bbox_img = crop_formula_image(image, bbox, formula_item["label"])
+                bbox_img = formula_item.pop("_recognition_crop", None)
+                if bbox_img is None:
+                    bbox_img = crop_formula_image(image, bbox, formula_item["label"])
                 area = bbox_img.shape[0] * bbox_img.shape[1]
 
                 image_info.append((area, len(backfill_list), bbox_img))

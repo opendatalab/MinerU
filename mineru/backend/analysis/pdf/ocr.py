@@ -30,6 +30,7 @@ from .seals import prepare_seal_ocr_image
 
 if TYPE_CHECKING:
     from ....model.runtime.hybrid import HybridLocalModelContext
+    from .block_crops import BlockCrop, BlockCrops
 
 
 @dataclass
@@ -42,6 +43,7 @@ class _OcrDetCrop:
     page_ocr_res_list: list[dict[str, Any]]
     is_text: bool
     vertical_clockwise: bool = False
+    inverse: np.ndarray | None = None
 
 
 def _build_ocr_det_type_and_mfr_enable(
@@ -100,6 +102,36 @@ def _clockwise_table_annotation(block: dict[str, Any], page_blocks: list[dict[st
     return center_x <= owner["bbox"][0] if block["type"] == RAW_CAPTION else center_x >= owner["bbox"][2]
 
 
+def _rectify_ocr_crop(
+    image: np.ndarray, masks: list[dict[str, Any]], plan: BlockCrop, padding: int
+) -> tuple[np.ndarray, list[dict[str, Any]], np.ndarray]:
+    """平移补白坐标，遮罩和检测框随局部裁片同步变换，返回带补白的逆变换。"""
+    from .rectify import transform_points_projective
+
+    forward = plan.matrix.copy()
+    forward[:, 2] -= forward[:, :2] @ (padding, padding)
+    forward[:2] += padding * forward[2]
+    # 页图拉平先遮罩再采样。原图回取和从原图直接拉平的识别图在自己的坐标系重新遮罩。
+    if plan.source is None:
+        masked = mask_formula_regions_for_ocr_det(image, masks)
+        patch = plan.render(masked[padding:-padding, padding:-padding])
+    else:
+        patch = rgb_to_bgr(plan.source)
+    result = np.pad(patch, ((padding, padding), (padding, padding), (0, 0)), constant_values=255)
+    adjusted = []
+    for mask in masks:
+        bounds = normalize_to_int_bbox(mask["bbox"], image_size=image.shape[:2])
+        if bounds is None:
+            continue
+        x, y, r, d = bounds
+        points, valid = transform_points_projective(np.array([[x, y], [r, y], [r, d], [x, d]]), forward)
+        if valid.all() and (box := normalize_to_int_bbox(points, image_size=result.shape[:2])):
+            adjusted.append({"bbox": list(box)})
+    if plan.source is not None:
+        result = mask_formula_regions_for_ocr_det(result, adjusted)
+    return result, adjusted, np.linalg.inv(forward)
+
+
 def _collect_ocr_det_crops(
     np_images: list[Any],
     model_list: list[list[dict[str, Any]]],
@@ -107,12 +139,13 @@ def _collect_ocr_det_crops(
     ocr_det_type: set[str],
     *,
     need_rec_img: bool,
+    block_crops: list[BlockCrops] | None = None,
 ) -> tuple[list[list[dict[str, Any]]], list[_OcrDetCrop]]:
     """收集 OCR det 需要处理的裁剪图，并为每页预建 sidecar 结果列表。"""
     ocr_res_list: list[list[dict[str, Any]]] = []
     crops: list[_OcrDetCrop] = []
 
-    for np_image, page_mfd_res, page_results in zip(np_images, mfd_res, model_list):
+    for i, (np_image, page_mfd_res, page_results) in enumerate(zip(np_images, mfd_res, model_list)):
         page_ocr_res_list: list[dict[str, Any]] = []
         ocr_res_list.append(page_ocr_res_list)
         img_height, img_width = np_image.shape[:2]
@@ -132,7 +165,14 @@ def _collect_ocr_det_crops(
                 _restore_normalized_bbox(res)
             adjusted_mfdetrec_res = get_adjusted_mfdetrec_res(page_mfd_res, useful_list)
             bgr_image = rgb_to_bgr(new_image)  # type: ignore
-            bgr_image = mask_formula_regions_for_ocr_det(bgr_image, adjusted_mfdetrec_res)
+            plan = block_crops[i].get((x0, y0, x1, y1)) if block_crops else None
+            inverse = None
+            if plan is not None:
+                bgr_image, adjusted_mfdetrec_res, inverse = _rectify_ocr_crop(
+                    bgr_image, adjusted_mfdetrec_res, plan, useful_list[0]
+                )
+            else:
+                bgr_image = mask_formula_regions_for_ocr_det(bgr_image, adjusted_mfdetrec_res)
             crops.append(
                 _OcrDetCrop(
                     bgr_image=bgr_image,
@@ -140,6 +180,7 @@ def _collect_ocr_det_crops(
                     adjusted_mfdetrec_res=adjusted_mfdetrec_res,
                     page_ocr_res_list=page_ocr_res_list,
                     is_text=res["type"] == BlockType.TEXT,
+                    inverse=inverse,
                     vertical_clockwise=(
                         need_rec_img
                         and y1 - y0 >= TEXT_REC_ROTATE_RATIO * (x1 - x0)
@@ -173,12 +214,23 @@ def _append_ocr_det_result(
     """将 OCR det 原始框转换为 Hybrid ocr_text sidecar 并写回对应页。"""
     if not ocr_res:
         return
+    mapped = None
+    if crop.inverse is not None:
+        from .rectify import transform_points_projective
+
+        points, valid = transform_points_projective(np.asarray(ocr_res), crop.inverse)
+        keep = valid.all(axis=1)
+        mapped = points[keep]
+        px, py, x, y, r, d, *_ = crop.useful_list
+        np.clip(mapped, (px, py), (px + r - x, py + d - y), out=mapped)
+        ocr_res = [box for box, ok in zip(ocr_res, keep, strict=True) if ok]
     ocr_result_list = get_ocr_result_list(
         ocr_res,
         crop.useful_list,
         need_rec_img,
         crop.bgr_image,
         vertical_clockwise=crop.vertical_clockwise,
+        mapped_boxes=mapped,
     )
     if recovered and need_rec_img:
         for item in ocr_result_list:
@@ -195,9 +247,12 @@ def _ocr_det(
     ocr_det_type: set[str],
     *,
     rescore_empty: bool = False,
+    block_crops: list[BlockCrops] | None = None,
 ) -> list[list[dict[str, Any]]]:
     """执行 Hybrid OCR det sidecar 生成，按运行时配置选择单图或 batch 模式。"""
-    ocr_res_list, crops = _collect_ocr_det_crops(np_images, model_list, mfd_res, ocr_det_type, need_rec_img=need_rec_img)
+    ocr_res_list, crops = _collect_ocr_det_crops(
+        np_images, model_list, mfd_res, ocr_det_type, need_rec_img=need_rec_img, block_crops=block_crops
+    )
 
     if crops:
         batch_images = [crop.bgr_image for crop in crops]
