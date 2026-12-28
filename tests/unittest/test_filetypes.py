@@ -244,3 +244,10 @@ def test_mineru_kit_discovers_and_accepts_csv_inputs(tmp_path: Path) -> None:
     expanded = expand_input_paths([str(tmp_path)])
 
     assert expanded == [csv_path]
+
+
+def test_tif_extension_is_an_image() -> None:
+    """Scanner-style .tif is accepted like .tiff."""
+    assert is_tiered_parse_extension("scan.tif")
+    assert FILE_TYPE_BY_EXTENSION["tif"] == "image"
+    assert mime_type_for_extension("scan.tif") == "image/tiff"
