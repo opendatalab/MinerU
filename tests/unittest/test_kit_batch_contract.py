@@ -8,6 +8,7 @@ from shutil import copyfile
 from typing import Any
 from zipfile import ZipFile, ZIP_DEFLATED
 
+import pypdfium2 as pdfium
 import pytest
 from typer.testing import CliRunner
 
@@ -18,6 +19,7 @@ from mineru.kit.common import OUTPUT_FILE_SUFFIXES, resolve_batch_output_paths
 from mineru.kit.main import app
 from mineru.parser import parse as local_parse
 from mineru.parser.api_client import _V1APIError
+from mineru.parser.page_range import parse_page_range
 
 
 def _csv(path: Path) -> Path:
@@ -175,6 +177,33 @@ def test_remote_preserves_error_codes_and_batch_policy(
     assert code in result.output
     assert calls == (["a.csv", "b.csv"] if remaining else ["a.csv"])
     assert (tmp_path / "out" / "b.md").exists() is remaining
+
+
+def test_page_range_that_does_not_fit_one_document_does_not_stop_batch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """所选页超出单个 PDF 或遇到不支持选页的格式时，仍继续解析其余文档。"""
+    source = tmp_path / "docs"
+    source.mkdir()
+    for name, pages in (("a.pdf", 6), ("b.pdf", 2), ("d.pdf", 6)):
+        with pdfium.PdfDocument.new() as document:
+            for _ in range(pages):
+                document.new_page(200, 200)
+            document.save(str(source / name))
+    native = _csv(source / "c.csv")
+
+    def parse_selected(path: Path, *, page_range: str, **kwargs: Any) -> Any:
+        """原生文件走真实解析，PDF 使用真实页数校验并省去模型推理。"""
+        if path == native:
+            return local_parse(path, tier="flash", page_range=page_range)
+        with pdfium.PdfDocument(path) as document:
+            parse_page_range(page_range, len(document))
+        return local_parse(_csv(tmp_path / f"{path.stem}.csv"), tier="flash")
+
+    monkeypatch.setattr(parse, "local_parse", parse_selected)
+    result = _invoke([source], tmp_path / "out", "--pages", "4-6")
+    assert result.exit_code == 1
+    assert sorted(path.name for path in (tmp_path / "out").iterdir()) == ["a.md", "d.md"]
+    assert result.output.count("page_range_invalid") == 2
+    assert "succeeded=2, skipped=0, failed=2, unprocessed=0" in " ".join(result.output.split())
 
 
 def test_remote_does_not_upload_recognized_non_document(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
