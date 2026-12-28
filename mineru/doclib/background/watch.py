@@ -9,7 +9,7 @@ from pathlib import Path
 
 from watchfiles import Change, awatch
 
-from ...filetypes import DISCOVERABLE_EXTENSIONS, is_office_temp_lock_file
+from ...filetypes import DISCOVERABLE_EXTENSIONS, IMAGE_EXTENSIONS, is_office_temp_lock_file
 from ..core.db import DatabaseManager
 from ..services.config_svc import ConfigService
 from ..services.ingest_svc import IngestService
@@ -227,7 +227,9 @@ class WatchLoop:
     async def _handle_event(self, filepath: str, watch_id: int, *, watch_root: str | None = None) -> None:
         filepath = rebase_watch_event_path(filepath, watch_root) if watch_root is not None else normalize_doclib_path(filepath)
         ext = Path(filepath).suffix.lstrip(".").lower()
-        if ext not in DISCOVERABLE_EXTENSIONS or is_office_temp_lock_file(filepath):
+        # 图片不会自动入库，只处理其删除事件。
+        deleted_image = ext in IMAGE_EXTENSIONS and not os.path.lexists(filepath)
+        if (ext not in DISCOVERABLE_EXTENSIONS and not deleted_image) or is_office_temp_lock_file(filepath):
             return
         # 与目录扫描一致，先跳过隐藏目录中的新文件，仅刷新仍在跟踪的活动记录。
         if watch_root is not None and _in_hidden_directory(filepath, watch_root):

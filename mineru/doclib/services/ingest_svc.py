@@ -176,6 +176,9 @@ class IngestService:
         ext = Path(path).suffix.lower().lstrip(".")
         existing = cast(FileRow | None, await self.db.fetchone("SELECT * FROM files WHERE path=?", (path,)))
         if ext not in INGESTIBLE_EXTENSIONS or (ext in IMAGE_EXTENSIONS and not allow_images) or is_office_temp_lock_file(path):
+            # 图片只在用户解析时入库，但已登记的图片被删除或移走后，仍需更新状态。
+            if ext in IMAGE_EXTENSIONS and existing and existing["status"] == FILE_STATUS_ACTIVE and not os.path.lexists(path):
+                return await self._refresh_missing_file(path, existing)
             return FileRefreshResult(file=_file_info(existing), status="unsupported")
 
         try:
