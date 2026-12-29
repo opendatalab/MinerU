@@ -62,6 +62,8 @@ def refine_cell_text(
     spans = [list(cell["spans"]) for cell in cells]
     split_boxes, plans, heights = [], [], []
     placeholders = []
+    native = hasattr(type(ocr_engine), "recognize_boxes")
+    protected = []
     for i, group in enumerate(spans):
         for token in group:
             x0, y0, x1, y1 = token["bbox"]
@@ -86,18 +88,25 @@ def refine_cell_text(
             clipped = (max(0, int(x0)), max(0, int(y0)), min(width, int(np.ceil(x1))), min(height, int(np.ceil(y1))))
             if clipped[0] >= clipped[2] or clipped[1] >= clipped[3]:
                 continue
+            is_native_token = native and float(token.get("confidence") or 0.0) >= 1.0
+            if is_native_token:
+                # 模型额外划出的空列不能重复补读已由横向原文框覆盖的字形。
+                protected.append(clipped)
             pieces = _pieces(grey, clipped, edges)
             destinations = [owners[r, np.searchsorted(col_edges, (p[0] + p[2]) / 2, side="right")] for p in pieces]
             if len(set(destinations)) < 2:
                 continue
             start = len(split_boxes)
             split_boxes.extend(pieces)
-            plans.append((i, token, destinations, start, len(split_boxes)))
+            plans.append((i, token, destinations, start, len(split_boxes), is_native_token))
 
-    protected = placeholders.copy()
+    protected.extend(placeholders)
     split_results = recognize_lines(image, split_boxes, ocr_engine) or []
-    for i, token, destinations, start, stop in plans:
+    for i, token, destinations, start, stop, is_native_token in plans:
         group = split_results[start:stop]
+        # 列界可能切入字形，拆分前后原文不守恒时保留整框。
+        if is_native_token and "".join("".join(text.split()) for text, _ in group) != "".join(token["text"].split()):
+            continue
         if not group or not all(text and score >= 0.5 for text, score in group):
             # 原串已完整保留，不能在相邻空格中再次补读它的片段。
             protected.extend(split_boxes[start:stop])

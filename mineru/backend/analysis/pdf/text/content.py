@@ -32,6 +32,7 @@ from ..snapshots import (
     get_visible_chars,
     get_visible_chars_with_geometry,
 )
+from .diagnostics import mark_unsupported_ocr, unsupported_scripts
 from .inline_images import record_inline_images
 from .lines import group_spans_to_lines
 from .models import _AnalyzeLine, _AnalyzeSpan
@@ -39,6 +40,8 @@ from .native import (
     MAX_NATIVE_TEXT_CHARS_PER_PAGE,
     POST_OCR_ANGLE_KEY,
     POST_OCR_FALLBACK_CONTENT_KEY,
+    POST_OCR_REASON_KEY,
+    POST_OCR_REASON_LOW_DENSITY,
     SpanBlockMatcher,
     __replace_ligatures,
     __replace_unicode,
@@ -425,6 +428,14 @@ def _apply_window_post_ocr(
 
     for span, ocr_res in zip(need_ocr_spans, ocr_res_list):
         ocr_text, ocr_score = ocr_res
+        scripts = unsupported_scripts(span.metadata.get(POST_OCR_FALLBACK_CONTENT_KEY, ""))
+        if scripts:
+            mark_unsupported_ocr()
+            if span.metadata.get(POST_OCR_REASON_KEY) == POST_OCR_REASON_LOW_DENSITY and not scripts.issubset(
+                unsupported_scripts(ocr_text)
+            ):
+                _restore_post_ocr_fallback(span)
+                continue
         if ocr_score > OcrConfidence.min_confidence and (
             POST_OCR_FALLBACK_CONTENT_KEY not in span.metadata or ocr_text.strip()
         ):

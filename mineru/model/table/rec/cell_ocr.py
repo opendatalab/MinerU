@@ -93,6 +93,8 @@ def recognize_lines(image: np.ndarray, boxes: list[Box], ocr_engine: Any) -> lis
     if not boxes:
         return []
     try:
+        if hasattr(type(ocr_engine), "recognize_boxes"):
+            return ocr_engine.recognize_boxes(image, boxes)
         result = ocr_engine.ocr([image[y:b, x:r] for x, y, r, b in boxes], det=False, tqdm_enable=False)
     except Exception as exc:
         logger.warning("Table cell recognition failed: {}", exc)

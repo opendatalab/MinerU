@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from collections.abc import Collection
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 from docvortex.image import gray_image, morphology, resize_image
@@ -389,6 +389,7 @@ def recognize_table(
     image_boxes: dict[int, BBox] | None = None,
     prepared: PreparedTable | None = None,
     joint: bool = False,
+    ocr_engine: Any = None,
 ) -> str:
     """原图选定结构模型，含图表必要时遮图复核 UNet，最后只在原图上补读一次。"""
     boxes = np.asarray([word[0] for word in tokens], dtype=float).reshape(-1, 4, 2)
@@ -427,13 +428,14 @@ def recognize_table(
                 if wired is not None and accept_unet(wired[0], boxes, *rgb.shape[:2]):
                     other = evidence(wired[0], boxes, lines.scale, lines.conflict(wired[0]))
                     pick = _review_lynx(primary, other, lines, grid, boxes, joint=joint)
+    render_options = {"ocr_engine": ocr_engine} if ocr_engine is not None else {}
     if pick == "UNet" and wired is not None:
         if image_boxes:
             wired = _recover_image_cells(context.wired_table_model, rgb, wired, image_boxes.values(), lines, boxes)
-        result = context.wired_table_model.render(rgb, wired, tokens, atomic, image_boxes=image_boxes)
+        result = context.wired_table_model.render(rgb, wired, tokens, atomic, image_boxes=image_boxes, **render_options)
         if result:
             return result
         logger.warning("UNet returned an empty table, using LynxTSR")
     if lynx is None:
         lynx = context.lynx_table_model.detect(rgb, tokens, atomic, image_boxes=image_boxes)
-    return context.lynx_table_model.render(rgb, lynx)
+    return context.lynx_table_model.render(rgb, lynx, **render_options)

@@ -78,6 +78,7 @@ from .snapshots import (
     get_page_snapshot_entry,
     get_visible_chars_with_geometry,
 )
+from .text.diagnostics import record_window_text
 from .visual_containers import supplement_missing_image_block_containers as _supplement_missing_image_block_containers
 
 if TYPE_CHECKING:
@@ -317,6 +318,11 @@ def _process_text_and_formulas(
                 np_images,
                 table_detections,
                 joint_pages=joint_pages,
+                parse_mode=parse_mode,
+                pdf_pages=pdf_pages,
+                images_list=images_list,
+                page_text_geometries=page_text_geometries,
+                page_snapshots=page_snapshots,
             )
         # 将行间公式span回填入block
         _apply_medium_display_formula_results(
@@ -801,6 +807,12 @@ def _finish_pdf_window(
             [vl_style_layout_blocks[i] for i in indices],
         )
 
+    record_window_text(
+        window.start,
+        window_model_list,
+        page_text_geometries,
+        np_images if parse_mode == "ocr" and effort in {"flash", "medium"} else None,
+    )
     with stage_timer("pdf.image_assets"):
         _attach_visual_block_images(
             window_model_list,
