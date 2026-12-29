@@ -165,3 +165,25 @@ def test_unet_requires_complete_reconstruction(mode: str) -> None:
         assert model.ocr_engine.ocr.call_count == 1
     else:
         assert "<td></td><td>九</td><td></td><td></td>" in actual.pred_html
+
+
+def test_unet_fill_blank_rec_keeps_bgr_channel_order_and_contrast() -> None:
+    """空格补读应直接复用 LoadImage 转换后的 BGR 图像，避免蓝字被对比度门槛误丢。"""
+    rgb = np.full((40, 80, 3), 255, np.uint8)
+    rgb[10:30, 10:30] = (200, 0, 0)
+    rgb[10:30, 50:70] = (0, 160, 255)
+    model = object.__new__(WiredTableRecognition)
+    model.load_img = LoadImage()
+    model.ocr_engine = Mock()
+    model.table_recover = Mock(return_value=(None, np.array([[0, 0, 0, 0], [0, 0, 1, 1]])))
+    model.ocr_engine.ocr.side_effect = lambda crops, **_kwargs: [[(f"CELL{i}", 0.99) for i in range(len(crops))]]
+    boxes = np.asarray([[[0, 0], [0, 40], [40, 40], [40, 0]], [[40, 0], [40, 40], [80, 40], [80, 0]]])
+
+    actual = model(rgb, [], structure=(boxes, boxes.copy()))
+
+    assert actual.pred_html is not None
+    assert "<td>CELL0</td><td>CELL1</td>" in actual.pred_html
+    crops = model.ocr_engine.ocr.call_args_list[0].args[0]
+    assert len(crops) == 2
+    assert crops[0][15, 15].tolist() == [0, 0, 200]
+    assert crops[1][15, 15].tolist() == [255, 160, 0]

@@ -12,7 +12,6 @@ from docvortex.image import gray_image
 from loguru import logger
 
 from .....types import BBox
-from ....ocr.image import rgb_to_bgr
 from ....registry import small_model_repo
 from ..cell_ocr import recognize_lines, side_image, text_lines
 from ..cell_symbols import SymbolCell, recover_cell_symbols
@@ -247,7 +246,6 @@ class WiredTableRecognition:
     ) -> Dict[int, List[Any]]:
         """找到poly对应为空的框，尝试将直接将poly框直接送到识别中"""
         engine = self.ocr_engine if ocr_engine is None else ocr_engine
-        bgr_img = rgb_to_bgr(img)
         img_crop_info_list = []
         boxes = []
         for i in range(sorted_polygons.shape[0]):
@@ -266,7 +264,7 @@ class WiredTableRecognition:
             if (x2 - x1) / (y2 - y1) > 20 or (y2 - y1) / (x2 - x1) > 20:
                 # logger.warning(f"Box {i} has invalid aspect ratio: {x1, y1, x2, y2}")
                 continue
-            img_crop = bgr_img[int(y1) : int(y2), int(x1) : int(x2)]
+            img_crop = img[int(y1) : int(y2), int(x1) : int(x2)]
 
             # 计算span的对比度，低于0.20的span不进行ocr
             if calculate_contrast(img_crop, img_mode="bgr") <= 0.17:
@@ -281,9 +279,9 @@ class WiredTableRecognition:
             # 补读与跨格拆分共用已转义的结果，原生引擎需要用整表坐标反查字符。
             native = hasattr(type(engine), "recognize_boxes")
             if native:
-                results = recognize_lines(bgr_img, boxes, engine)
+                results = recognize_lines(img, boxes, engine)
             else:
-                raw = engine.ocr([bgr_img[y:b, x:r] for x, y, r, b in boxes], det=False)
+                raw = engine.ocr([img[y:b, x:r] for x, y, r, b in boxes], det=False)
                 results = [(html.escape(text or ""), score) for text, score in raw[0]] if raw and raw[0] else None
             if results is None or len(results) != len(boxes):
                 return cell_box_map
