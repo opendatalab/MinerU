@@ -96,7 +96,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         state.telemetry_svc = TelemetryService(TelemetryStore(state.db))
         await state.telemetry_svc.initialize()
         state.ingest_svc = IngestService(
-            state.db, state.fts, state.config_svc, health=state.health, telemetry_svc=state.telemetry_svc
+            state.db, state.fts, state.config_svc, health=state.health, data_dir=data_dir, telemetry_svc=state.telemetry_svc
         )
         state.parse_queue_svc = ParseQueueService(
             state.db,
