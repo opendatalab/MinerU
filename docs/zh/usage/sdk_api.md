@@ -15,6 +15,10 @@ restored = ParseResult.from_json(result.to_json())
 assert restored.to_dict() == result.to_dict()
 ```
 
+用 `result.middle_json.extensions.get("source_file_suffix")` 读取原始文件后缀，值为小写且不含点。
+例如 `photo.JPEG` 返回 `jpeg`，`metadata.file_suffix` 则是解析时使用的 `pdf`。
+无后缀文件和旧结果可能没有这个字段。仅用于展示时，可回退到 `result.middle_json.metadata.file_suffix`。
+
 用同一个入口解析 iWork 和 LaTeX 文件。两个 LaTeX 后缀都对应 `tex`，Word 批注和 Keynote 演讲者备注使用 `page_footnote`。详见[原生文档的输入范围](tiers.md)。
 
 ```python

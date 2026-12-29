@@ -1300,7 +1300,8 @@ async def _run_execution(
             data = extracted.data
             if prepared is None and isinstance(req.source, _UrlSource):
                 _validate_url_input(rec, extracted)
-            suffix = pathlib.Path(req.file_name).suffix
+            source_suffix = pathlib.Path(req.file_name).suffix
+            suffix = source_suffix
             stype = _suffix_type(req.file_name)
             if not stype and not suffix and isinstance(req.source, _UrlSource) and extracted.media_type == "text/html":
                 stype = "html"
@@ -1332,6 +1333,9 @@ async def _run_execution(
             )
             if rec.status in {"canceled", "failed"}:
                 return
+            if not source_suffix:
+                # 无后缀的网页只为本地解析临时补 .html，不能将其当作用户文件名的一部分。
+                result.middle_json.extensions.pop("source_file_suffix", None)
             actual_metadata = MinerUMetadata.model_validate(result.middle_json.extensions.get("mineru"))
             from .task_outputs import build_task_output
 

@@ -15,6 +15,12 @@ restored = ParseResult.from_json(result.to_json())
 assert restored.to_dict() == result.to_dict()
 ```
 
+Use `result.middle_json.extensions.get("source_file_suffix")` to read the original
+filename extension in lowercase without the dot. For `photo.JPEG` it returns
+`jpeg`, while `metadata.file_suffix` is `pdf`, the format used for parsing.
+For display, fall back to `result.middle_json.metadata.file_suffix` when the
+input has no extension or an older result lacks the field.
+
 Use the same entry point for iWork and LaTeX. Both LaTeX extensions map to `tex`. Word comments and Keynote presenter notes appear as `page_footnote` blocks. See [native document inputs](tiers.md).
 
 ```python

@@ -46,6 +46,7 @@ class _PreparedInput:
     pagination_plan_json: str | None = None
     pagination_plan_sha256: str | None = None
     single_image_plan_json: str | None = None
+    source_file_suffix: str | None = None
 
     def result(self, middle_json: MiddleJson) -> ParseResult:
         """单页图片记录实际编码计划，供本地或远程结果按原像素重放。"""
@@ -143,6 +144,7 @@ class MinerUParser(DocumentParser):
             source_context=prepared.source_context,
             vlm_config=self.vlm_config,
             source_properties=prepared.source_properties,
+            source_file_suffix=prepared.source_file_suffix,
         )
 
     async def _arun_analysis(self, prepared: _PreparedInput) -> tuple[MiddleJson, ModelJson]:
@@ -157,6 +159,7 @@ class MinerUParser(DocumentParser):
             source_context=prepared.source_context,
             vlm_config=self.vlm_config,
             source_properties=prepared.source_properties,
+            source_file_suffix=prepared.source_file_suffix,
         )
 
     def _prepare_input(
@@ -172,6 +175,7 @@ class MinerUParser(DocumentParser):
         page_range = normalize_page_range_input(page_range)
 
         file_name = path.stem
+        source_file_suffix = path.suffix[1:].lower() or None
         if has_iwork_suffix(path) and path.is_dir():
             raise InvalidRequestError("file_type_unsupported", "Save the iWork package as a single file.", "input")
         try:
@@ -258,6 +262,7 @@ class MinerUParser(DocumentParser):
             file_name=file_name,
             file_bytes=file_bytes,
             file_suffix=cast(FileSuffix, suffix),
+            source_file_suffix=source_file_suffix,
             source_context=resolved_source_context,
             retained_page_indices=retained_page_indices,
             broken_page_indices=broken_page_indices,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 
 import pytest
@@ -11,6 +12,8 @@ from doclib_test_utils import create_content_read_service, create_parse_services
 from mineru.doclib.background.watch import WatchLoop
 from mineru.doclib.core.db import DatabaseManager
 from mineru.doclib.core.fts import FTSManager
+from mineru.doclib.core.middle_json import read_cached_middle_json
+from mineru.doclib.core.parse_artifacts import parse_artifact_directory
 from mineru.doclib.services.config_svc import ConfigService
 from mineru.doclib.services.scan_svc import ScanService
 from mineru.errors import InvalidRequestError
@@ -73,6 +76,19 @@ def test_doclib_native_upgrade_and_read(tmp_path: Path, ext: str) -> None:
             needle = {"key": "演讲者备注", "pages": "emoji", "numbers": "Zürich"}.get(ext, "Nebula" if tex else "请确认")
             assert needle in doc.content and await fts.search(needle)
             assert (await services.queue.request_parse(str(source))).cache_hit
+            if ext == "wps":
+                # 同一内容的 DOC 与 WPS 命中同一缓存，不能共享文件名后缀。
+                other = tmp_path / "alias.DOC"
+                other.write_bytes(source.read_bytes())
+                await services.ingest.ensure_ingested(str(other))
+                assert (await services.queue.request_parse(str(other))).cache_hit
+                directory = Path(parse_artifact_directory(str(tmp_path), sha, "flash"))
+                batch = next(directory.glob("*.json"))
+                assert "source_file_suffix" not in json.loads(batch.read_text(encoding="utf-8"))["extensions"]
+                for path, suffix in ((source, "wps"), (other, "doc"), (None, None)):
+                    cached = read_cached_middle_json(batch, source_path=path)
+                    assert cached.metadata.file_suffix == "doc"
+                    assert cached.extensions.get("source_file_suffix") == suffix
             for options, code in [
                 ({"tier": "standard"}, "tier_unsupported_for_file_type"),
                 ({"remote": True}, "remote_unsupported_for_file_type"),

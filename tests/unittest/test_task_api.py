@@ -224,7 +224,9 @@ def test_manifest_uploads_and_zip_only_status(service: tuple[TestClient, FastAPI
     assert [file["status"] for file in ready["files"]] == ["completed", "waiting-file"]
     assert [link["file_id"] for link in pending_files(ready)] == [task["files"][1]["file_id"]]
     assert _job_count(app) == 1
-    assert b"Preserved content" in _archive(client, ready)["markdown.md"]
+    contents = _archive(client, ready)
+    assert b"Preserved content" in contents["markdown.md"]
+    assert json.loads(contents["middle_json.json"])["extensions"]["source_file_suffix"] == "html"
     _upload(client, ready, inputs)
     result = _terminal(client, task)
     assert result["status"] == "completed" and _job_count(app) == 2
@@ -823,6 +825,20 @@ def test_url_html_preserves_source_context(
     assert contexts[0].source_uri == _url_manifest().get("url")
     assert contexts[0].transport_encoding == "utf-8"
     assert contexts[0].local_resource_root is None
+
+
+def test_url_temporary_html_suffix_is_not_a_source_suffix(
+    service: tuple[TestClient, FastAPI], url_downloads: list[httpx.Request]
+) -> None:
+    """无后缀的逻辑文件名不应记录服务端临时补充的 HTML 后缀。"""
+    client, _ = service
+    response = client.post("/v1/tasks", json={"files": [_url_manifest(file_name="article")], "output_formats": ["default"]})
+    assert response.status_code == 202, response.text
+    result = _terminal(client, response.json())
+    assert result["status"] == "completed", result
+    middle = json.loads(_archive(client, result)["middle_json.json"])
+    assert middle["metadata"]["file_suffix"] == "html"
+    assert "source_file_suffix" not in middle["extensions"]
 
 
 def test_url_logical_filename_drives_flash_fallback(

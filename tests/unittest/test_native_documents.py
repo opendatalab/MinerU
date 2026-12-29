@@ -8,12 +8,15 @@ from zipfile import ZipFile
 
 import docvortex
 import pytest
+from PIL import Image
 
+from mineru.backend.analysis.contracts import AnalysisResult
 from mineru.backend.analyze import doc_analyze
 from mineru.errors import InvalidRequestError
 from mineru.filetypes import (
     DISCOVERABLE_EXTENSIONS,
     FLASH_ONLY_PARSE_EXTENSIONS,
+    IMAGE_EXTENSIONS,
     OFFICE_EXTENSIONS,
     TEXT_EXTENSIONS,
     TEXT_FILE_TYPES,
@@ -28,6 +31,23 @@ from mineru.parser import MinerUApiParser, ParseResult, parse, parse_async
 from mineru.render import render_content_list, render_content_list_v2, render_latex
 
 _SAMPLES = Path(__file__).parents[1] / "fixtures/native_documents"
+
+
+@pytest.mark.parametrize("ext", sorted(IMAGE_EXTENSIONS))
+def test_image_source_file_suffix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ext: str) -> None:
+    """图片走真实的 PDF 预处理，保留 JPG/JPEG、TIF/TIFF 等原始拼写，仅替换模型推理。"""
+    source = tmp_path / f"图.v1.{ext.upper()}"
+    Image.new("RGB", (48, 32), "white").save(source)
+
+    def analyze_image(data: bytes, **kwargs: object) -> AnalysisResult:
+        """确认实际交给推理的内容已经是 PDF。"""
+        assert data.startswith(b"%PDF-")
+        return AnalysisResult(model_list=[[]], effort="flash", parse_mode="ocr", elapsed=0)
+
+    monkeypatch.setattr("mineru.backend.analysis.pdf.pipeline.analyze_pdf", analyze_image)
+    result = parse(source, tier="flash")
+    assert result.middle_json.metadata.file_suffix == "pdf"
+    assert result.to_dict()["extensions"]["source_file_suffix"] == ext
 
 
 @pytest.mark.parametrize("ext,suffix", [("wps", "doc"), ("et", "xlsx"), ("dps", "pptx")])
@@ -55,6 +75,8 @@ def test_wps_office_flash_input(tmp_path: Path, ext: str, suffix: str) -> None:
     validate_parse_input(source)
     result = parse(source, tier="flash")
     assert result.middle_json.metadata.file_suffix == suffix
+    assert result.middle_json.extensions["source_file_suffix"] == ext
+    assert result.structured_content()["extensions"]["source_file_suffix"] == ext
     assert result.middle_json.extensions["mineru"]["tier"] == "flash"
     assert result.markdown().strip()
     with pytest.raises(InvalidRequestError) as exc:
@@ -112,7 +134,10 @@ def test_native_analysis(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ext: s
     result = parse(source, tier="flash")
     assert result == asyncio.run(parse_async(source, tier="flash"))
     middle, model = doc_analyze(source.read_bytes(), file_suffix=expected.metadata.file_suffix)
-    assert middle == result.middle_json == ParseResult.from_json(result.to_json()).middle_json
+    assert result.middle_json == ParseResult.from_json(result.to_json()).middle_json
+    assert "source_file_suffix" not in model.extensions and "source_file_suffix" not in middle.extensions
+    assert result.middle_json.extensions["source_file_suffix"] == ext
+    assert result.middle_json == middle.model_copy(update={"extensions": {**middle.extensions, "source_file_suffix": ext}})
     assert model.pages == expected.pages
     assert model.metadata == middle.metadata
     assert model.metadata.document == expected.metadata.document

@@ -222,6 +222,9 @@ class ConversionService:
                 ocr_mode="ocr" if validated.suffix in PDF_EXTENSIONS and inputs.force_ocr else "auto",
                 status_callback=emit,
             )
+            if prepared and validated.suffix in IMAGE_EXTENSIONS:
+                # 图片上传后实际提交的是分页 PDF，导出时还原用户所选图片的扩展名。
+                result.middle_json.extensions["source_file_suffix"] = validated.suffix
             if prepared and validated.suffix in PDF_EXTENSIONS and prepared.parse_path != prepared.source_path:
                 result.middle_json.metadata.document = await run_sync_output(prepared.read_pdf_properties)
             # 先消费本轮已发出的解析通知，保持阶段和解析耗时的顺序。
