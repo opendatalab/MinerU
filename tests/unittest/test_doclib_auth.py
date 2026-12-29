@@ -19,7 +19,7 @@ import yaml
 from doclib_test_utils import DOCLIB_AUTH_HEADERS, TEST_DOCLIB_TOKEN, authenticated_doclib_config
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
-from test_private_file_windows import _read_dacl
+from test_private_file_windows import _expected_private_dacl, _read_dacl
 
 from mineru import config as configuration
 from mineru.cli.commands import server as server_commands
@@ -190,12 +190,7 @@ def _assert_private_directory(path: Path) -> None:
     """先验收目录本身的权限，防止凭证生成成功掩盖目录创建时的过度授权。"""
     assert path.is_dir()
     if os.name == "nt":
-        dacl = _read_dacl(path)
-        assert dacl.startswith("D:P")
-        assert ";;;AU)" not in dacl and ";;;S-1-5-11)" not in dacl
-        assert dacl.count("(") == 3
-        assert "(A;OICI;FA;;;S-1-" in dacl
-        assert "(A;OICI;FA;;;SY)" in dacl and "(A;OICI;FA;;;BA)" in dacl
+        assert _read_dacl(path) == _expected_private_dacl(directory=True)
     else:
         assert stat.S_IMODE(path.stat().st_mode) == 0o700
 
