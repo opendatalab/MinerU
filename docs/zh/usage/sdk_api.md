@@ -19,12 +19,15 @@ assert restored.to_dict() == result.to_dict()
 例如 `photo.JPEG` 返回 `jpeg`，`metadata.file_suffix` 则是解析时使用的 `pdf`。
 无后缀文件和旧结果可能没有这个字段。仅用于展示时，可回退到 `result.middle_json.metadata.file_suffix`。
 
-用同一个入口解析 iWork 和 LaTeX 文件。两个 LaTeX 后缀都对应 `tex`，Word 批注和 Keynote 演讲者备注使用 `page_footnote`。详见[原生文档的输入范围](tiers.md)。
+同一个入口也能直接解析 WPS Office、Apple iWork 和 LaTeX 文件。WPS 文件按内容识别为对应的 Office 格式，两个 LaTeX 后缀都对应 `tex`。Word 批注和 Keynote 演讲者备注使用 `page_footnote`。详见[支持的输入格式](tiers.md#supported-formats)。
 
 ```python
 from mineru.parser import parse
 
-for path in ("report.pages", "budget.numbers", "slides.key", "paper.tex"):
+for path in (
+    "report.wps", "budget.et", "slides.dps",
+    "report.pages", "budget.numbers", "slides.key", "paper.tex",
+):
     result = parse(path, tier="flash")
     print(result.middle_json.metadata.file_suffix, result.markdown())
 ```

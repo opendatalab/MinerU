@@ -13,7 +13,8 @@
 基础包已经提供 ONNX 与 llama.cpp；Basic 不要求额外安装 Torch。
 非 PDF 原生格式使用 DocVortex，与 PDF 推理档位不是同一种实现；不承诺 Flash 对原生格式的质量总是最低。
 
-Apple iWork（`.pages`、`.numbers`、`.key`）和 LaTeX（`.tex`、`.latex`）均按整本原生解析，记录 `flash/txt`。
+现代 WPS Office（`.wps`、`.et`、`.dps`）、Apple iWork（`.pages`、`.numbers`、`.key`）和 LaTeX（`.tex`、`.latex`）均按整本原生解析，记录 `flash/txt`。
+WPS 文件按内容识别为对应的 Office 格式，`metadata.file_suffix` 分别为 `doc/docx`、`xls/xlsx`、`ppt/pptx`，原始后缀保存在 `extensions.source_file_suffix`。
 两个 LaTeX 后缀在共享协议中归一为 `tex`。Doclib 保留历史纯文本索引直到下次解析成功。
 Word 重新解析时以新正文和批注原子替换同档 Flash 索引，已有缓存不批量回填。
 

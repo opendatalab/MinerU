@@ -297,6 +297,7 @@ def _render_header() -> str:
     template = _resource_text("gradio_header.html")
     values = {
         "{{HEADER_DOCS_URL}}": MESSAGES["docs_url"][1],
+        "{{HEADER_FORMATS_URL}}": MESSAGES["header_formats_url"][1],
         "{{HEADER_MODEL_HUGGINGFACE_LINK}}": "Hugging Face",
         "{{HEADER_MODEL_MODELSCOPE_LINK}}": "ModelScope",
         "{{HEADER_PAPER_MINERU_REPORT}}": "MinerU",
@@ -306,6 +307,7 @@ def _render_header() -> str:
     for placeholder, key in {
         "HEADER_TITLE": "header_title",
         "HEADER_SUBTITLE": "header_subtitle",
+        "HEADER_FORMATS": "header_formats",
         "HEADER_SUPPORT_TEXT": "header_support_text",
         "HEADER_CODE_LINK": "code",
         "HEADER_MODEL_LINK": "model",
