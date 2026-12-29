@@ -43,7 +43,7 @@ def test_docvortex_version_range() -> None:
     dependencies = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]["dependencies"]
     (docvortex,) = (req for req in map(Requirement, dependencies) if req.name == "docvortex")
     assert docvortex.marker is None
-    assert docvortex.specifier == SpecifierSet(">=0.11.1,<0.12")
+    assert docvortex.specifier == SpecifierSet(">=0.11.2,<0.12")
 
 
 def test_webgpu_dependency_is_shared_by_all_platforms() -> None:
