@@ -6,7 +6,9 @@ from typing import Any
 import pytest
 
 from mineru.config import SQLiteConfig
-from mineru.doclib.core.db import DatabaseManager
+from mineru.doclib.core.db import DEFAULT_EXCLUDE_RULES, DatabaseManager
+from mineru.doclib.services.config_svc import ConfigService
+from mineru.doclib.types import RULE_TYPE_EXCLUDE
 from mineru.errors import ServerBusyError
 
 
@@ -326,3 +328,27 @@ def test_concurrent_reads_and_writes_complete_without_lock_errors(tmp_path: Path
         assert row == {"value": 80}
 
     asyncio.run(_run())
+
+
+def test_removed_default_exclude_rule_stays_removed_after_restart(tmp_path: Path) -> None:
+    """默认排除规则只在新建数据库时写入，用户删除后重启不得恢复，其余规则也不得重复。"""
+
+    async def scenario() -> None:
+        """对同一数据库文件再次初始化，模拟服务重启。"""
+        db_path = str(tmp_path / "doclib.db")
+        db = DatabaseManager(db_path)
+        await db.initialize()
+        config = ConfigService(db)
+        defaults = {rule["pattern"]: rule["id"] for rule in await config.list_rules(RULE_TYPE_EXCLUDE)}
+        assert set(defaults) == {pattern for _, pattern in DEFAULT_EXCLUDE_RULES}
+
+        await config.remove_rule(defaults.pop("*/build/*"), RULE_TYPE_EXCLUDE)
+        restarted = DatabaseManager(db_path)
+        await restarted.initialize()
+        config = ConfigService(restarted)
+
+        assert {rule["pattern"]: rule["id"] for rule in await config.list_rules(RULE_TYPE_EXCLUDE)} == defaults
+        assert not await config.is_path_excluded("/projects/build/report.pdf")
+        assert await config.is_path_excluded("/projects/node_modules/report.pdf")
+
+    asyncio.run(scenario())
