@@ -181,6 +181,8 @@ mineru config parsing-rules remove <rule-id>
 
 `show`、`get`、规则 `add/list` 支持 `--json`；`set/unset/remove` 当前输出人类可读文本。
 
+`exclude-rules` 和 `parsing-rules` 按原样保存路径模式。匹配时，开头的 `~/` 会展开为运行 Doclib 服务的用户的主目录。使用引号包住模式（如 `"~/论文/*.pdf"`），可避免本地 shell 提前展开。
+
 ## 7. watch
 
 watch 用于自动发现文件并建立本地索引。
