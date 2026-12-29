@@ -327,16 +327,28 @@ def _add_table_headers(soup: BeautifulSoup) -> None:
     """只在含表格的结果预览中启用表头冻结，保持下载和正文结构不变。"""
     if soup.head is None or soup.find("table") is None:
         return
-    style = soup.new_tag("style", media="screen")
+    style = soup.new_tag("style")
     style.string = """
+@media print { .mineru-header-copy { display: none; } }
+@media screen {
+/* 不需要横滚时，表头直接相对结果视口吸顶。 */
+.docvortex-document table.mineru-fit-table { overflow: clip; }
 .mineru-frozen-header {
-    position: sticky; z-index: 1;
+    position: sticky; top: var(--mineru-outline-toolbar-height, 0px); z-index: 1;
     background: var(--docvortex-surface);
     box-shadow: 0 -1px var(--docvortex-surface);
 }
 /* 合并边框随表身滚动，冻结时在表头单元格上补画分隔线。 */
-.mineru-frozen-header :is(th, td) {
+.mineru-fit-table .mineru-frozen-header :is(th, td) {
     outline: 1px solid var(--docvortex-border);
+}
+.mineru-table-grid { display: grid; grid-template-columns: minmax(0, 1fr); margin: 1rem 0; }
+.mineru-table-grid > * { grid-area: 1 / 1; min-width: 0; }
+.mineru-table-grid > table { margin: 0; }
+.mineru-header-copy {
+    align-self: start; overflow: hidden; pointer-events: none;
+    border-collapse: collapse; border-spacing: 0;
+}
 }"""
     soup.head.append(style)
     script = soup.new_tag("script", attrs={"data-mineru-table-headers": ""})
