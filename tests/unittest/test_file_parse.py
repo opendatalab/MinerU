@@ -567,6 +567,14 @@ def test_restart_uses_existing_task_and_isolates_upstream(tmp_path: Path) -> Non
         assert client.get("/v1/file_parse/request_1").status_code == 404
 
 
+def test_equivalent_api_urls_share_the_recovery_namespace(tmp_path: Path) -> None:
+    """协议/主机大小写与默认端口等价时，恢复记录必须落入同一状态空间。"""
+    canonical = FileParseSettings("https://api.test/api", "secret", tmp_path)
+    equivalent = FileParseSettings("HTTPS://API.TEST:443/api/", "secret", tmp_path)
+    assert equivalent.api_url == canonical.api_url
+    assert equivalent.namespace == canonical.namespace
+
+
 def test_new_protocol_preserves_but_does_not_restore_legacy_records(tmp_path: Path) -> None:
     """新协议隔离旧数据库和源文件，同名请求只恢复新空间中已确认的任务。"""
     upstream = Upstream()

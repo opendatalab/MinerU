@@ -13,7 +13,12 @@ from urllib.parse import urlsplit
 def origin(url: str) -> tuple[str, str, int]:
     """严格比较协议、主机和端口，并拒绝 URL 内嵌凭据。"""
     parts = urlsplit(url)
-    if parts.scheme not in {"http", "https"} or not parts.hostname or parts.username or parts.password:
+    if (
+        parts.scheme not in {"http", "https"}
+        or not parts.hostname
+        or parts.username is not None
+        or parts.password is not None
+    ):
         raise ValueError("Expected an HTTP(S) URL without embedded credentials")
     return parts.scheme.lower(), parts.hostname.lower(), parts.port or (443 if parts.scheme == "https" else 80)
 
@@ -33,9 +38,13 @@ class FileParseSettings:
 
     def __post_init__(self) -> None:
         """校验地址和预算，禁止静默选择官方远程上游。"""
-        normalized = self.api_url.rstrip("/")
-        origin(normalized)
-        parts = urlsplit(normalized)
+        scheme, host, port = origin(self.api_url.rstrip("/"))
+        parts = urlsplit(self.api_url.rstrip("/"))
+        # 等价的协议/主机大小写与默认端口必须落入同一恢复状态空间。
+        authority = f"[{host}]" if ":" in host else host
+        if port != (443 if scheme == "https" else 80):
+            authority = f"{authority}:{port}"
+        normalized = f"{scheme}://{authority}{parts.path.rstrip('/')}"
         if parts.query or parts.fragment:
             raise ValueError("api_url must not contain a query or fragment")
         if self.api_key and any(character in self.api_key for character in "\r\n"):
