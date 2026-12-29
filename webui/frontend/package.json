@@ -7,7 +7,7 @@
   },
   "dependencies": {
     "@exav/viewer": "0.0.4",
-    "@silurus/ooxml": "0.91.2",
+    "@silurus/ooxml": "0.92.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "mathjax": "4.1.2",

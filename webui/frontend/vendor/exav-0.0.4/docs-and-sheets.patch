@@ -1,0 +1,131 @@
+diff --git a/crates/exav-render/src/formats/office/docs/doc/story.rs b/crates/exav-render/src/formats/office/docs/doc/story.rs
+index 7678605..6f8d68d 100644
+--- a/crates/exav-render/src/formats/office/docs/doc/story.rs
++++ b/crates/exav-render/src/formats/office/docs/doc/story.rs
+@@ -988,5 +988,5 @@ impl Reader<'_> {
+                 }
+-                0x28 if span.aux.spec
+-                    && let Some((ftc, ch)) = span.aux.symbol =>
+-                {
++                // sprmCSymbol identifies the placeholder on its own. Some
++                // writers omit the separate sprmCFSpec flag.
++                0x28 if let Some((ftc, ch)) = span.aux.symbol => {
+                     let font = self
+diff --git a/crates/exav-render/tests/office_docs_doc.rs b/crates/exav-render/tests/office_docs_doc.rs
+index 7ae44c3..c79e30f 100644
+--- a/crates/exav-render/tests/office_docs_doc.rs
++++ b/crates/exav-render/tests/office_docs_doc.rs
+@@ -167,2 +167,25 @@ fn a_section_without_text_gives_its_headers_to_the_next() {
+
++// 仅带 sprmCSymbol 的占位符应保留指定的字体和字形，普通左括号仍是文本。
++#[test]
++fn symbol_operand_without_a_separate_special_flag() {
++    let p = Para {
++        text: b"(text) M(\r".to_vec(),
++        // sprmCSymbol on the last '(', font 0 (Arial in this fixture), U+03A9.
++        runs: vec![(8, 9, vec![0x09, 0x6A, 0, 0, 0xA9, 0x03])],
++        grpprl: vec![],
++    };
++    let c = convert(
++        &doc(&[p], &Options::default()),
++        Format::Doc,
++        &Limits::default(),
++    )
++    .unwrap();
++    let b = part(&c.docx, "word/document.xml");
++    assert!(b.contains(">(text) M</w:t>"), "{b}");
++    assert!(
++        b.contains(r#"<w:sym w:font="Arial" w:char="03A9"/>"#),
++        "{b}"
++    );
++}
++
+ #[test]
+diff --git a/crates/exav-unpack/src/formats/biff/record.rs b/crates/exav-unpack/src/formats/biff/record.rs
+index 244291c..009b51c 100644
+--- a/crates/exav-unpack/src/formats/biff/record.rs
++++ b/crates/exav-unpack/src/formats/biff/record.rs
+@@ -4,3 +4,3 @@
+
+-use crate::bytes::u16_at;
++use crate::bytes::{u16_at, u32_at};
+ use std::borrow::Cow;
+@@ -18,2 +18,3 @@ pub struct Rec<'a> {
+ pub const CONTINUE: u16 = 0x003C;
++const MSODRAWINGGROUP: u16 = 0x00EB;
+ /// The BOF record of BIFF8 and BIFF5, BIFF4, BIFF3 and BIFF2.
+@@ -27,3 +28,3 @@ fn continued(id: u16) -> bool {
+             | 0x01B6 // TXO
+-            | 0x00EB // MSODRAWINGGROUP
++            | MSODRAWINGGROUP
+             | 0x00EC // MSODRAWING
+@@ -80,3 +81,15 @@ impl<'a> Iterator for Records<'a> {
+         if continued(id) {
+-            while let Some((CONTINUE, more)) = self.header(self.p) {
++            while let Some((next, more)) = self.header(self.p) {
++                // [MS-XLS] Appendix A, note 6: Excel can repeat MsoDrawingGroup
++                // in place of the first Continue. Only join an unfinished
++                // OfficeArtDggContainer (8-byte header, then recLen bytes).
++                let repeated = next == MSODRAWINGGROUP
++                    && id == MSODRAWINGGROUP
++                    && breaks.is_empty()
++                    && data.len() >= 8
++                    && u16_at(&data, 2) == 0xF000
++                    && (u32_at(&data, 4) as usize) > data.len() - 8;
++                if next != CONTINUE && !repeated {
++                    break;
++                }
+                 breaks.push(data.len());
+@@ -167,2 +180,20 @@ mod tests {
+
++    // Excel 可用第二个绘图组记录代替首个续段，完整的相邻绘图组应保持独立。
++    #[test]
++    fn drawing_group_can_repeat_its_id_for_the_first_continuation() {
++        let group = b"\x0f\x00\x00\xf0\x06\x00\x00\x00abcdef";
++        let mut s = rec(0x00EB, &group[..10]);
++        s.extend(rec(0x00EB, b"cd"));
++        s.extend(rec(CONTINUE, b"ef"));
++        let next = s.len();
++        s.extend(rec(0x00EB, group));
++        s.extend(rec(0x00EB, group));
++        let r: Vec<_> = records(&s).collect();
++        assert_eq!(r.len(), 3);
++        assert_eq!(r[0].data.as_ref(), group);
++        assert_eq!(r[0].breaks, [10, 12]);
++        assert_eq!(r[1].pos, next);
++        assert!(matches!(r[1].data, Cow::Borrowed(_)));
++    }
++
+     #[test]
+diff --git a/crates/exav-render/src/formats/office/docs/rtf/words.rs b/crates/exav-render/src/formats/office/docs/rtf/words.rs
+index b75b56b..d78541a 100644
+--- a/crates/exav-render/src/formats/office/docs/rtf/words.rs
++++ b/crates/exav-render/src/formats/office/docs/rtf/words.rs
+@@ -125,3 +125,4 @@ pub(crate) fn star_destination(p: &mut Parser<'_>, w: &str, n: Option<i32>) -> b
+         }
+-        "ud" => {
++        // The Unicode branch must not re-open a skipped destination.
++        "ud" if p.top().dest != Dest::Skip => {
+             p.top().dest = Dest::Body;
+@@ -221,3 +222,3 @@ impl Parser<'_> {
+             }
+-            "upr" => {
++            "upr" if dest != Dest::Skip => {
+                 self.top().dest = Dest::Upr;
+diff --git a/crates/exav-render/tests/office_docs_formats.rs b/crates/exav-render/tests/office_docs_formats.rs
+index 114a7b4..3b7d14f 100644
+--- a/crates/exav-render/tests/office_docs_formats.rs
++++ b/crates/exav-render/tests/office_docs_formats.rs
+@@ -343,2 +343,12 @@ fn rtf_characters_in_every_encoding() {
+
++// 元数据里的 Unicode 备选文本不能进入正文，正文仍应选择 Unicode 分支。
++#[test]
++fn rtf_unicode_alternatives_stay_in_their_destination() {
++    let d = rtf(
++        r"{\rtf1{\info{\upr{\author Writer}{\*\ud{\author Writer}}}}{\upr{fallback}{\*\ud Title}}\par}",
++    );
++    assert!(!d.contains("Writer") && !d.contains("fallback"), "{d}");
++    assert!(d.contains(">Title</w:t>"), "{d}");
++}
++
+ #[test]

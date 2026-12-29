@@ -83,6 +83,16 @@ def test_office_preview_includes_local_engine() -> None:
     assert (root / "licenses/@exav/viewer/LICENSE").is_file()
     assert (root / "licenses/@silurus/ooxml/THIRD_PARTY_NOTICES.md").is_file()
     assert list((root / "assets").glob("docx_parser_bg-*.wasm"))
+    # 每种转换模块只分发修复版，避免重新打包时回退或残留旧文件。
+    vendor = Path(__file__).resolve().parents[2] / "webui/frontend/vendor/exav-0.0.4"
+    for kind in ("docs", "sheets", "slides"):
+        name = f"exav_viewer_{kind}_bg"
+        (module,) = (root / "assets").glob(f"{name}-*.wasm")
+        assert module.read_bytes() == (vendor / f"{name}.wasm").read_bytes()
+    # 入口传入配置且 Exav 渲染器读取它，才会同时跳过隐藏表和隐藏标签。
+    (renderer,) = (root / "assets").glob("renderer-*.js")
+    assert 'hiddenSheetMode:"skip"' in (root / scripts[0]).read_text(encoding="utf-8")
+    assert ".options.hiddenSheetMode" in renderer.read_text(encoding="utf-8")
     assert not list((root / "assets").glob("mathjax-stix2*.js"))
 
 

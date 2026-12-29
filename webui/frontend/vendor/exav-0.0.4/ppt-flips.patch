@@ -1,0 +1,46 @@
+diff --git a/crates/exav-render/src/formats/office/slides/ppt/shapes.rs b/crates/exav-render/src/formats/office/slides/ppt/shapes.rs
+index 8234f62..01340f2 100644
+--- a/crates/exav-render/src/formats/office/slides/ppt/shapes.rs
++++ b/crates/exav-render/src/formats/office/slides/ppt/shapes.rs
+@@ -583,2 +583,4 @@ pub fn xfrm(s: &OShape, in_group: bool) -> Option<Xfrm> {
+     }
++    let flip_h = s.flags & F_FLIP_H != 0;
++    let flip_v = s.flags & F_FLIP_V != 0;
+     Some(Xfrm {
+@@ -588,5 +590,7 @@ pub fn xfrm(s: &OShape, in_group: bool) -> Option<Xfrm> {
+         h: h.max(0),
+-        rot,
+-        flip_h: s.flags & F_FLIP_H != 0,
+-        flip_v: s.flags & F_FLIP_V != 0,
++        // PPT flips after rotating, DrawingML before. Moving a single
++        // reflection across the rotation reverses its direction.
++        rot: if flip_h != flip_v { -rot } else { rot },
++        flip_h,
++        flip_v,
+     })
+@@ -736,3 +740,3 @@ mod tests {
+     fn rotated_anchor_is_swapped() {
+-        let s = OShape {
++        let mut s = OShape {
+             anchor: Some([0, 0, 576, 288]),
+@@ -745,6 +749,16 @@ mod tests {
+         };
+-        let x = xfrm(&s, false).unwrap();
+-        assert_eq!((x.w, x.h), (457_200, 914_400));
+-        assert_eq!((x.x, x.y), (228_600, -228_600));
+-        assert_eq!(x.rot, 90.0);
++        for (flags, rotation) in [
++            (0, 90.0),
++            (F_FLIP_H, -90.0),
++            (F_FLIP_V, -90.0),
++            (F_FLIP_H | F_FLIP_V, 90.0),
++        ] {
++            s.flags = flags;
++            let x = xfrm(&s, false).unwrap();
++            assert_eq!((x.w, x.h), (457_200, 914_400));
++            assert_eq!((x.x, x.y), (228_600, -228_600));
++            assert_eq!(x.rot, rotation);
++            assert_eq!(x.flip_h, flags & F_FLIP_H != 0);
++            assert_eq!(x.flip_v, flags & F_FLIP_V != 0);
++        }
+     }

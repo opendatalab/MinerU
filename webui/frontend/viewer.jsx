@@ -11,7 +11,7 @@ function withWpsExtension(plugin, extension) {
 }
 
 const plugins = [
-    docx(), xlsx(), pptx(),
+    docx(), xlsx({ hiddenSheetMode: "skip" }), pptx(),
     withWpsExtension(doc(), ".wps"), withWpsExtension(xls(), ".et"), withWpsExtension(ppt(), ".dps"),
     odt(), ods(), odp(), rtf(), numbers(), keynote(),
 ];
