@@ -1,8 +1,11 @@
+from unittest.mock import patch
+
 from docvortex.options import LatexDelimitersConfig
 from _span_test_utils import inline as _inline
 import pytest
 
 from mineru.doclib.services.content_read_svc import (
+    _RenderedContent,
     _next_content_request,
     _normalize_content_page_range,
     _page_markdown_blocks,
@@ -68,6 +71,45 @@ def test_paginated_page_boundary_truncation_suggests_pages_only() -> None:
     assert next_request is not None
     assert next_request.page_range == "6-10"
     assert next_request.after is None
+
+
+def test_truncated_continuation_stops_at_last_page() -> None:
+    """未指定页范围且最后一页已读完时，不构造起点超过终点的续读范围。"""
+    locator = "doc:ab12cd3/tier:standard/page:1"
+    rendered = _RenderedContent(
+        content="page 1",
+        content_ranges=[ContentRange(page_range="1", start=locator, end=locator)],
+        truncated=True,
+        last_page_no=1,
+    )
+    with patch("mineru.doclib.services.content_read_svc._range_str") as format_range:
+        request = _next_content_request(
+            rendered=rendered, request_page_range=None, after=None, page_count=1, paginated=True
+        )
+    format_range.assert_not_called()
+    assert request is None
+
+
+@pytest.mark.parametrize("inside,expected", [(False, "5,20,25"), (True, "1,5,20,25")])
+def test_truncated_continuation_preserves_sparse_selection(inside: bool, expected: str) -> None:
+    """页间截断只续读剩余选页，页内截断还需保留当前页和内容游标。"""
+    pages = [_page(0, "word " * 100 if inside else "page 1")]
+    pages.extend(_page(i, "next page") for i in (4, 19, 24))
+    rendered = _render_progressive_markdown(
+        pages,
+        short_id="ab12cd3",
+        tier="standard",
+        after=None,
+        limit=12,
+        add_markers=False,
+        latex_delimiters=LatexDelimitersConfig(),
+    )
+    request = _next_content_request(
+        rendered=rendered, request_page_range="1,5,20,25", after=None, page_count=30, paginated=True
+    )
+    assert rendered.truncated and rendered.cut_inside_page is inside
+    assert request is not None and request.page_range == expected
+    assert request.after == (rendered.content_ranges[-1].end if inside else None)
 
 
 def test_paginated_long_single_page_truncation_keeps_pages_with_after() -> None:

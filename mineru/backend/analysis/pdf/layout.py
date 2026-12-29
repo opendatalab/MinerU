@@ -12,7 +12,7 @@ from docvortex.assets import image_size as _normalize_page_size
 from docvortex.geometry import normalize_to_int_bbox
 from PIL import Image
 
-from ....model.vlm.formula import recover_repeated_array
+from ....model.vlm.formula import move_text_scripts_to_math, recover_repeated_array
 from ....types import BlockType
 from .constants import (
     VLM_LAYOUT_LABEL_MAP,
@@ -115,8 +115,7 @@ def _convert_vlm_results_to_model_list(
         for block in page:
             content = block.get("content")
             if block.get("type") == BlockType.EQUATION and isinstance(content, str):
-                if recovered := recover_repeated_array(content):
-                    block["content"] = recovered
+                block["content"] = move_text_scripts_to_math(recover_repeated_array(content) or content)
     return pages
 
 

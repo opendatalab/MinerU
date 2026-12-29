@@ -1051,6 +1051,7 @@ _IMAGE_DATA_URI_SUBTYPES: dict[str, str] = {
     "gif": "gif",
     "webp": "webp",
     "bmp": "bmp",
+    "tif": "tiff",
     "tiff": "tiff",
     "svg": "svg+xml",
 }
@@ -1063,7 +1064,7 @@ def _encode_image_data_uri(image_bytes: bytes, image_path: str) -> str:
     if subtype is None:
         raise _V1APIError("invalid_image_sidecar", f"Unsupported image sidecar extension: {image_path}")
     try:
-        validate_image_payload(image_bytes, ext)
+        validate_image_payload(image_bytes, "tiff" if ext == "tif" else ext)
     except ValueError as exc:
         raise _V1APIError("invalid_image_sidecar", f"Invalid image sidecar {image_path}: {exc}") from exc
     return f"data:image/{subtype};base64,{base64.b64encode(image_bytes).decode('ascii')}"
