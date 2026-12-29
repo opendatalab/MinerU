@@ -265,6 +265,7 @@ def test_llm_aided_config_defaults_to_disabled() -> None:
     assert llm_config.base_url == "https://dashscope.aliyuncs.com/compatible-mode/v1"
     assert llm_config.model == "qwen3.8-flash"
     assert llm_config.enable_thinking is None
+    assert llm_config.send_temperature is True
     assert llm_config.max_concurrency == 16
     assert llm_config.allow_partial_title_leveling is False
     assert llm_config.features.title_leveling is False
@@ -281,6 +282,7 @@ llm_aided:
   base_url: https://example.test/v1
   model: test-model
   enable_thinking: false
+  send_temperature: false
   max_concurrency: 24
   allow_partial_title_leveling: true
   features:
@@ -296,6 +298,7 @@ llm_aided:
     assert cfg.llm_aided.base_url == "https://example.test/v1"
     assert cfg.llm_aided.model == "test-model"
     assert cfg.llm_aided.enable_thinking is False
+    assert cfg.llm_aided.send_temperature is False
     assert cfg.llm_aided.max_concurrency == 24
     assert cfg.llm_aided.allow_partial_title_leveling is True
     assert cfg.llm_aided.features.title_leveling is True
@@ -323,6 +326,22 @@ def test_llm_aided_config_supports_environment_overrides(monkeypatch: pytest.Mon
     assert cfg.llm_aided.allow_partial_title_leveling is True
     assert cfg.llm_aided.features.title_leveling is True
     assert cfg.llm_aided.features.cross_page_table_cell_merge is True
+
+
+@pytest.mark.parametrize(("value", "expected"), [("0", False), ("false", False), ("1", True), ("true", True)])
+def test_llm_aided_send_temperature_env_overrides_yaml(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str, expected: bool
+) -> None:
+    """验证环境变量的数字和布尔写法均能覆盖 YAML 中相反的温度开关。"""
+    config_file = tmp_path / "config.yaml"
+    config_file.write_text(f"llm_aided:\n  send_temperature: {str(not expected).lower()}\n", encoding="utf-8")
+    monkeypatch.setenv("MINERU_CONFIG", str(config_file))
+    monkeypatch.setenv("MINERU_LLM_AIDED_SEND_TEMPERATURE", value)
+
+    loaded = _load_effective_config()
+
+    assert loaded.config.llm_aided.send_temperature is expected
+    assert loaded.sources[("llm_aided", "send_temperature")] == "env"
 
 
 @pytest.mark.parametrize("feature", ["title_leveling", "cross_page_table_cell_merge"])

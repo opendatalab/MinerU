@@ -4,12 +4,16 @@ from mineru.integrations.docvortex import build_metadata
 from _span_test_utils import inline as _inline, inline_text
 
 import asyncio
+from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
+import openai
 import pytest
 from bs4 import BeautifulSoup
+from loguru import logger
 
 from mineru.backend.analysis.contracts import AnalysisResult
 from mineru.backend.postprocess.llm_client import LLMAidedClient
@@ -61,8 +65,8 @@ class _QueuedValidatedClient:
 class _FakeCompletions:
     """模拟 OpenAI Chat Completions 调用并记录请求参数。"""
 
-    def __init__(self, contents: list[str]) -> None:
-        """按顺序保存每次调用应返回的消息文本。"""
+    def __init__(self, contents: list[str | BaseException]) -> None:
+        """按顺序保存每次调用应返回的消息文本或抛出的异常。"""
         self.contents = list(contents)
         self.calls: list[dict[str, Any]] = []
 
@@ -70,6 +74,8 @@ class _FakeCompletions:
         """记录参数并返回最小非流式 completion 对象。"""
         self.calls.append(kwargs)
         content = self.contents.pop(0)
+        if isinstance(content, BaseException):
+            raise content
         return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
 
 
@@ -140,6 +146,7 @@ def _llm_config(
     title: bool = False,
     table: bool = False,
     enable_thinking: bool | None = None,
+    send_temperature: bool = True,
     max_concurrency: int = 16,
 ) -> LLMAidedConfig:
     """构造已提供测试凭据的强类型 LLM 配置。"""
@@ -148,6 +155,7 @@ def _llm_config(
         base_url="https://example.test/v1",
         model="test-model",
         enable_thinking=enable_thinking,
+        send_temperature=send_temperature,
         max_concurrency=max_concurrency,
         features=LLMAidedFeaturesConfig(
             title_leveling=title,
@@ -260,23 +268,258 @@ def test_llm_client_omits_unspecified_thinking_parameter() -> None:
     assert "extra_body" not in completions.calls[0]
 
 
-def test_llm_client_retries_invalid_json_structure() -> None:
-    """验证共享请求层会对结构校验失败的响应重试并返回后续合法结果。"""
-    completions = _FakeCompletions(["{}", "[0, 1]"])
+@pytest.mark.parametrize("send_temperature", [True, False])
+def test_llm_client_temperature_for_both_features(send_temperature: bool) -> None:
+    """验证两个功能各自的温度值及统一省略开关，思考参数不受影响。"""
+    completions = _FakeCompletions(['{"0": 3}', "[0, 1]"])
     openai_client = SimpleNamespace(chat=SimpleNamespace(completions=completions))
-    client = LLMAidedClient(_llm_config(table=True), client=openai_client)
+    config = _llm_config(title=True, table=True, enable_thinking=False, send_temperature=send_temperature)
+    client = LLMAidedClient(config, client=openai_client)
+    title = ParagraphTitleBlock(type=BlockType.PARAGRAPH_TITLE, index=0, content=_inline("Section"), level=2)
+    tables = _cross_page_table_pages()
 
-    result = asyncio.run(
+    async def run_both() -> None:
+        """依次执行两个真实调用方，按请求顺序核对各自的参数。"""
+        await apply_llm_title_leveling([PageInfo(page_idx=0, blocks=[title])], client)
+        await apply_llm_cross_page_cell_merge(tables, client)
+
+    asyncio.run(run_both())
+
+    assert title.level == 3
+    assert tables[1].blocks[0].cell_merge == [0, 1]  # type: ignore[union-attr]
+    for call, temperature in zip(completions.calls, (0.7, 0.1), strict=True):
+        if send_temperature:
+            assert call["temperature"] == temperature
+        else:
+            assert "temperature" not in call
+        assert call["extra_body"] == {"enable_thinking": False}
+
+
+@pytest.fixture
+def request_logs() -> Iterator[list[str]]:
+    """只收集共享请求客户端的警告和错误，排除已有的调试日志。"""
+    messages: list[str] = []
+    sink = logger.add(messages.append, level="WARNING", format="{level} {message}", filter=LLMAidedClient.__module__)
+    try:
+        yield messages
+    finally:
+        logger.remove(sink)
+
+
+def _http_error(error_type: type[openai.APIStatusError], status: int, body: object = None) -> openai.APIStatusError:
+    """构造真实 SDK 异常，在非公开字段中放入可识别的敏感测试值。"""
+    request = httpx.Request(
+        "POST",
+        "https://example.test/v1?token=url-secret",
+        headers={"Authorization": "Bearer header-secret"},
+        json={"messages": [{"content": "payload-secret"}]},
+    )
+    response = httpx.Response(status, request=request, text="response-secret")
+    return error_type("exception-secret", response=response, body=body)
+
+
+def _request_json(completions: _FakeCompletions, *, send_temperature: bool = True) -> list[int] | None:
+    """通过真实请求和校验流程消费预设响应，便于断言重试次数及日志。"""
+    openai_client = SimpleNamespace(chat=SimpleNamespace(completions=completions))
+    client = LLMAidedClient(_llm_config(table=True, send_temperature=send_temperature), client=openai_client)
+    return asyncio.run(
         client.request_validated_json(
             operation="test",
-            prompt="prompt",
+            prompt="private prompt",
             validator=lambda value: value if value == [0, 1] else None,
             temperature=0.1,
         )
     )
 
-    assert result == [0, 1]
+
+def test_llm_client_retries_invalid_json_structure() -> None:
+    """验证共享请求层会对结构校验失败的响应重试并返回后续合法结果。"""
+    completions = _FakeCompletions(["{}", "[0, 1]"])
+
+    assert _request_json(completions) == [0, 1]
     assert len(completions.calls) == 2
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        (
+            {
+                "error": {
+                    "code": "unsupported_value",
+                    "type": "invalid_request_error",
+                    "param": "temperature",
+                    "message": "Unsupported value: 0.7",
+                }
+            },
+            "code=unsupported_value, type=invalid_request_error, param=temperature",
+        ),
+        (
+            {"code": "invalid_request_error", "param": None, "message": "`temperature` is deprecated for this model."},
+            "code=invalid_request_error",
+        ),
+        (
+            {"code": "gateway_error", "param": None, "message": "gateway " * 40 + "Temperature is unsupported"},
+            "code=gateway_error",
+        ),
+        (
+            {"code": "bad_request", "param": " Temperature ", "message": "Unsupported value"},
+            "code=bad_request",
+        ),
+        (
+            {"code": "bad_request", "param": "  ", "message": "Unsupported temperature"},
+            "code=bad_request",
+        ),
+    ],
+)
+def test_llm_client_reports_temperature_rejection_once(
+    request_logs: list[str], body: dict[str, Any], expected: str
+) -> None:
+    """验证嵌套和扁平的 400 错误可分别通过参数名或消息提示关闭温度参数。"""
+    completions = _FakeCompletions([_http_error(openai.BadRequestError, 400, body)])
+
+    assert _request_json(completions) is None
+    assert len(completions.calls) == 1
+    assert request_logs == [
+        "ERROR LLM test request failed with non-retryable status on attempt 1/3: "
+        f"BadRequestError (status=400, {expected}); hint: set llm_aided.send_temperature=false "
+        "(or MINERU_LLM_AIDED_SEND_TEMPERATURE=false); skipping retries\n"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("error_type", "status", "param", "send_temperature"),
+    [
+        (openai.BadRequestError, 400, "model", True),
+        (openai.BadRequestError, 400, "enable_thinking", True),
+        (openai.BadRequestError, 400, "temperature", False),
+        (openai.AuthenticationError, 401, "api_key", True),
+        (openai.PermissionDeniedError, 403, "temperature", True),
+        (openai.NotFoundError, 404, "model", True),
+    ],
+)
+def test_llm_client_skips_retries_without_temperature_hint(
+    request_logs: list[str], error_type: type[openai.APIStatusError], status: int, param: str, send_temperature: bool
+) -> None:
+    """验证其他客户端错误和已关闭温度的请求都立即结束，不给出无效建议。"""
+    message = f"Unsupported parameter {param}; supported: model, messages, temperature"
+    error = _http_error(error_type, status, {"param": param, "message": message})
+    completions = _FakeCompletions([error])
+
+    assert _request_json(completions, send_temperature=send_temperature) is None
+    assert len(completions.calls) == 1
+    assert request_logs == [
+        "ERROR LLM test request failed with non-retryable status on attempt 1/3: "
+        f"{error_type.__name__} (status={status}, param={param}); skipping retries\n"
+    ]
+
+
+def test_llm_client_omits_echoed_document_and_gateway_secrets(request_logs: list[str]) -> None:
+    """验证服务端回显的文档标题片段、网关凭证和请求内容均不进入日志。"""
+    body = {
+        "message": "Confidential acquisition plan\r\nhttps://gateway.test/v1?token=gateway-secret test-key private prompt",
+        "headers": "header-secret",
+    }
+    completions = _FakeCompletions([_http_error(openai.BadRequestError, 400, body)])
+
+    assert _request_json(completions) is None
+    assert len(completions.calls) == 1
+    assert request_logs == [
+        "ERROR LLM test request failed with non-retryable status on attempt 1/3: "
+        "BadRequestError (status=400); skipping retries\n"
+    ]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"code": "\x1b[31mbad_request\x1b[0m", "type": "bad\nrequest", "param": "bad param"},
+        {"code": "c" * 65, "type": "bad\rrequest", "param": "bad\tparam", "message": "Unsupported temperature"},
+        {"code": "test-key", "type": "test-key", "param": "test-key"},
+        {"code": "https://gateway.test", "type": '"bad_request"', "param": "参数"},
+    ],
+)
+def test_llm_client_omits_unsafe_error_fields(request_logs: list[str], body: dict[str, str]) -> None:
+    """验证危险或过长的标识符被整体丢弃，非空参数仍优先于消息决定是否提示。"""
+    completions = _FakeCompletions([_http_error(openai.BadRequestError, 400, body)])
+
+    assert _request_json(completions) is None
+    assert request_logs == [
+        "ERROR LLM test request failed with non-retryable status on attempt 1/3: "
+        "BadRequestError (status=400); skipping retries\n"
+    ]
+
+
+@pytest.mark.parametrize("body", ["<html>prompt-secret</html>", b"body-secret", ["body-secret"], None])
+def test_llm_client_omits_unstructured_error_body(request_logs: list[str], body: object) -> None:
+    """验证未结构化响应只记录异常名和状态码，不使用异常文本或原始响应。"""
+    completions = _FakeCompletions([_http_error(openai.BadRequestError, 400, body)])
+
+    assert _request_json(completions) is None
+    assert len(request_logs) == 1
+    assert request_logs[0].endswith("BadRequestError (status=400); skipping retries\n")
+    assert "secret" not in request_logs[0]
+
+
+def test_llm_client_uses_only_string_sdk_error_fields(request_logs: list[str]) -> None:
+    """验证仅短字段可回退到 SDK 字符串属性，忽略重复类型及非字符串消息。"""
+    body = {
+        "code": "bad_request",
+        "type": "bad_request",
+        "param": "input.0-field",
+        "error": {"param": 1, "message": ["secret"]},
+    }
+    completions = _FakeCompletions([_http_error(openai.BadRequestError, 400, body)])
+
+    assert _request_json(completions) is None
+    assert request_logs[0].endswith("BadRequestError (status=400, code=bad_request, param=input.0-field); skipping retries\n")
+
+
+@pytest.mark.parametrize(
+    ("error_type", "status"),
+    [
+        (openai.APIStatusError, 408),
+        (openai.ConflictError, 409),
+        (openai.RateLimitError, 429),
+        (openai.InternalServerError, 500),
+    ],
+)
+def test_llm_client_retries_transient_http_errors(
+    request_logs: list[str], error_type: type[openai.APIStatusError], status: int
+) -> None:
+    """验证超时、冲突、限流和服务端错误仍会重试三次并记录最终失败。"""
+    error = _http_error(error_type, status, {"message": "Try again"})
+    completions = _FakeCompletions([error] * 3)
+
+    assert _request_json(completions) is None
+    assert len(completions.calls) == 3
+    assert request_logs == [
+        f"WARNING LLM test request failed on attempt {attempt}/3: {error_type.__name__} (status={status})\n"
+        for attempt in range(1, 4)
+    ] + ["ERROR LLM test failed after 3 attempts\n"]
+
+
+@pytest.mark.parametrize("status", [None, True, "400"])
+def test_llm_client_retries_without_valid_http_status(request_logs: list[str], status: object) -> None:
+    """验证非 HTTP 异常只记录类型，布尔值和字符串状态码不影响重试。"""
+    error = RuntimeError("exception-secret")
+    error.status_code = status  # type: ignore[attr-defined]
+    error.body = {"message": "body-secret"}  # type: ignore[attr-defined]
+    completions = _FakeCompletions([error, error, "[0, 1]"])
+
+    assert _request_json(completions) == [0, 1]
+    assert len(completions.calls) == 3
+    assert request_logs == [f"WARNING LLM test request failed on attempt {attempt}/3: RuntimeError\n" for attempt in (1, 2)]
+
+
+def test_llm_client_propagates_cancellation(request_logs: list[str]) -> None:
+    """验证取消请求时直接传播取消信号，不记录请求失败或重试。"""
+    completions = _FakeCompletions([asyncio.CancelledError()])
+
+    with pytest.raises(asyncio.CancelledError):
+        _request_json(completions)
+    assert len(completions.calls) == 1
+    assert request_logs == []
 
 
 @pytest.mark.parametrize(("configured_limit", "request_count"), [(3, 4), (16, 17)])

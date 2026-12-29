@@ -114,6 +114,7 @@ llm_aided:
   base_url: https://dashscope.aliyuncs.com/compatible-mode/v1
   model: qwen3.8-flash
   enable_thinking: false
+  send_temperature: true
   max_concurrency: 16
   features:
     title_leveling: false
@@ -126,6 +127,7 @@ llm_aided:
 - `max_concurrency` 必须是不小于 1 的整数，可通过 `MINERU_LLM_AIDED_MAX_CONCURRENCY` 覆盖。
 - 启用任一功能前必须配置非空的 `api_key`、`base_url` 和 `model`。
 - `enable_thinking` 可省略；省略后不会向模型服务发送该扩展参数。
+- MinerU 默认在标题分级时发送 `temperature=0.7`，在跨页表格单元格续接时发送 `temperature=0.1`。如果模型只接受默认采样设置，可在配置中写入 `send_temperature: false` 或设置环境变量 `MINERU_LLM_AIDED_SEND_TEMPERATURE=false`，两种请求都会省略 `temperature` 参数。
 - 旧 `mineru.json` 中的 `llm-aided-config` 不再读取。
 
 ## 下载问题 {#_5}

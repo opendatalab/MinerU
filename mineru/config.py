@@ -520,6 +520,7 @@ class LLMAidedConfig(BaseModel):
     base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
     model: str = "qwen3.8-flash"
     enable_thinking: bool | None = None
+    send_temperature: bool = True
     max_concurrency: int = Field(default=16, ge=1)
     allow_partial_title_leveling: bool = False
     features: LLMAidedFeaturesConfig = Field(default_factory=LLMAidedFeaturesConfig)

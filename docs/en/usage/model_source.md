@@ -114,6 +114,7 @@ llm_aided:
   base_url: https://dashscope.aliyuncs.com/compatible-mode/v1
   model: qwen3.8-flash
   enable_thinking: false
+  send_temperature: true
   max_concurrency: 16
   features:
     title_leveling: false
@@ -126,6 +127,7 @@ llm_aided:
 - `max_concurrency` must be an integer of at least 1 and can be overridden with `MINERU_LLM_AIDED_MAX_CONCURRENCY`.
 - Enabling either feature requires non-empty `api_key`, `base_url`, and `model` values.
 - `enable_thinking` is optional. When omitted, the extension parameter is not sent to the model service.
+- By default, MinerU sends `temperature=0.7` for title leveling and `temperature=0.1` for cross-page table cell merging. If your model only accepts its default sampling settings, set `send_temperature: false` or `MINERU_LLM_AIDED_SEND_TEMPERATURE=false` to omit `temperature` from both requests.
 - The legacy `llm-aided-config` section in `mineru.json` is no longer read.
 
 ## Download troubleshooting
