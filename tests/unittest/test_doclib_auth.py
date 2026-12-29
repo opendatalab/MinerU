@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import stat
+import subprocess
+import threading
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import MagicMock, Mock
 
 import httpx
 import pytest
@@ -14,17 +19,26 @@ import yaml
 from doclib_test_utils import DOCLIB_AUTH_HEADERS, TEST_DOCLIB_TOKEN, authenticated_doclib_config
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
+from test_private_file_windows import _expected_private_dacl, _read_dacl
 
 from mineru import config as configuration
 from mineru.cli.commands import server as server_commands
 from mineru.config import Config, load_config, load_doclib_server_config, update_config_file
+from mineru.doclib import app as doclib_app
 from mineru.doclib import client as client_module
 from mineru.doclib.client import DoclibClient
+from mineru.doclib.core.db import DatabaseManager
 from mineru.doclib.endpoint import EndpointTransport, write_endpoint_file
+from mineru.doclib.instance_lock import doclib_home_lock
 from mineru.doclib.parse_server_state import ParseServerHealth
 from mineru.doclib.server import DoclibServer
 from mineru.errors import MineruError
-from mineru.utils.private_file import create_private_tempfile, protect_private_file
+from mineru.kit.file_parse.settings import FileParseSettings
+from mineru.kit.file_parse.store import RecordStore
+from mineru.model.download import ModelRepo, download_model_files, download_model_repo
+from mineru.model.runtime import onnx_device, onnx_rec
+from mineru.utils import update_check
+from mineru.utils.private_file import create_private_tempfile, ensure_private_directory, protect_private_file
 
 
 @pytest.fixture
@@ -126,21 +140,25 @@ def test_token_is_generated_once_and_preserves_existing_configuration(config_pat
         assert stat.S_IMODE(config_path.stat().st_mode) == 0o600
 
 
-def test_concurrent_initialization_uses_one_persisted_token(config_path: Path) -> None:
-    """并发启动竞争同一个配置锁时只产生一个有效凭证。"""
+def test_concurrent_initialization_uses_one_persisted_token(shared_parent: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """并发启动时只创建一个私有目录，竞争同一个配置锁时只产生一个有效凭证。"""
+    home = shared_parent / "concurrent"
+    monkeypatch.setenv("MINERU_HOME", str(home))
     with ThreadPoolExecutor(max_workers=4) as pool:
         loaded = list(pool.map(lambda _: load_doclib_server_config(), range(8)))
+    _assert_private_directory(home)
     tokens = {item.config.doclib.auth.token.get_secret_value() for item in loaded}
     assert len(tokens) == 1
-    assert yaml.safe_load(config_path.read_text())["doclib"]["auth"]["token"] in tokens
+    assert yaml.safe_load((home / "config.yaml").read_text())["doclib"]["auth"]["token"] in tokens
 
 
 def test_first_start_creates_private_home_and_persistent_token(config_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """全新 home 的 0700 目录在 Windows 使用 OWNER RIGHTS，也必须正常生成凭证。"""
+    """全新目录应在创建时保护，并可复用首次生成的凭证。"""
     home = config_path.parent / "new-home"
     monkeypatch.setenv("MINERU_HOME", str(home))
     assert not home.exists()
     first = load_doclib_server_config()
+    _assert_private_directory(home)
     path = home / "config.yaml"
     assert path.is_file()
     token = first.config.doclib.auth.token.get_secret_value()
@@ -148,6 +166,244 @@ def test_first_start_creates_private_home_and_persistent_token(config_path: Path
     assert yaml.safe_load(path.read_text(encoding="utf-8"))["doclib"]["auth"]["token"] == token
     assert load_doclib_server_config().config.doclib.auth.token.get_secret_value() == token
     assert not list(home.glob(".config.*.tmp"))
+
+
+@pytest.fixture
+def shared_parent(config_path: Path) -> Iterator[Path]:
+    """模拟 Windows 数据盘的可继承修改权限，或 POSIX 上允许组写入的 umask。"""
+    parent = config_path.parent / "shared"
+    parent.mkdir()
+    if os.name == "nt":
+        subprocess.run(["icacls", str(parent), "/grant", "*S-1-5-11:(OI)(CI)M"], check=True, capture_output=True)
+        dacl = _read_dacl(parent)
+        assert ";;;AU)" in dacl or ";;;S-1-5-11)" in dacl
+        yield parent
+    else:
+        previous = os.umask(0o002)
+        try:
+            yield parent
+        finally:
+            os.umask(previous)
+
+
+def _assert_private_directory(path: Path) -> None:
+    """先验收目录本身的权限，防止凭证生成成功掩盖目录创建时的过度授权。"""
+    assert path.is_dir()
+    if os.name == "nt":
+        assert _read_dacl(path) == _expected_private_dacl(directory=True)
+    else:
+        assert stat.S_IMODE(path.stat().st_mode) == 0o700
+
+
+async def _open_record_store(state_dir: Path | None = None) -> None:
+    """执行真实的文件解析状态库初始化，并在同一事件循环内释放数据库和锁。"""
+    store = RecordStore(FileParseSettings("https://api.test", "secret", state_dir=state_dir))
+    try:
+        assert await store.open() == []
+    finally:
+        await store.close()
+
+
+@pytest.mark.parametrize(
+    "creator",
+    [
+        "server_start",
+        "server_lock",
+        "instance_lock",
+        "update_check",
+        "config_update",
+        "model_download",
+        "model_files",
+        "onnx_device",
+        "onnx_rec",
+        "file_parse",
+        "doclib_app",
+        "doclib_data",
+        "doclib_sqlite",
+        "database",
+    ],
+)
+def test_early_creator_makes_private_home(creator: str, shared_parent: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """每个入口单独首创 home，校验其权限后再启动 Doclib 并确认凭证落盘位置。"""
+    home = shared_parent / "mineru"
+    monkeypatch.setenv("MINERU_HOME", str(home))
+    monkeypatch.delenv("MINERU_MODEL_BASE_DIR", raising=False)
+    assert not home.exists()
+    if creator == "server_start":
+        monkeypatch.setattr(server_commands, "_server_running", lambda: False)
+        monkeypatch.setattr(server_commands, "_doclib_lock_available", lambda: False)
+        with pytest.raises(MineruError, match="currently owned"):
+            server_commands._start()
+        assert (home / "logs").is_dir()
+    elif creator == "server_lock":
+        with server_commands._ServerStartLock(str(home / "doclib.start.lock")) as lock:
+            assert lock.acquired
+    elif creator == "instance_lock":
+        with doclib_home_lock() as path:
+            assert path.parent == home
+    elif creator == "update_check":
+        monkeypatch.setattr(update_check, "_query_sources", lambda *_: None)
+        update_check._check("auto", threading.Event())
+        assert (home / "cache" / "update-check.json").is_file()
+    elif creator == "config_update":
+        assert update_config_file({"model": {"source": "local"}})
+    elif creator in {"model_download", "model_files"}:
+        repo = ModelRepo("test", {})
+        with pytest.raises(ValueError, match="does not support 'local'"):
+            if creator == "model_download":
+                download_model_repo(repo, source="local")
+            else:
+                download_model_files(repo, ["model.onnx"], source="local")
+        assert (home / "models" / ".locks").is_dir()
+    elif creator == "onnx_device":
+        monkeypatch.setenv("MINERU_MODEL_ONNX_DEVICE", "auto")
+        monkeypatch.setattr(onnx_device, "sys", SimpleNamespace(platform="win32"))
+        select = Mock(return_value=onnx_device.OnnxSelection())
+        monkeypatch.setattr(onnx_device, "_select_and_save", select)
+        onnx_device.resolve_onnx_device()
+        assert select.call_args.kwargs["selection_locked"] is True
+    elif creator == "onnx_rec":
+        source = shared_parent / "original.onnx"
+        source.write_bytes(b"source")
+        monkeypatch.setattr(onnx_rec, "_reduce_graph", lambda _: (b"compact", 5))
+        result = onnx_rec.prepare_rec_model(str(source))
+        assert Path(result.path).parent == home / "models" / ".derived" / "ocr-rec"
+    elif creator == "file_parse":
+        asyncio.run(_open_record_store())
+    elif creator == "doclib_app":
+        # 保留真实日志目录创建，隔离进程级日志处理器的替换。
+        monkeypatch.setattr(doclib_app, "logging", MagicMock())
+        monkeypatch.setattr(doclib_app, "_rotating_log_handler", Mock())
+        monkeypatch.setattr(doclib_app, "_setup_loguru_bridge", Mock())
+        doclib_app._setup_logging(Config().doclib.log, global_level="info")
+        assert (home / "logs").is_dir()
+    elif creator in {"doclib_data", "doclib_sqlite"}:
+        cfg = authenticated_doclib_config(Config())
+        if creator == "doclib_sqlite":
+            cfg.doclib.data_dir = str(shared_parent / "external-data")
+        monkeypatch.setattr(doclib_app, "_setup_logging", Mock())
+        monkeypatch.setattr(doclib_app, "_create_background_task", Mock())
+        with TestClient(doclib_app.create_app(cfg)):
+            assert Path(cfg.doclib.data_dir).is_dir()
+            assert Path(cfg.doclib.sqlite.path).is_file()
+    elif creator == "database":
+        asyncio.run(DatabaseManager(str(home / "db" / "doclib.db")).initialize())
+
+    _assert_private_directory(home)
+    loaded = load_doclib_server_config()
+    assert loaded.config.doclib.auth.token is not None
+    assert Path(loaded.config_file).parent.resolve() == home.resolve()
+    assert loaded.config_file_exists and loaded.sources[("doclib", "auth", "token")] == "file"
+
+
+@pytest.mark.parametrize("inside_home", [False, True])
+def test_missing_custom_config_directory(
+    shared_parent: Path, monkeypatch: pytest.MonkeyPatch, inside_home: bool
+) -> None:
+    """显式配置路径不存在时，读取、启动和更新都应报错，且不创建目录或文件。"""
+    home = shared_parent / "mineru"
+    custom = (home if inside_home else shared_parent) / "config" / "custom.yaml"
+    monkeypatch.setenv("MINERU_HOME", str(home))
+    monkeypatch.setenv("MINERU_CONFIG", str(custom))
+    with pytest.raises(FileNotFoundError):
+        load_config()
+    with pytest.raises(FileNotFoundError):
+        load_doclib_server_config()
+    with pytest.raises(FileNotFoundError):
+        update_config_file({"model": {"source": "local"}})
+    assert not custom.exists()
+    assert not custom.parent.exists()
+    assert not home.exists()
+
+
+def test_external_directories_leave_home_absent(shared_parent: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """自定义模型、日志、锁及状态目录按原有方式创建，不影响用户的主目录。"""
+    home = shared_parent / "mineru"
+    monkeypatch.setenv("MINERU_HOME", str(home))
+    external = shared_parent / "mineru-external"
+    configuration.ensure_mineru_home_for_path(external / "models")
+    assert not home.exists() and not external.exists()
+    monkeypatch.setenv("MINERU_MODEL_BASE_DIR", str(external / "models"))
+    with pytest.raises(ValueError, match="does not support 'local'"):
+        download_model_repo(ModelRepo("test", {}), source="local")
+    server_commands._ensure_log_dir(str(external / "logs" / "app.log"))
+    with server_commands._ServerStartLock(str(external / "locks" / "start.lock")) as lock:
+        assert lock.acquired
+    asyncio.run(_open_record_store(external / "state"))
+    assert not home.exists()
+    for directory in (external, external / "models", external / "logs", external / "locks", external / "state"):
+        if os.name == "nt":
+            dacl = _read_dacl(directory)
+            assert ";;;AU)" in dacl or ";;;S-1-5-11)" in dacl
+        else:
+            assert stat.S_IMODE(directory.stat().st_mode) == 0o775
+
+
+def test_private_directory_expands_home_and_only_protects_leaf(shared_parent: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """展开用户目录后只保护末级目录，重复调用不改变路径。"""
+    monkeypatch.setenv("HOME", str(shared_parent))
+    monkeypatch.setenv("USERPROFILE", str(shared_parent))
+    monkeypatch.setenv("MINERU_HOME", "~/parent/mineru")
+    home = shared_parent / "parent" / "mineru"
+    assert Path(configuration.ensure_mineru_home()) == home
+    assert ensure_private_directory("~/parent/mineru") == home
+    _assert_private_directory(home)
+    if os.name != "nt":
+        assert stat.S_IMODE(home.parent.stat().st_mode) == 0o775
+
+
+def test_private_directory_rejects_regular_file(tmp_path: Path) -> None:
+    """目标被普通文件占用时应保留文件并报告路径冲突。"""
+    target = tmp_path / "occupied"
+    target.write_bytes(b"unchanged")
+    with pytest.raises(FileExistsError):
+        ensure_private_directory(target)
+    assert target.read_bytes() == b"unchanged"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Requires unprivileged symlink creation")
+@pytest.mark.parametrize("relative_path", ["models", "../external"])
+def test_resolved_home_containment_and_dangling_link(
+    shared_parent: Path, monkeypatch: pytest.MonkeyPatch, relative_path: str
+) -> None:
+    """保护经别名或 .. 途经的主目录，独立外部路径和失效链接保持原样。"""
+    alias = shared_parent.parent / "alias"
+    alias.symlink_to(shared_parent, target_is_directory=True)
+    home = shared_parent / "mineru"
+    monkeypatch.setenv("MINERU_HOME", str(alias / "mineru"))
+    configuration.ensure_mineru_home_for_path(shared_parent / "external")
+    assert not home.exists()
+    path = home / relative_path
+    configuration.ensure_mineru_home_for_path(path)
+    os.makedirs(path, exist_ok=True)
+    _assert_private_directory(home)
+    assert load_doclib_server_config().config.doclib.auth.token is not None
+    broken = shared_parent / "broken"
+    broken.symlink_to(shared_parent / "missing", target_is_directory=True)
+    with pytest.raises(FileExistsError):
+        ensure_private_directory(broken)
+    assert broken.is_symlink() and not broken.exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows DACL")
+@pytest.mark.parametrize("explicit", [False, True])
+def test_existing_shared_home_stays_shared(shared_parent: Path, monkeypatch: pytest.MonkeyPatch, explicit: bool) -> None:
+    """Windows 上默认或显式共享目录均保留原有 DACL，凭证保护仍须拒绝写入。"""
+    home = shared_parent / ".mineru"
+    if explicit:
+        monkeypatch.setenv("MINERU_HOME", str(home))
+    else:
+        monkeypatch.delenv("MINERU_HOME")
+        monkeypatch.setenv("HOME", str(shared_parent))
+        monkeypatch.setenv("USERPROFILE", str(shared_parent))
+    home.mkdir()
+    before = _read_dacl(home)
+    assert ";;;AU)" in before or ";;;S-1-5-11)" in before
+    configuration.ensure_mineru_home_for_path(home / "logs")
+    with pytest.raises(PermissionError, match="writable by other users"):
+        load_doclib_server_config()
+    assert not (home / "config.yaml").exists()
+    assert _read_dacl(home) == before
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")

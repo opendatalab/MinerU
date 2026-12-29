@@ -15,7 +15,7 @@ from huggingface_hub import snapshot_download as hf_snapshot_download
 from huggingface_hub.utils import filter_repo_objects
 from loguru import logger
 
-from ..config import get_config, get_config_source, update_config_file
+from ..config import ensure_mineru_home_for_path, get_config, get_config_source, update_config_file
 from . import _release
 from ._download_manifest import (
     MODEL_COMPLETE_MARKER,
@@ -595,6 +595,7 @@ def download_model_repo(
         return download_model_files(repo, completion_paths, source=source, local_as_auto=local_as_auto, reuse_ready=reuse_ready)
     relative_paths = [path.relative_path for path in completion_paths] if repo.download_mode == "required_paths" else None
     lock_path = repo.lock_path()
+    ensure_mineru_home_for_path(lock_path.parent)
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with FileLock(str(lock_path)):
         if reuse_ready:
@@ -665,6 +666,7 @@ def download_model_files(
     model_paths = [path if isinstance(path, ModelPath) else repo.path(path) for path in paths]
     relative_paths = _relative_paths(repo, paths)
     lock_path = repo.lock_path()
+    ensure_mineru_home_for_path(lock_path.parent)
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with FileLock(str(lock_path)):
         if repo.has_release_manifest:

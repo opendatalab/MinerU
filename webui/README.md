@@ -1,5 +1,7 @@
 # MinerU WebUI
 
+Convert PDF/OFD files, images, and web documents to Markdown and structured JSON. You can also open Microsoft Office, WPS Office (`.wps`, `.et`, `.dps`), OpenDocument, and Apple iWork files directly. [See all supported input formats](https://opendatalab.github.io/MinerU/usage/tiers/#supported-formats).
+
 Install the WebUI and the matching MinerU release together.
 
 ~~~bash

@@ -15,7 +15,7 @@ import typer
 from rich.panel import Panel
 from rich.text import Text
 
-from ...config import get_config
+from ...config import ensure_mineru_home_for_path, get_config
 from ...doclib.endpoint import read_endpoint_file
 from ...doclib.instance_lock import DoclibLockUnavailable, build_doclib_home_owned_message, doclib_home_lock
 from ...doclib.types import ServerStatusResponse, TCPServerStatus
@@ -75,6 +75,7 @@ class _ServerStartLock:
     def __enter__(self) -> "_ServerStartLock":
         parent = os.path.dirname(self._path)
         if parent:
+            ensure_mineru_home_for_path(parent)
             os.makedirs(parent, exist_ok=True)
 
         deadline = time.time() + self._timeout
@@ -639,4 +640,5 @@ def _error_summary_rows(error_summary: Any) -> list[tuple[str, str, int]]:
 def _ensure_log_dir(path: str) -> None:
     log_dir = os.path.dirname(path)
     if log_dir:
+        ensure_mineru_home_for_path(log_dir)
         os.makedirs(log_dir, exist_ok=True)

@@ -304,7 +304,7 @@ def _add_trace_preview(document: str, artifacts: RunArtifacts, *, middle_json: M
 
 
 def _prepare_preview_links(document: str, *, include_outline: bool = False, public_base_url: str = "") -> str:
-    """为预览中的网页外链指定新标签页，并按需复用当前 DOM 准备目录。"""
+    """为预览中的网页外链指定新标签页，并复用当前 DOM 准备表头和目录。"""
     soup = BeautifulSoup(document, "html.parser")
     for link in soup.find_all("a", href=True):
         try:
@@ -317,9 +317,31 @@ def _prepare_preview_links(document: str, *, include_outline: bool = False, publ
         link["rel"] = list(dict.fromkeys([*link.get("rel", []), "noopener", "noreferrer"]))
     if public_base_url:
         localize_preview_scripts(soup, public_base_url)
+        _add_table_headers(soup)
     if include_outline:
         _add_outline_preview(soup)
     return str(soup)
+
+
+def _add_table_headers(soup: BeautifulSoup) -> None:
+    """只在含表格的结果预览中启用表头冻结，保持下载和正文结构不变。"""
+    if soup.head is None or soup.find("table") is None:
+        return
+    style = soup.new_tag("style", media="screen")
+    style.string = """
+.mineru-frozen-header {
+    position: sticky; z-index: 1;
+    background: var(--docvortex-surface);
+    box-shadow: 0 -1px var(--docvortex-surface);
+}
+/* 合并边框随表身滚动，冻结时在表头单元格上补画分隔线。 */
+.mineru-frozen-header :is(th, td) {
+    outline: 1px solid var(--docvortex-border);
+}"""
+    soup.head.append(style)
+    script = soup.new_tag("script", attrs={"data-mineru-table-headers": ""})
+    script.string = (Path(__file__).parent / "resources" / "gradio_table_headers.js").read_text(encoding="utf-8")
+    soup.head.append(script)
 
 
 def _add_outline_preview(soup: BeautifulSoup) -> None:

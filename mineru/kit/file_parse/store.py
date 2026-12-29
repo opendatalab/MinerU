@@ -8,6 +8,7 @@ import json
 import aiosqlite
 from filelock import FileLock
 
+from ...config import ensure_mineru_home_for_path
 from .models import Record
 from .settings import FileParseSettings
 
@@ -28,6 +29,7 @@ class RecordStore:
 
     async def open(self) -> list[Record]:
         """获取独占锁并加载记录，启动时清理上次进程遗留的结果临时文件。"""
+        ensure_mineru_home_for_path(self.root)
         self.root.mkdir(parents=True, exist_ok=True)
         self.lock.acquire(timeout=0)
         try:

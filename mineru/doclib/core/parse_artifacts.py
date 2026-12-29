@@ -145,6 +145,10 @@ def remove_parse_batch(json_path: str | Path) -> None:
 
 def write_parse_payload(path: str | Path, payload: dict[str, Any]) -> None:
     """完整写入临时 JSON 后原子替换，保留现有编码。"""
+    # 按内容哈希共享的缓存不绑定某个文件名，也不修改调用方的解析结果。
+    extensions = payload.get("extensions")
+    if isinstance(extensions, dict) and "source_file_suffix" in extensions:
+        payload = {**payload, "extensions": {k: v for k, v in extensions.items() if k != "source_file_suffix"}}
     with atomic_output_path(Path(path)) as temporary, temporary.open("w", encoding="utf-8") as stream:
         json.dump(payload, stream, ensure_ascii=False, indent=2)
 

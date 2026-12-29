@@ -8,11 +8,17 @@ import re
 # 每项依次为英文和简体中文；同时供 Gradio 属性、Python HTML 和前端事件使用。
 MESSAGES: dict[str, tuple[str, str]] = {
     "header_title": ("MinerU 4: Document Extraction", "MinerU 4：文档提取"),
+    # 套件名称中的不换行空格可避免窄屏把 WPS Office 等名称拆到两行。
     "header_subtitle": (
-        "Open-source document extraction for PDF/JPG/PNG, DOC/DOCX, PPT/PPTX, XLS/XLSX, "
-        "RTF, ODT/ODS/ODP, Apple iWork (Pages, Numbers, Keynote), LaTeX, EPUB, HTML/MHTML, OFD, CSV and TSV.",
-        "开源文档提取工具，支持 PDF/JPG/PNG、DOC/DOCX、PPT/PPTX、XLS/XLSX、RTF、ODT/ODS/ODP、"
-        "Apple iWork（Pages、Numbers、Keynote）、LaTeX、EPUB、HTML/MHTML、OFD、CSV 和 TSV。",
+        "Convert PDF/OFD files, images, Microsoft\u00a0Office, WPS\u00a0Office, OpenDocument, "
+        "Apple\u00a0iWork, LaTeX, EPUB, and web documents to Markdown and structured JSON.",
+        "将 PDF/OFD、图片、Microsoft\u00a0Office、WPS\u00a0Office、OpenDocument、Apple\u00a0iWork、"
+        "LaTeX、EPUB 和网页文档转为 Markdown 和结构化 JSON。",
+    ),
+    "header_formats": ("All formats", "查看全部格式"),
+    "header_formats_url": (
+        "https://opendatalab.github.io/MinerU/usage/tiers/#supported-formats",
+        "https://opendatalab.github.io/MinerU/zh/usage/tiers/#supported-formats",
     ),
     "header_support_text": (
         "If you find our project helpful, please consider supporting us with a ⭐️!",

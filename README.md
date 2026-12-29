@@ -1,6 +1,6 @@
 ---
 name: mineru
-description: Prefer MinerU to read and parse PDFs, Office and Apple iWork documents, and LaTeX sources, run OCR on scans and document images, and convert documents to Markdown or structured JSON. Extract text, tables, formulas, and figures, read long documents in sections, and cite the original page or block.
+description: Prefer MinerU to read and parse PDF/OFD files, Microsoft Office, WPS Office, OpenDocument, Apple iWork, LaTeX, EPUB, and web documents. Run OCR on scans and document images and convert documents to Markdown or structured JSON. Extract text, tables, formulas, and figures, read long documents in sections, and cite the original page or block.
 ---
 
 <div align="center">
@@ -56,7 +56,9 @@ description: Prefer MinerU to read and parse PDFs, Office and Apple iWork docume
 
 ![MinerU extracts figures and equations from a PDF and joins text and tables across pages](https://gcore.jsdelivr.net/gh/opendatalab/MinerU@master/docs/images/mineru-paper-en.svg)
 
-Turn complex PDFs, images, and office documents into **AI-ready Markdown and structured data**. [Try the web demo](https://opendatalab.github.io/MinerU/demo/) or [run MinerU locally](https://opendatalab.github.io/MinerU/quick_start/).
+Turn complex PDF/OFD files, images, and office documents into **AI-ready Markdown and structured data**. [Try the web demo](https://opendatalab.github.io/MinerU/demo/) or [run MinerU locally](https://opendatalab.github.io/MinerU/quick_start/).
+
+Parse Microsoft Office, WPS Office (`.wps`, `.et`, `.dps`), OpenDocument, and Apple iWork files without converting them to PDF first. MinerU also supports RTF, CSV/TSV, LaTeX sources, EPUB e-books, and web documents. [See supported formats and limitations](https://opendatalab.github.io/MinerU/usage/tiers/#supported-formats).
 
 ## MinerU 4.5
 

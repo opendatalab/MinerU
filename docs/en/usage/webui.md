@@ -21,7 +21,7 @@ Open the address printed in the terminal.
 
 ## Upload and select pages {#upload}
 
-1. Choose or drop a file in the upload area, or use **Paste** for a file or image on your clipboard. You can start reading a local PDF as soon as you select it.
+1. Choose or drop a [supported file](tiers.md#supported-formats) in the upload area, or use **Paste** for a file or image on your clipboard. You can start reading a local PDF as soon as you select it.
 2. For a PDF or image, choose one of the service's available tiers. Native office documents, web pages, and other native formats use Flash and are parsed in full.
 3. To parse consecutive PDF pages, drag the two ends of the page range. Page numbers start at 1 and include both endpoints. All pages are selected initially, up to any `--max-pages` limit set by the deployment. Turning a preview page only changes what you see.
 4. Click **Convert**. MinerU automatically decides whether a PDF needs OCR. To ignore the text layer and recognize the pages again, turn on **Force OCR** before conversion.

@@ -10,7 +10,7 @@ from typing import TypeVar
 
 import aiosqlite
 
-from ...config import SQLiteConfig
+from ...config import SQLiteConfig, ensure_mineru_home_for_path
 from ...errors import ServerBusyError
 from ..config_defaults import CONFIG_DEFAULTS
 
@@ -62,7 +62,10 @@ class DatabaseManager:
 
     async def initialize(self) -> None:
         """Create tables, apply migrations, seed default data.  Idempotent."""
-        os.makedirs(os.path.dirname(self.db_path), exist_ok=True)
+        db_dir = os.path.dirname(self.db_path)
+        if db_dir:
+            ensure_mineru_home_for_path(db_dir)
+            os.makedirs(db_dir, exist_ok=True)
         conn = await self._connect()
         try:
             # WAL 是数据库持久设置，仅在初始化时切换，避免运行期连接重复争抢模式锁。

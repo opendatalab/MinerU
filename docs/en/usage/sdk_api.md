@@ -24,12 +24,21 @@ if __name__ == "__main__":
     assert restored.to_dict() == result.to_dict()
 ```
 
-Use the same entry point for iWork and LaTeX. Both LaTeX extensions map to `tex`. Word comments and Keynote presenter notes appear as `page_footnote` blocks. See [native document inputs](tiers.md).
+Use `result.middle_json.extensions.get("source_file_suffix")` to read the original
+filename extension in lowercase without the dot. For `photo.JPEG` it returns
+`jpeg`, while `metadata.file_suffix` is `pdf`, the format used for parsing.
+For display, fall back to `result.middle_json.metadata.file_suffix` when the
+input has no extension or an older result lacks the field.
+
+Use the same entry point for WPS Office, Apple iWork, and LaTeX files. MinerU identifies the Office format of each WPS file by its contents. Both LaTeX extensions map to `tex`. Word comments and Keynote presenter notes appear as `page_footnote` blocks. See [supported input formats](tiers.md#supported-formats).
 
 ```python
 from mineru.parser import parse
 
-for path in ("report.pages", "budget.numbers", "slides.key", "paper.tex"):
+for path in (
+    "report.wps", "budget.et", "slides.dps",
+    "report.pages", "budget.numbers", "slides.key", "paper.tex",
+):
     result = parse(path, tier="flash")
     print(result.middle_json.metadata.file_suffix, result.markdown())
 ```
