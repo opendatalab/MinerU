@@ -15,11 +15,6 @@ MESSAGES: dict[str, tuple[str, str]] = {
         "将 PDF/OFD、图片、Microsoft\u00a0Office、WPS\u00a0Office、OpenDocument、Apple\u00a0iWork、"
         "LaTeX、EPUB 和网页文档转为 Markdown 和结构化 JSON。",
     ),
-    "header_formats": ("All formats", "查看全部格式"),
-    "header_formats_url": (
-        "https://opendatalab.github.io/MinerU/usage/tiers/#supported-formats",
-        "https://opendatalab.github.io/MinerU/zh/usage/tiers/#supported-formats",
-    ),
     "header_support_text": (
         "If you find our project helpful, please consider supporting us with a ⭐️!",
         "如果我们的项目对您有帮助，请点亮 ⭐️ 支持我们！",
