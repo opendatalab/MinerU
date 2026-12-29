@@ -4,15 +4,37 @@ document.addEventListener("DOMContentLoaded", () => {
     const layouts = new Map();
     const controller = new AbortController();
 
+    // 无显式表头时，沿跨行单元格向下扩展，直到首个不切断合并单元格的行边界。
+    function previewHeader(table) {
+        const first = table.rows[0];
+        if (table.tHead || !first) return table.tHead;
+        const rows = first.parentElement.rows;
+        let count = 1;
+        for (let i = 0; i < count; i++) {
+            for (const cell of rows[i].cells) {
+                // rowspan=0 延续到当前行组末尾，普通跨行也不能越过行组。
+                const end = cell.rowSpan ? i + cell.rowSpan : rows.length;
+                count = Math.max(count, Math.min(end, rows.length));
+            }
+            if (count === rows.length) break;
+        }
+        if (count === 1) return first;
+        if (count === table.rows.length) return null;
+
+        // 只在预览中将完整的视觉首行归为一组。rows 是实时集合，每次移走当前首行。
+        const header = table.createTHead();
+        for (let i = 0; i < count; i++) header.append(rows[0]);
+        return header;
+    }
+
     // 同一张表的表头、表身可能同时变宽，每次布局只处理一次。
     const resize = new ResizeObserver(entries => {
         const changed = new Set(entries.map(entry => entry.target.closest("table")));
         for (const table of changed) layouts.get(table)();
     });
     for (const table of document.querySelectorAll(".docvortex-document table:not(table table)")) {
-        // 没有显式表头时沿用首行，跨入正文的合并单元格保留原位。
-        const header = table.tHead || table.rows[0];
-        if (!header || (!table.tHead && [...header.cells].some(cell => cell.rowSpan !== 1))) continue;
+        const header = previewHeader(table);
+        if (!header) continue;
 
         let mirror;
         // 宽表保留原生横滚，只同步横向位置，纵向滚动不读写布局。
@@ -53,8 +75,9 @@ document.addEventListener("DOMContentLoaded", () => {
             }
             const copy = header.cloneNode(true);
             const cells = header.querySelectorAll("th, td");
-            // 复用浏览器算好的单元格宽度，避免按表头文字重新分配多级表头的列宽。
+            // 实测列宽已包含内边距和边框，副本统一按同一口径设置，避免横向累积错位。
             copy.querySelectorAll("th, td").forEach((cell, i) => {
+                cell.style.boxSizing = "border-box";
                 cell.style.width = cell.style.minWidth = `${cells[i].getBoundingClientRect().width}px`;
             });
             // 首行可能缺少末列标题，按完整表宽保留与正文相同的横滚范围。
