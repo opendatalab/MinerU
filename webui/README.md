@@ -38,6 +38,9 @@ npm run build
 ~~~
 
 The build uses the locked exav and OOXML packages, React, MathJax, Prism and Mermaid.
+The [local Exav patches](frontend/vendor/exav-0.0.4/README.md) preserve legacy DOC symbols, XLS images
+and the orientation of flipped PPT and DPS shapes. They also keep RTF author metadata out of the
+document body and let WebUI omit hidden worksheets from navigation.
 Both Markdown and Office previews use MathJax to render formulas as SVG with NewCM.
 The MathJax Consortium distributes `@mathjax/mathjax-newcm-font` under Apache-2.0.
 The MathJax license and runtime versions are in the render directory. PDF.js is maintained separately

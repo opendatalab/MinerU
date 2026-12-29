@@ -1,0 +1,161 @@
+diff --git a/crates/exav-viewer/ts/office/index.ts b/crates/exav-viewer/ts/office/index.ts
+index a8a24af..3e82aeb 100644
+--- a/crates/exav-viewer/ts/office/index.ts
++++ b/crates/exav-viewer/ts/office/index.ts
+@@ -36,2 +36,6 @@ export interface OfficeOptions {
+   useGoogleFonts?: boolean;
++  /** XLSX tabs, also after conversion. "skip" omits hidden and very hidden
++   * sheets from navigation. Picture pages keep their workbook numbers.
++   * Default "show". */
++  hiddenSheetMode?: "show" | "skip";
+   /**
+diff --git a/crates/exav-viewer/ts/office/renderer-raster.test.ts b/crates/exav-viewer/ts/office/renderer-raster.test.ts
+index 3f51927..e6db5b9 100644
+--- a/crates/exav-viewer/ts/office/renderer-raster.test.ts
++++ b/crates/exav-viewer/ts/office/renderer-raster.test.ts
+@@ -82,5 +82,17 @@ let sheetNames = ["Quote", "Notes"];
+ let current = 0;
++const workbookClosed = vi.fn();
+ let corner: { x: number; y: number } | null = { x: 50, y: 22 };
+ vi.mock("@silurus/ooxml/xlsx", () => ({
++  XlsxWorkbook: {
++    // 模拟首张和中间各有一张隐藏表的工作簿。
++    async load(data: ArrayBuffer, options: Options) {
++      loads.push({ data, options });
++      return { sheetNames, isHidden: (index: number) => index === 0 || index === 2, destroy: workbookClosed };
++    },
++  },
+   XlsxSheetViewer: class {
++    // 借用工作簿时，第一张表也需要显式打开。
++    static fromWorkbook(canvas: HTMLElement, _book: unknown, options: Options) {
++      return new this(canvas, options);
++    }
+     sheetNames = sheetNames;
+@@ -101,3 +113,6 @@ vi.mock("@silurus/ooxml/xlsx", () => ({
+     }
+-    async goToSheet() {}
++    async goToSheet(index: number) {
++      current = index;
++      (viewers.at(-1)!.options.onSheetChange as (i: number) => void)(index);
++    }
+     destroy() {}
+@@ -111,2 +126,4 @@ beforeEach(() => {
+   current = 0;
++  sheetNames = ["Quote", "Notes"];
++  workbookClosed.mockClear();
+   corner = { x: 50, y: 22 };
+@@ -133,3 +150,3 @@ async function mount(plugin: ReturnType<typeof docx>, bytes = new Uint8Array([1,
+   document.body.append(host);
+-  const ctx = { options: {}, source: { bytes: async () => bytes }, signal: new AbortController().signal, status: () => {} } as unknown as RenderContext<Record<string, never>>;
++  const ctx = { options: plugin.options, source: { bytes: async () => bytes }, signal: new AbortController().signal, status: () => {} } as unknown as RenderContext<Record<string, never>>;
+   const renderer = await plugin.load();
+@@ -324,2 +341,28 @@ describe("a spreadsheet", () => {
+
++  // 隐藏标签不能改变原表下标和图片页码，结束会话时一并释放工作簿。
++  it("skips hidden tabs without renumbering sheets or pictures", async () => {
++    sheetNames = ["Internal", "Quote", "Hidden", "Notes"];
++    const { mounted } = await mount(xlsx({ hiddenSheetMode: "skip" }));
++    const { sheets, pictures, viewport } = mounted.controllers;
++    expect(sheets!.get()).toEqual({ current: 1, items: [{ index: 1, name: "Quote" }, { index: 3, name: "Notes" }] });
++    expect(pictures!.get().count).toBe(4);
++    await sheets!.select(2);
++    expect(current).toBe(1);
++    await sheets!.select(3);
++    expect(sheets!.get().current).toBe(3);
++    viewport!.subscribe(() => {});
++    await vi.waitFor(() => expect(viewport!.get()?.page).toBe(4));
++    expect(loads).toHaveLength(1);
++    mounted.destroy();
++    expect(workbookClosed).toHaveBeenCalledOnce();
++  });
++
++  // 没有可见工作表时不回退到隐藏表，也不能留下已打开的工作簿。
++  it("releases a workbook with no visible sheets without showing a hidden one", async () => {
++    sheetNames = ["Hidden"];
++    await expect(mount(xlsx({ hiddenSheetMode: "skip" }))).rejects.toThrow("no visible sheets");
++    expect(viewers).toHaveLength(0);
++    expect(workbookClosed).toHaveBeenCalledOnce();
++  });
++
+   it("measures its viewport only once someone asks for it, then keeps it up to date", async () => {
+diff --git a/crates/exav-viewer/ts/office/renderer.ts b/crates/exav-viewer/ts/office/renderer.ts
+index 4ecaa57..a19096a 100644
+--- a/crates/exav-viewer/ts/office/renderer.ts
++++ b/crates/exav-viewer/ts/office/renderer.ts
+@@ -116,2 +116,3 @@ export function rendererFor(kind: "docx" | "xlsx" | "pptx" | "csv"): Renderer<Of
+       let sheets: SheetsController | null = null;
++      let sheetCount = 0;
+       let stopSelection: (() => void) | null = null;
+@@ -252,3 +253,3 @@ export function rendererFor(kind: "docx" | "xlsx" | "pptx" | "csv"): Renderer<Of
+         } else if (kind === "xlsx" || kind === "csv") {
+-          const { XlsxSheetViewer } = await import("@silurus/ooxml/xlsx");
++          const xlsx = await import("@silurus/ooxml/xlsx");
+           // The bare sheet: its tabs are the `sheets` controller's, drawn by
+@@ -256,4 +257,3 @@ export function rendererFor(kind: "docx" | "xlsx" | "pptx" | "csv"): Renderer<Of
+           const surface = canvas();
+-          const v = new XlsxSheetViewer(surface, {
+-            ...common,
++          const options = {
+             ...range,
+@@ -267,4 +267,31 @@ export function rendererFor(kind: "docx" | "xlsx" | "pptx" | "csv"): Renderer<Of
+             onError: note,
+-          });
+-          engine = v;
++          };
++          // Only the workbook exposes visibility. Borrow it for the screen
++          // when filtering, keeping the original indices for picture pages.
++          const book = kind === "xlsx" && ctx.options.hiddenSheetMode === "skip"
++            ? await xlsx.XlsxWorkbook.load(await bytes(), common)
++            : null;
++          let v;
++          if (book) {
++            engine = book;
++            const first = book.sheetNames.findIndex((_, i) => !book.isHidden(i));
++            if (first < 0) throw new Error("the workbook has no visible sheets");
++            const viewer = xlsx.XlsxSheetViewer.fromWorkbook(surface, book, { ...options, hiddenSheetMode: "skip" });
++            engine = {
++              // 借用工作簿的视图不负责释放工作簿，先关视图再释放工作簿。
++              destroy() {
++                try {
++                  viewer.destroy();
++                } finally {
++                  book.destroy();
++                }
++              },
++            };
++            v = viewer;
++            await v.goToSheet(first);
++          } else {
++            v = new xlsx.XlsxSheetViewer(surface, { ...common, ...options });
++            engine = v;
++            await v.load(kind === "csv" ? await asWorkbook() : await bytes());
++          }
+           zoomable = v;
+@@ -311,8 +338,11 @@ export function rendererFor(kind: "docx" | "xlsx" | "pptx" | "csv"): Renderer<Of
+           };
+-          if (kind === "csv") {
+-            await v.load(await asWorkbook());
+-          } else {
+-            await v.load(await bytes());
+-            sheetState.set({ items: v.sheetNames.map((name, index) => ({ index, name })), current: v.sheetIndex });
+-            sheets = { ...sheetState, select: (index) => v.goToSheet(index) };
++          if (kind === "xlsx") {
++            const names = v.sheetNames;
++            sheetCount = names.length;
++            const items = names.map((name, index) => ({ index, name })).filter(({ index }) => !book?.isHidden(index));
++            sheetState.set({ items, current: v.sheetIndex });
++            sheets = {
++              ...sheetState,
++              select: (index) => book && !items.some((item) => item.index === index) ? Promise.resolve() : v.goToSheet(index),
++            };
+           }
+@@ -392,3 +422,3 @@ export function rendererFor(kind: "docx" | "xlsx" | "pptx" | "csv"): Renderer<Of
+
+-      // Pictures: the pages the viewer lays out, or the sheets it lists.
++      // Picture pages include hidden sheets, even when the tabs omit them.
+       const { controller: pictures, state: count } = createPictures({
+@@ -401,3 +431,3 @@ export function rendererFor(kind: "docx" | "xlsx" | "pptx" | "csv"): Renderer<Of
+       });
+-      const pageCount = () => (kind === "docx" || kind === "pptx" ? (pages.get()?.total ?? 0) : kind === "csv" ? 1 : sheetState.get().items.length);
++      const pageCount = () => (kind === "docx" || kind === "pptx" ? (pages.get()?.total ?? 0) : kind === "csv" ? 1 : sheetCount);
+       const countPages = () => count.set({ count: pageCount(), space: "page" });
