@@ -21,7 +21,7 @@ PDF 和图片可选四档。Office、OpenDocument、Apple iWork、LaTeX、RTF、
 mineru-kit parse saved-page.mhtml -o saved-page.md --tier flash
 ```
 
-## 原生文档的输入范围
+## 原生文档的输入范围 {#native-document-inputs}
 
 - **WPS Office** 支持现代 WPS 文字（`.wps`）、表格（`.et`）和演示（`.dps`）。可直接用 `mineru-kit parse 预算.et -o 预算.md --tier flash` 解析。Flash 按文件内容复用对应的 Office 解析器，JSON 的 `metadata.file_suffix` 分别为 `doc/docx`、`xls/xlsx`、`ppt/pptx`。支持未加密的兼容文档，早期私有格式不在支持范围内。部分专有对象可能省略或仅保留预览图。
 - **Apple iWork** 支持未加密的现代单文件文档（`.pages`、`.numbers`、`.key`）。目录包请先在 iWork 中另存为单文件。Pages 按逻辑内容分页，Numbers 按可见工作表分页并读取已保存的值，Keynote 跳过隐藏幻灯片并保留演讲者备注。
