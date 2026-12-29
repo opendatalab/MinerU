@@ -1635,7 +1635,7 @@ the web UI and its Gradio API together. The CLI option takes precedence.
 </details>
 <h2 id="upload">Upload and select pages<a class="headerlink" href="#upload" title="Permanent link">¶</a></h2>
 <ol>
-<li>Choose or drop a file in the upload area, or use <strong>Paste</strong> for a file or image on your clipboard. You can start reading a local PDF as soon as you select it.</li>
+<li>Choose or drop a <a href="../tiers/#supported-formats">supported file</a> in the upload area, or use <strong>Paste</strong> for a file or image on your clipboard. You can start reading a local PDF as soon as you select it.</li>
 <li>For a PDF or image, choose one of the service's available tiers. Native office documents, web pages, and other native formats use Flash and are parsed in full.</li>
 <li>To parse consecutive PDF pages, drag the two ends of the page range. Page numbers start at 1 and include both endpoints. All pages are selected initially, up to any <code>--max-pages</code> limit set by the deployment. Turning a preview page only changes what you see.</li>
 <li>Click <strong>Convert</strong>. MinerU automatically decides whether a PDF needs OCR. To ignore the text layer and recognize the pages again, turn on <strong>Force OCR</strong> before conversion.</li>
@@ -1645,7 +1645,15 @@ the web UI and its Gradio API together. The CLI option takes precedence.
 <figcaption>Pages 3–4 of this six-page PDF are selected for conversion. The preview is showing page 4.</figcaption>
 </figure>
 <h2 id="source-tracing">Compare results with the source<a class="headerlink" href="#source-tracing" title="Permanent link">¶</a></h2>
-<p>Preview DOC/DOCX, PPT/PPTX, XLS/XLSX, ODT, ODS, ODP and RTF files, and switch sheets in workbooks. The WebUI includes the Office reader and the assets for Markdown equations, code highlighting and flowcharts. These previews work without a CDN. Complex layouts and symbols in legacy Office files may differ from the original.</p>
+<p>After uploading a single-file iWork document or LaTeX source, preview it on the left. Select <strong>Convert</strong> to compare it with the parsed result on the right.</p>
+<ul>
+<li><strong>Pages</strong> uses Quick Look when the WebUI server runs on macOS. You can browse and zoom the full document. Pagination, tables and images may differ from the original. Other platforms and failed previews fall back to the embedded first page. You can convert the original even if no preview is available.</li>
+<li><strong>Numbers</strong> lets you switch sheets. Tables from the same sheet may appear on separate tabs.</li>
+<li><strong>Keynote</strong> uses Quick Look to generate a PDF you can browse and zoom when the WebUI server runs on macOS. On other platforms or if the PDF preview fails, the browser opens the slide viewer, which may show hidden slides. Conversion always reads the original <code>.key</code> file and skips hidden slides.</li>
+<li><strong>LaTeX</strong> shows the <code>.tex</code> or <code>.latex</code> source and automatically wraps long lines. Larger files open without highlighting or line numbers. The preview never compiles TeX or loads referenced files.</li>
+</ul>
+<p>Before sharing, check for Keynote presenter notes and Word comments, including authors and resolved comments.</p>
+<p>Preview DOC/DOCX, PPT/PPTX, XLS/XLSX, <a href="../tiers/#native-document-inputs">modern WPS Office</a> (WPS/ET/DPS), ODT, ODS, ODP and RTF files, and switch sheets in workbooks. The WebUI includes the Office reader and the assets for Markdown equations, code highlighting and flowcharts. These previews work without a CDN. Complex layouts and symbols in legacy Office files may differ from the original. You can still submit a workbook for parsing if a large sheet exceeds the browser preview limit.</p>
 <p>Open the <strong>Markdown</strong> tab to review the formatted result. Use <strong>Contents</strong> to jump to a heading. For PDFs and images, click a region in the source to highlight its parsed content. Click a paragraph, heading, formula, or figure with a source location to return to that region. For a paragraph or table merged across pages, use <strong>Source page</strong> to switch between its source pages.</p>
 <p>Region boxes are drawn over the source preview. Even after parsing a selection, you can still browse the full PDF using its original page numbers.</p>
 <figure class="mineru-figure">
@@ -1819,7 +1827,7 @@ the web UI and its Gradio API together. The CLI option takes precedence.
       
     
   
-  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 86621, "forks": 7078, "version": "mineru-4.5.6-released", "updated_at": "2026-12-27T08:47:39Z"}</script>
+  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 88901, "forks": 7186, "version": "mineru-4.5.6-released", "updated_at": "2026-12-29T12:48:00Z"}</script>
   <script src="../../javascripts/repo-stats.js" defer></script>
 
   </body>

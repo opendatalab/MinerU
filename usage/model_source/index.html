@@ -1843,6 +1843,7 @@ mineru-kit<span class="w"> </span>parse<span class="w"> </span>document.pdf<span
 <span class="w">  </span><span class="nt">base_url</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">https://dashscope.aliyuncs.com/compatible-mode/v1</span>
 <span class="w">  </span><span class="nt">model</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">qwen3.8-flash</span>
 <span class="w">  </span><span class="nt">enable_thinking</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">false</span>
+<span class="w">  </span><span class="nt">send_temperature</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
 <span class="w">  </span><span class="nt">max_concurrency</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">16</span>
 <span class="w">  </span><span class="nt">features</span><span class="p">:</span>
 <span class="w">    </span><span class="nt">title_leveling</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">false</span>
@@ -1855,6 +1856,7 @@ mineru-kit<span class="w"> </span>parse<span class="w"> </span>document.pdf<span
 <li><code>max_concurrency</code> must be an integer of at least 1 and can be overridden with <code>MINERU_LLM_AIDED_MAX_CONCURRENCY</code>.</li>
 <li>Enabling either feature requires non-empty <code>api_key</code>, <code>base_url</code>, and <code>model</code> values.</li>
 <li><code>enable_thinking</code> is optional. When omitted, the extension parameter is not sent to the model service.</li>
+<li>By default, MinerU sends <code>temperature=0.7</code> for title leveling and <code>temperature=0.1</code> for cross-page table cell merging. If your model only accepts its default sampling settings, set <code>send_temperature: false</code> or <code>MINERU_LLM_AIDED_SEND_TEMPERATURE=false</code> to omit <code>temperature</code> from both requests.</li>
 <li>The legacy <code>llm-aided-config</code> section in <code>mineru.json</code> is no longer read.</li>
 </ul>
 <h2 id="download-troubleshooting">Download troubleshooting<a class="headerlink" href="#download-troubleshooting" title="Permanent link">¶</a></h2>
@@ -2015,7 +2017,7 @@ mineru-kit<span class="w"> </span>parse<span class="w"> </span>document.pdf<span
       
     
   
-  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 86621, "forks": 7078, "version": "mineru-4.5.6-released", "updated_at": "2026-12-27T08:47:39Z"}</script>
+  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 88901, "forks": 7186, "version": "mineru-4.5.6-released", "updated_at": "2026-12-29T12:48:00Z"}</script>
   <script src="../../javascripts/repo-stats.js" defer></script>
 
   </body>

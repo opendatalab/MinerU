@@ -1843,6 +1843,7 @@ mineru-kit<span class="w"> </span>parse<span class="w"> </span>document.pdf<span
 <span class="w">  </span><span class="nt">base_url</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">https://dashscope.aliyuncs.com/compatible-mode/v1</span>
 <span class="w">  </span><span class="nt">model</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">qwen3.8-flash</span>
 <span class="w">  </span><span class="nt">enable_thinking</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">false</span>
+<span class="w">  </span><span class="nt">send_temperature</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
 <span class="w">  </span><span class="nt">max_concurrency</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">16</span>
 <span class="w">  </span><span class="nt">features</span><span class="p">:</span>
 <span class="w">    </span><span class="nt">title_leveling</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">false</span>
@@ -1855,6 +1856,7 @@ mineru-kit<span class="w"> </span>parse<span class="w"> </span>document.pdf<span
 <li><code>max_concurrency</code> 必须是不小于 1 的整数，可通过 <code>MINERU_LLM_AIDED_MAX_CONCURRENCY</code> 覆盖。</li>
 <li>启用任一功能前必须配置非空的 <code>api_key</code>、<code>base_url</code> 和 <code>model</code>。</li>
 <li><code>enable_thinking</code> 可省略；省略后不会向模型服务发送该扩展参数。</li>
+<li>MinerU 默认在标题分级时发送 <code>temperature=0.7</code>，在跨页表格单元格续接时发送 <code>temperature=0.1</code>。如果模型只接受默认采样设置，可在配置中写入 <code>send_temperature: false</code> 或设置环境变量 <code>MINERU_LLM_AIDED_SEND_TEMPERATURE=false</code>，两种请求都会省略 <code>temperature</code> 参数。</li>
 <li>旧 <code>mineru.json</code> 中的 <code>llm-aided-config</code> 不再读取。</li>
 </ul>
 <h2 id="_5">下载问题<a class="headerlink" href="#_5" title="Permanent link">¶</a></h2>
@@ -2015,7 +2017,7 @@ mineru-kit<span class="w"> </span>parse<span class="w"> </span>document.pdf<span
       
     
   
-  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 86621, "forks": 7078, "version": "mineru-4.5.6-released", "updated_at": "2026-12-27T08:47:39Z"}</script>
+  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 88901, "forks": 7186, "version": "mineru-4.5.6-released", "updated_at": "2026-12-29T12:48:00Z"}</script>
   <script src="../../../javascripts/repo-stats.js" defer></script>
 
   </body>

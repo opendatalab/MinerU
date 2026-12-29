@@ -1718,6 +1718,21 @@
     <span class="n">restored</span> <span class="o">=</span> <span class="n">ParseResult</span><span class="o">.</span><span class="n">from_json</span><span class="p">(</span><span class="n">result</span><span class="o">.</span><span class="n">to_json</span><span class="p">())</span>
     <span class="k">assert</span> <span class="n">restored</span><span class="o">.</span><span class="n">to_dict</span><span class="p">()</span> <span class="o">==</span> <span class="n">result</span><span class="o">.</span><span class="n">to_dict</span><span class="p">()</span>
 </code></pre></div>
+<p>Use <code>result.middle_json.extensions.get("source_file_suffix")</code> to read the original
+filename extension in lowercase without the dot. For <code>photo.JPEG</code> it returns
+<code>jpeg</code>, while <code>metadata.file_suffix</code> is <code>pdf</code>, the format used for parsing.
+For display, fall back to <code>result.middle_json.metadata.file_suffix</code> when the
+input has no extension or an older result lacks the field.</p>
+<p>Use the same entry point for WPS Office, Apple iWork, and LaTeX files. MinerU identifies the Office format of each WPS file by its contents. Both LaTeX extensions map to <code>tex</code>. Word comments and Keynote presenter notes appear as <code>page_footnote</code> blocks. See <a href="../tiers/#supported-formats">supported input formats</a>.</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">mineru.parser</span><span class="w"> </span><span class="kn">import</span> <span class="n">parse</span>
+
+<span class="k">for</span> <span class="n">path</span> <span class="ow">in</span> <span class="p">(</span>
+    <span class="s2">"report.wps"</span><span class="p">,</span> <span class="s2">"budget.et"</span><span class="p">,</span> <span class="s2">"slides.dps"</span><span class="p">,</span>
+    <span class="s2">"report.pages"</span><span class="p">,</span> <span class="s2">"budget.numbers"</span><span class="p">,</span> <span class="s2">"slides.key"</span><span class="p">,</span> <span class="s2">"paper.tex"</span><span class="p">,</span>
+<span class="p">):</span>
+    <span class="n">result</span> <span class="o">=</span> <span class="n">parse</span><span class="p">(</span><span class="n">path</span><span class="p">,</span> <span class="n">tier</span><span class="o">=</span><span class="s2">"flash"</span><span class="p">)</span>
+    <span class="nb">print</span><span class="p">(</span><span class="n">result</span><span class="o">.</span><span class="n">middle_json</span><span class="o">.</span><span class="n">metadata</span><span class="o">.</span><span class="n">file_suffix</span><span class="p">,</span> <span class="n">result</span><span class="o">.</span><span class="n">markdown</span><span class="p">())</span>
+</code></pre></div>
 <p>For native documents, use <code>parse("report.docx", tier="flash")</code> without a PDF page range. For higher-quality PDF/image parsing, select <code>tier="standard"</code> or <code>tier="advanced"</code> and prepare the relevant runtime and models.</p>
 <p>The asynchronous entrypoint accepts the same parsing options:</p>
 <div class="highlight"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">asyncio</span>
@@ -1964,7 +1979,7 @@ mineru<span class="w"> </span>server<span class="w"> </span>status<span class="w
       
     
   
-  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 86621, "forks": 7078, "version": "mineru-4.5.6-released", "updated_at": "2026-12-27T08:47:39Z"}</script>
+  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 88901, "forks": 7186, "version": "mineru-4.5.6-released", "updated_at": "2026-12-29T12:48:00Z"}</script>
   <script src="../../javascripts/repo-stats.js" defer></script>
 
   </body>

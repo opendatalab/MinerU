@@ -1856,13 +1856,14 @@ mineru<span class="w"> </span>config<span class="w"> </span>parsing-rules<span c
 mineru<span class="w"> </span>config<span class="w"> </span>parsing-rules<span class="w"> </span>remove<span class="w"> </span>&lt;rule-id&gt;
 </code></pre></div>
 <p><code>show</code>、<code>get</code>、规则 <code>add/list</code> 支持 <code>--json</code>；<code>set/unset/remove</code> 当前输出人类可读文本。</p>
+<p><code>exclude-rules</code> 和 <code>parsing-rules</code> 按原样保存路径模式。匹配时，开头的 <code>~/</code> 会展开为运行 Doclib 服务的用户的主目录。使用引号包住模式（如 <code>"~/论文/*.pdf"</code>），可避免本地 shell 提前展开。</p>
 <h2 id="7-watch">7. watch<a class="headerlink" href="#7-watch" title="Permanent link">¶</a></h2>
 <p>watch 用于自动发现文件并建立本地索引。</p>
 <p>关键语义：</p>
 <ul>
 <li>watch 默认使用 <code>flash</code>。</li>
 <li>watch 的目标是发现和搜索，不是最终阅读质量。</li>
-<li>Agent 或用户主动读取 PDF/image 文档时，应通过 <code>mineru parse</code> 使用默认选择策略或显式 tier；OFD/EPUB/Office/HTML/MHTML/CSV 读取按 <a href="../../decisions/0024-file-type-tier-normalization/">ADR-0024</a> 与 <a href="../../decisions/0028-csv-structured-flash-parsing/">ADR-0028</a> 归一为 <code>flash</code> 语义；其它 text 直接读取源文件。</li>
+<li>Agent 或用户主动读取 PDF/image 文档时，应通过 <code>mineru parse</code> 使用默认选择策略或显式 tier；OFD/EPUB/Office/iWork/LaTeX/HTML/MHTML/CSV 读取按 <a href="../../decisions/0024-file-type-tier-normalization/">ADR-0024</a> 与 <a href="../../decisions/0028-csv-structured-flash-parsing/">ADR-0028</a> 归一为 <code>flash</code> 语义；其它 text 直接读取源文件。</li>
 <li>可插拔设备不可达时，watch 标记为 <code>unreachable</code>，该 watch 下的 active 文件标记为 <code>unreachable</code>，而不是永久删除。</li>
 <li>可插拔设备恢复时，watch 和文件恢复为 <code>active</code>，并立即对该 watch 执行一次 scan。</li>
 <li>scan 发现文件真实缺失时，文件标记为 <code>deleted</code>，保留 <code>sha256</code>。</li>
@@ -1986,7 +1987,7 @@ mineru<span class="w"> </span>telemetry<span class="w"> </span>flush
 <div class="highlight"><pre><span></span><code>mineru<span class="w"> </span>config<span class="w"> </span>parsing-rules<span class="w"> </span>add<span class="w"> </span><span class="s2">"*/论文/*"</span><span class="w"> </span>--tier<span class="w"> </span>basic<span class="w"> </span>--pages<span class="w"> </span>all
 mineru<span class="w"> </span>config<span class="w"> </span>parsing-rules<span class="w"> </span>add<span class="w"> </span><span class="s2">"*/合同/*"</span><span class="w"> </span>--tier<span class="w"> </span>standard<span class="w"> </span>--remote
 </code></pre></div>
-<p>parsing-rule 的 <code>tier</code> 和 <code>remote</code> 适用于 PDF 和 image，但 <code>page_range</code> 只适用于 PDF。image 忽略 page_range 并整文件解析；EPUB、Office、HTML、MHTML、CSV 和 TSV 命中规则时忽略 tier、page_range 和 remote，按 <code>flash</code> 整本解析，并且 parse row 记录为 <code>flash</code>；其它 text 只入库和索引，不创建 parse row。</p>
+<p>parsing-rule 的 <code>tier</code> 和 <code>remote</code> 适用于 PDF 和 image，但 <code>page_range</code> 只适用于 PDF。image 忽略 page_range 并整文件解析；EPUB、Office、iWork、LaTeX、HTML、MHTML、CSV 和 TSV 命中规则时忽略 tier、page_range 和 remote，按 <code>flash</code> 整本解析，并且 parse row 记录为 <code>flash</code>；其它 text 只入库和索引，不创建 parse row。</p>
 <p>PDF/image 命中规则时，系统必须检查本地或远端能力是否支持对应 tier。rule 未指定 tier 时，按 <code>standard</code> -&gt; <code>basic</code> -&gt; <code>flash</code> 选择可用 tier，并记录实际 tier。完整文件类型归一规则见 <a href="../../decisions/0024-file-type-tier-normalization/">ADR-0024</a>。</p>
 <h2 id="_1">已收敛规则<a class="headerlink" href="#_1" title="Permanent link">¶</a></h2>
 <p>P0 不做基于启发式的 watch 自动提示或自动排队升级。watch 默认使用 <code>flash</code>；后台自动升级只由用户显式配置的 parsing-rules 触发。</p></div>
@@ -2108,7 +2109,7 @@ mineru<span class="w"> </span>config<span class="w"> </span>parsing-rules<span c
       
     
   
-  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 86621, "forks": 7078, "version": "mineru-4.5.6-released", "updated_at": "2026-12-27T08:47:39Z"}</script>
+  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 88901, "forks": 7186, "version": "mineru-4.5.6-released", "updated_at": "2026-12-29T12:48:00Z"}</script>
   <script src="../../../javascripts/repo-stats.js" defer></script>
 
   </body>

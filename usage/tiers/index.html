@@ -872,6 +872,28 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#supported-formats" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Supported input formats
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#native-document-inputs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Native document inputs
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#default-selection" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1517,6 +1539,28 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#supported-formats" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Supported input formats
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#native-document-inputs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Native document inputs
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#default-selection" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1652,10 +1696,73 @@
 </tbody>
 </table>
 <p>Flash TXT reads a native layout confidence score per page from DocVortex. MinerU runs PP-DocLayoutV4 when the score is below 1 and strictly below <code>flash.layout_confidence_threshold</code>. The default is <code>0.90</code>. Set <code>MINERU_FLASH_LAYOUT_CONFIDENCE_THRESHOLD</code> in the parsing process to override it with a value from 0 to 1. Selected pages use PP regions, types, and reading order filled with native PDF content. Pages with failed inference keep their native layout. Documents with no selected pages and DocVortex versions without confidence scores use native layout throughout.</p>
-<p>PDF and images support all four tiers. Office, OpenDocument, RTF, EPUB, OFD, HTML/MHTML, and CSV/TSV use local Flash and whole-document parsing. Pass <code>tier="flash"</code> explicitly for these formats in the local Python SDK. MHTML web archives (<code>.mhtml</code>, <code>.mht</code>) are parsed as whole documents. Plain text is not parsed, but can be indexed and read by the document library.</p>
-<p>For a saved web page archive:</p>
+<h2 id="supported-formats">Supported input formats<a class="headerlink" href="#supported-formats" title="Permanent link">¶</a></h2>
+<p>PDFs and images support all four tiers. Only PDFs support page ranges. OFD and other native documents use local Flash for whole-document parsing. For those formats, pass <code>tier="flash"</code> explicitly in the local Python SDK. The document library can index and read plain text directly without parsing it.</p>
+<table>
+<thead>
+<tr>
+<th>Document family</th>
+<th>File extensions</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>PDF/OFD</td>
+<td><code>.pdf</code>, <code>.ofd</code></td>
+</tr>
+<tr>
+<td>Images</td>
+<td><code>.jpg</code>, <code>.jpeg</code>, <code>.png</code>, <code>.webp</code>, <code>.gif</code>, <code>.bmp</code>, <code>.tif</code>, <code>.tiff</code>, <code>.jp2</code></td>
+</tr>
+<tr>
+<td>Word &amp; rich text</td>
+<td><code>.doc</code>, <code>.docx</code>, <code>.rtf</code></td>
+</tr>
+<tr>
+<td>Presentations</td>
+<td><code>.ppt</code>, <code>.pptx</code></td>
+</tr>
+<tr>
+<td>Spreadsheets</td>
+<td><code>.xls</code>, <code>.xlsx</code>, <code>.csv</code>, <code>.tsv</code></td>
+</tr>
+<tr>
+<td><a href="#native-document-inputs">WPS Office</a></td>
+<td><code>.wps</code>, <code>.et</code>, <code>.dps</code></td>
+</tr>
+<tr>
+<td>OpenDocument</td>
+<td><code>.odt</code>, <code>.ods</code>, <code>.odp</code></td>
+</tr>
+<tr>
+<td><a href="#native-document-inputs">Apple iWork</a></td>
+<td><code>.pages</code>, <code>.numbers</code>, <code>.key</code></td>
+</tr>
+<tr>
+<td><a href="#native-document-inputs">LaTeX source</a></td>
+<td><code>.tex</code>, <code>.latex</code></td>
+</tr>
+<tr>
+<td>E-books</td>
+<td><code>.epub</code></td>
+</tr>
+<tr>
+<td>Web documents</td>
+<td><code>.html</code>, <code>.htm</code>, <code>.shtml</code>, <code>.mhtml</code>, <code>.mht</code></td>
+</tr>
+</tbody>
+</table>
+<p>Web documents include HTML pages and MHTML web archives. To parse a saved web archive, run the following command.</p>
 <div class="highlight"><pre><span></span><code>mineru-kit<span class="w"> </span>parse<span class="w"> </span>saved-page.mhtml<span class="w"> </span>-o<span class="w"> </span>saved-page.md<span class="w"> </span>--tier<span class="w"> </span>flash
 </code></pre></div>
+<h2 id="native-document-inputs">Native document inputs<a class="headerlink" href="#native-document-inputs" title="Permanent link">¶</a></h2>
+<ul>
+<li><strong>WPS Office</strong> inputs include modern Writer (<code>.wps</code>), Spreadsheets (<code>.et</code>), and Presentation (<code>.dps</code>) files. Run <code>mineru-kit parse budget.et -o budget.md --tier flash</code> without first saving the file as an Excel workbook. Use unencrypted files compatible with Microsoft Office. Early proprietary formats are unsupported. Some WPS-specific objects may be omitted or appear as preview images. Flash selects the reader based on file content. The original extension is stored in <code>extensions.source_file_suffix</code>, while <code>metadata.file_suffix</code> reports <code>doc/docx</code>, <code>xls/xlsx</code>, or <code>ppt/pptx</code>, respectively.</li>
+<li><strong>Apple iWork</strong> accepts modern, unencrypted single files (<code>.pages</code>, <code>.numbers</code>, <code>.key</code>). Save directory packages as single files in iWork first. Pages uses logical pages. Numbers reads stored values and creates a page per visible sheet. Keynote skips hidden slides and retains presenter notes.</li>
+<li><strong>LaTeX</strong> accepts a single UTF-8 source file (<code>.tex</code> or <code>.latex</code>) up to 8 MiB as one logical page. Flash reads sections, math, and simple tables and expands supported math macros without running TeX or loading external files. Formulas and complex structures that cannot be converted reliably may remain as source text. JSON stores only the resulting formulas. LaTeX export uses them directly without restoring removed labels or previous equation environments.</li>
+<li><strong>Word comments</strong> appear as superscript links such as <code>[C1]</code> in DOC and DOCX text. Follow a link to the comment and replies at the end of that logical page. Anchored paragraphs and headings support return links. DOCX exports use linked notes that cannot be edited as Word comments.</li>
+</ul>
+<p><strong>Check presenter notes and comments before sharing.</strong> Exports include comment text and authors, even for resolved comments. Doclib keeps existing caches. Run <code>mineru parse report.docx --force</code> to refresh Word comments and the search index. Existing TeX indexes update on the next successful parse.</p>
 <h2 id="default-selection">Default selection<a class="headerlink" href="#default-selection" title="Permanent link">¶</a></h2>
 <ul>
 <li><code>mineru-kit parse</code> and local Python <code>parse()</code> default to Standard for PDFs.</li>
@@ -1896,7 +2003,7 @@ mineru-kit<span class="w"> </span>hardware<span class="w"> </span>info<span clas
       
     
   
-  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 86621, "forks": 7078, "version": "mineru-4.5.6-released", "updated_at": "2026-12-27T08:47:39Z"}</script>
+  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 88901, "forks": 7186, "version": "mineru-4.5.6-released", "updated_at": "2026-12-29T12:48:00Z"}</script>
   <script src="../../javascripts/repo-stats.js" defer></script>
 
   </body>

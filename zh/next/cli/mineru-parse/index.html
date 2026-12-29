@@ -1621,8 +1621,8 @@ read(locator) = read existing parsed content by stable locator
 <p>设计原则：</p>
 <ul>
 <li>隐私优先：不显式 <code>--remote</code> 就不上传文档。</li>
-<li>质量优先：PDF/image 未指定 tier 时使用默认选择策略，不会解析为 <code>flash</code>；OFD/EPUB/Office/HTML/MHTML/CSV/TSV 未指定 tier 时归一为 <code>flash</code>。</li>
-<li>文本直读：<code>.txt</code>、<code>.md</code>、<code>.markdown</code>、<code>.rst</code> 和 <code>.tex</code> 无需解析，应直接读取源文件；<code>.csv</code>/<code>.tsv</code> 按本地 flash 结构化解析。</li>
+<li>质量优先：PDF/image 未指定 tier 时使用默认选择策略，不会解析为 <code>flash</code>；OFD/EPUB/Office/iWork/LaTeX/HTML/MHTML/CSV/TSV 未指定 tier 时归一为 <code>flash</code>。</li>
+<li>文本直读：<code>.txt</code>、<code>.md</code>、<code>.markdown</code> 和 <code>.rst</code> 等无需解析，应直接读取源文件。<code>.tex</code> 和 <code>.latex</code> 由本地 Flash 结构化解析。</li>
 <li>Agent-native：默认适合 STDOUT、有限上下文和渐进式阅读。</li>
 <li>先入库后输出：解析结果先写入本地文档库，再输出。</li>
 <li>去重缓存：相同 SHA256 和实体 tier 可复用 done 缓存；<code>--force</code> 跳过 done 缓存，但可复用 active parse，不作废旧缓存。</li>
@@ -1756,7 +1756,7 @@ read(locator) = read existing parsed content by stable locator
 </table>
 <h2 id="4-tier">4. Tier 行为<a class="headerlink" href="#4-tier" title="Permanent link">¶</a></h2>
 <p><code>mineru parse</code> 未指定 <code>--tier</code> 时使用默认选择策略。</p>
-<p>PDF/image 的默认选择策略通过当前目标 parse-server 的能力发现，按 <a href="../../tiers/">解析 Tier</a> 定义的 <code>standard</code> -&gt; <code>basic</code> 顺序选择。如果找不到可用质量 tier，返回可解释错误。OFD/EPUB/Office/HTML/MHTML/CSV/TSV 归一为 <code>flash</code> 语义，详见 <a href="../../decisions/0024-file-type-tier-normalization/">ADR-0024</a> 与 <a href="../../decisions/0028-csv-structured-flash-parsing/">ADR-0028</a>。其它文本文件不创建 parse 任务或 Middle JSON，显式请求返回 <code>parse_not_required</code>。</p>
+<p>PDF/image 的默认选择策略通过当前目标 parse-server 的能力发现，按 <a href="../../tiers/">解析 Tier</a> 定义的 <code>standard</code> -&gt; <code>basic</code> 顺序选择。如果找不到可用质量 tier，返回可解释错误。OFD/EPUB/Office/iWork/LaTeX/HTML/MHTML/CSV/TSV 归一为 <code>flash</code> 语义，详见 <a href="../../decisions/0024-file-type-tier-normalization/">ADR-0024</a> 与 <a href="../../decisions/0028-csv-structured-flash-parsing/">ADR-0028</a>。其它文本文件不创建 parse 任务或 Middle JSON，显式请求返回 <code>parse_not_required</code>。</p>
 <p><code>flash</code> 只有在用户显式指定 <code>--tier flash</code> 时才作为最终解析结果返回。</p>
 <h2 id="5">5. 隐私决策链<a class="headerlink" href="#5" title="Permanent link">¶</a></h2>
 <p>默认执行路径：</p>
@@ -1765,7 +1765,7 @@ read(locator) = read existing parsed content by stable locator
 <li>带 <code>--remote</code>：允许上传文档到 config 指定远端或默认 <code>mineru.net/api</code>。</li>
 <li>本地能力不足：返回错误和修复建议，不静默上传。</li>
 <li>用户显式选择 <code>--tier flash</code>：允许返回 <code>flash</code> 结果。</li>
-<li>未指定 tier：PDF/image 使用默认选择策略，不可降级到 <code>flash</code>；OFD/EPUB/Office/HTML/MHTML/CSV/TSV 归一为 <code>flash</code>。</li>
+<li>未指定 tier：PDF/image 使用默认选择策略，不可降级到 <code>flash</code>；OFD/EPUB/Office/iWork/LaTeX/HTML/MHTML/CSV/TSV 归一为 <code>flash</code>。</li>
 <li>文本文件不上传也不解析，直接返回 <code>parse_not_required</code>，提示调用方读取源文件。</li>
 </ol>
 <p>当本地能力不足、默认选择无法解析、远端未显式允许或 parse-server 不支持请求 tier 时，错误码见 <a href="../../errors/">错误码体系</a>。</p>
@@ -1945,7 +1945,7 @@ read(locator) = read existing parsed content by stable locator
       
     
   
-  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 86621, "forks": 7078, "version": "mineru-4.5.6-released", "updated_at": "2026-12-27T08:47:39Z"}</script>
+  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 88901, "forks": 7186, "version": "mineru-4.5.6-released", "updated_at": "2026-12-29T12:48:00Z"}</script>
   <script src="../../../../javascripts/repo-stats.js" defer></script>
 
   </body>

@@ -2095,7 +2095,7 @@
 <ul>
 <li>For PDFs/images, an omitted or null tier selects the first supported value in <strong>standard → basic → flash → advanced</strong> order. Advanced is selected automatically only when it is the sole available tier.</li>
 <li>An explicitly unsupported PDF/image tier rejects the entire creation request with <code>400 invalid_request</code>, <code>error.param="tier"</code>. No work is accepted and no tier substitution occurs.</li>
-<li>Every normally available compatible service supports existing native document formats. Office, HTML, and other native documents always use Flash, regardless of <code>/v1/tiers</code> or a valid requested tier. Empty strings and unknown enum values are still invalid.</li>
+<li>Every normally available compatible service supports <a href="../tiers/#supported-formats">native document formats</a>. OFD, Microsoft Office, WPS Office, OpenDocument, Apple iWork, LaTeX, and web documents always use Flash, regardless of <code>/v1/tiers</code> or a valid requested tier. Empty strings and unknown enum values are still invalid.</li>
 <li>Mixed batches select tiers per file. On a Standard-capable service, a PDF + DOCX request without a tier uses Standard and Flash respectively. Selection is fixed at admission, not repeated during queuing or forwarding. Successful files report the actual value in <code>parse.tier</code>.</li>
 </ul>
 <h3 id="example-request-and-creation-receipt">Example request and creation receipt<a class="headerlink" href="#example-request-and-creation-receipt" title="Permanent link">¶</a></h3>
@@ -2547,7 +2547,7 @@ Its companion <code>pagination/plan.json</code> records the source identity and 
       
     
   
-  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 86621, "forks": 7078, "version": "mineru-4.5.6-released", "updated_at": "2026-12-27T08:47:39Z"}</script>
+  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 88901, "forks": 7186, "version": "mineru-4.5.6-released", "updated_at": "2026-12-29T12:48:00Z"}</script>
   <script src="../../javascripts/repo-stats.js" defer></script>
 
   </body>

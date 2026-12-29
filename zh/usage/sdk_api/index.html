@@ -1718,6 +1718,19 @@
     <span class="n">restored</span> <span class="o">=</span> <span class="n">ParseResult</span><span class="o">.</span><span class="n">from_json</span><span class="p">(</span><span class="n">result</span><span class="o">.</span><span class="n">to_json</span><span class="p">())</span>
     <span class="k">assert</span> <span class="n">restored</span><span class="o">.</span><span class="n">to_dict</span><span class="p">()</span> <span class="o">==</span> <span class="n">result</span><span class="o">.</span><span class="n">to_dict</span><span class="p">()</span>
 </code></pre></div>
+<p>用 <code>result.middle_json.extensions.get("source_file_suffix")</code> 读取原始文件后缀，值为小写且不含点。
+例如 <code>photo.JPEG</code> 返回 <code>jpeg</code>，<code>metadata.file_suffix</code> 则是解析时使用的 <code>pdf</code>。
+无后缀文件和旧结果可能没有这个字段。仅用于展示时，可回退到 <code>result.middle_json.metadata.file_suffix</code>。</p>
+<p>同一个入口也能直接解析 WPS Office、Apple iWork 和 LaTeX 文件。WPS 文件按内容识别为对应的 Office 格式，两个 LaTeX 后缀都对应 <code>tex</code>。Word 批注和 Keynote 演讲者备注使用 <code>page_footnote</code>。详见<a href="../tiers/#supported-formats">支持的输入格式</a>。</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">mineru.parser</span><span class="w"> </span><span class="kn">import</span> <span class="n">parse</span>
+
+<span class="k">for</span> <span class="n">path</span> <span class="ow">in</span> <span class="p">(</span>
+    <span class="s2">"report.wps"</span><span class="p">,</span> <span class="s2">"budget.et"</span><span class="p">,</span> <span class="s2">"slides.dps"</span><span class="p">,</span>
+    <span class="s2">"report.pages"</span><span class="p">,</span> <span class="s2">"budget.numbers"</span><span class="p">,</span> <span class="s2">"slides.key"</span><span class="p">,</span> <span class="s2">"paper.tex"</span><span class="p">,</span>
+<span class="p">):</span>
+    <span class="n">result</span> <span class="o">=</span> <span class="n">parse</span><span class="p">(</span><span class="n">path</span><span class="p">,</span> <span class="n">tier</span><span class="o">=</span><span class="s2">"flash"</span><span class="p">)</span>
+    <span class="nb">print</span><span class="p">(</span><span class="n">result</span><span class="o">.</span><span class="n">middle_json</span><span class="o">.</span><span class="n">metadata</span><span class="o">.</span><span class="n">file_suffix</span><span class="p">,</span> <span class="n">result</span><span class="o">.</span><span class="n">markdown</span><span class="p">())</span>
+</code></pre></div>
 <p>原生文档调用 <code>parse("report.docx", tier="flash")</code>；不传 PDF 专用页范围。PDF/图片的高质量解析可使用 <code>tier="standard"</code> 或 <code>tier="advanced"</code>，需要准备对应运行环境和模型。</p>
 <p>异步入口接受同样的解析选项：</p>
 <div class="highlight"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">asyncio</span>
@@ -1964,7 +1977,7 @@ mineru<span class="w"> </span>server<span class="w"> </span>status<span class="w
       
     
   
-  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 86621, "forks": 7078, "version": "mineru-4.5.6-released", "updated_at": "2026-12-27T08:47:39Z"}</script>
+  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 88901, "forks": 7186, "version": "mineru-4.5.6-released", "updated_at": "2026-12-29T12:48:00Z"}</script>
   <script src="../../../javascripts/repo-stats.js" defer></script>
 
   </body>

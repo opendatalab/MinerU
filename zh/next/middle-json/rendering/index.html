@@ -1744,7 +1744,8 @@ table 会回退到自定义 renderer。</p>
 <p>LaTeX 固定使用共享 planner 的 DEFAULT 连续语义：隐藏页面辅助块、合并跨页续段、续列表和续表，
 不保留空源页或源页面硬分页，<code>page_footnote</code> 继续输出。标题、正文和页面脚注 anchor 使用稳定安全的
 document-wide target；Index 与 fragment 链接只跳转到真实目标。普通文字、样式、代码、metadata、
-链接和路径均执行 TeX 转义；MiddleJson 中不含外层定界符的行内/行间 LaTeX 公式按原始内容输出。</p>
+链接和路径均执行 TeX 转义。行内和行间公式直接使用 MiddleJson 中的当前内容。对于 TeX 输入，
+解析阶段只保存转换结果，导出时忽略旧扩展中的原式记录。</p>
 <p>解析生成的切图统一使用有损 WebP（<code>quality=90</code>、<code>method=0</code>）。Tasks 和 WebUI 导出 LaTeX 包时，
 会把这些 WebP 转成 PNG 并更新 TeX 引用。同一任务同时请求 <code>default</code> 和 <code>latex</code> 时，
 Markdown 和 JSON 仍引用原始 WebP，压缩包内同时保留两种素材。</p>
@@ -2234,7 +2235,7 @@ underline/strikethrough 包裹的 ASCII 空格按 dev 规则转为 <code>_</code
       
     
   
-  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 86621, "forks": 7078, "version": "mineru-4.5.6-released", "updated_at": "2026-12-27T08:47:39Z"}</script>
+  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 88901, "forks": 7186, "version": "mineru-4.5.6-released", "updated_at": "2026-12-29T12:48:00Z"}</script>
   <script src="../../../../javascripts/repo-stats.js" defer></script>
 
   </body>

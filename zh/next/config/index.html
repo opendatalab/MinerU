@@ -1823,6 +1823,7 @@ YAML &gt; 默认值。启动参数及示例见 <a href="../cli/mineru-kit-api-se
 <span class="w">  </span><span class="nt">base_url</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">https://dashscope.aliyuncs.com/compatible-mode/v1</span>
 <span class="w">  </span><span class="nt">model</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">qwen3.8-flash</span>
 <span class="w">  </span><span class="nt">enable_thinking</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">false</span>
+<span class="w">  </span><span class="nt">send_temperature</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
 <span class="w">  </span><span class="nt">max_concurrency</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">16</span>
 <span class="w">  </span><span class="nt">allow_partial_title_leveling</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">false</span>
 <span class="w">  </span><span class="nt">features</span><span class="p">:</span>
@@ -1840,7 +1841,11 @@ YAML &gt; 默认值。启动参数及示例见 <a href="../cli/mineru-kit-api-se
 标题分级结果允许 1 到 6，段落标题的 1 会归一为 2，最终严格标题层级范围为 2 到 6。前置
 MinerU VLM 的跨页单元格检测保持关闭。任一功能启用时，<code>api_key</code>、<code>base_url</code> 和 <code>model</code>
 均必须为非空字符串；省略 <code>enable_thinking</code> 时不会发送该扩展参数。</p>
+<p>默认情况下，标题分级请求发送 <code>temperature=0.7</code>，跨页表格单元格续接请求发送 <code>temperature=0.1</code>。
+如果模型只接受默认采样设置，可在配置中写入 <code>send_temperature: false</code> 或设置环境变量
+<code>MINERU_LLM_AIDED_SEND_TEMPERATURE=false</code>，两种请求都会省略 <code>temperature</code> 参数。</p>
 <p>环境变量可覆盖任意强类型字段，例如 <code>MINERU_LLM_AIDED_API_KEY</code>、
+<code>MINERU_LLM_AIDED_SEND_TEMPERATURE</code>、
 <code>MINERU_LLM_AIDED_MAX_CONCURRENCY</code>、
 <code>MINERU_LLM_AIDED_ALLOW_PARTIAL_TITLE_LEVELING</code>、
 <code>MINERU_LLM_AIDED_FEATURES_TITLE_LEVELING</code> 和
@@ -2526,7 +2531,7 @@ mineru<span class="w"> </span>config<span class="w"> </span>parsing-rules<span c
 <li>完整归一规则见 <a href="../decisions/0024-file-type-tier-normalization/">ADR-0024</a>。</li>
 </ul>
 <h3 id="83-exclude">8.3 Exclude<a class="headerlink" href="#83-exclude" title="Permanent link">¶</a></h3>
-<p>Exclude 使用 glob 模式排除路径。默认 exclude 规则由 DB 初始化写入 <code>exclude_rules</code> 表，而不是写死在 config KV 中。</p>
+<p>Exclude 使用 glob 模式排除路径。默认 exclude 规则仅在新建数据库时写入 <code>exclude_rules</code> 表，而不是写死在 config KV 中；用户删除后，重启服务不会恢复。</p>
 <p>默认规则覆盖：</p>
 <ul>
 <li><code>*/Library/*</code></li>
@@ -2699,7 +2704,7 @@ api_url 未传时依次读取 <code>MINERU_API_URL</code> 和内置默认地址�
       
     
   
-  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 86621, "forks": 7078, "version": "mineru-4.5.6-released", "updated_at": "2026-12-27T08:47:39Z"}</script>
+  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 88901, "forks": 7186, "version": "mineru-4.5.6-released", "updated_at": "2026-12-29T12:48:00Z"}</script>
   <script src="../../../javascripts/repo-stats.js" defer></script>
 
   </body>
