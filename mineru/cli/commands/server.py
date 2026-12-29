@@ -15,7 +15,7 @@ import typer
 from rich.panel import Panel
 from rich.text import Text
 
-from ...config import get_config
+from ...config import ensure_mineru_home, get_config
 from ...doclib.endpoint import read_endpoint_file
 from ...doclib.instance_lock import DoclibLockUnavailable, build_doclib_home_owned_message, doclib_home_lock
 from ...doclib.types import ServerStatusResponse, TCPServerStatus
@@ -218,6 +218,8 @@ def _start() -> str:
     if _server_running():
         return t("Server is already running.")
 
+    # 日志和启动锁位于 home 内，须先以私有权限创建 home，避免继承上级目录的公开写权限。
+    ensure_mineru_home()
     log_path = _server_log_path()
     stdout_log_path = _server_stdout_log_path()
     stderr_log_path = _server_stderr_log_path()

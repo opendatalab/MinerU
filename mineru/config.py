@@ -45,6 +45,13 @@ def _mineru_home() -> str:
     return os.path.join(os.path.expanduser("~"), ".mineru")
 
 
+def ensure_mineru_home() -> str:
+    """首次创建 MinerU home 时仅允许当前用户访问，否则随后写入凭证会被拒绝；已有目录保留原权限。"""
+    home = _mineru_home()
+    os.makedirs(home, mode=0o700, exist_ok=True)
+    return home
+
+
 def _default_path(path1: str, /, *paths: str) -> str:
     return os.path.join(_mineru_home(), path1, *paths)
 
@@ -301,7 +308,7 @@ def update_config_file(patch: dict[str, Any], *, only_if_onnx_auto: bool = False
     config_file = get_config_file_path()
     config_dir = os.path.dirname(config_file)
     if config_dir:
-        os.makedirs(config_dir, exist_ok=True)
+        os.makedirs(config_dir, mode=0o700, exist_ok=True)
 
     lock = FileLock(f"{config_file}.lock")
     with lock:
@@ -713,6 +720,7 @@ def PatchedConfig(**kwargs: Any) -> Config:
 
 __all__ = [
     "DoclibAuthConfig",
+    "ensure_mineru_home",
     "load_doclib_server_config",
     "validate_doclib_token",
     "OnnxDevice",

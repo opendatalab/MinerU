@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import os
 import stat
+import subprocess
+import threading
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
@@ -21,9 +24,11 @@ from mineru.config import Config, load_config, load_doclib_server_config, update
 from mineru.doclib import client as client_module
 from mineru.doclib.client import DoclibClient
 from mineru.doclib.endpoint import EndpointTransport, write_endpoint_file
+from mineru.doclib.instance_lock import doclib_home_lock
 from mineru.doclib.parse_server_state import ParseServerHealth
 from mineru.doclib.server import DoclibServer
 from mineru.errors import MineruError
+from mineru.utils import update_check
 from mineru.utils.private_file import create_private_tempfile, protect_private_file
 
 
@@ -191,6 +196,48 @@ def test_explicit_home_keeps_group_write(config_path: Path) -> None:
         load_doclib_server_config()
     assert stat.S_IMODE(config_path.parent.stat().st_mode) == 0o775
     assert not config_path.exists()
+
+
+@pytest.fixture
+def shared_parent(tmp_path: Path) -> Iterator[Path]:
+    """模拟 Windows 数据盘的默认 ACL，或 Ubuntu 默认 umask 0002 下的上级目录。"""
+    parent = tmp_path / "data drive"
+    parent.mkdir()
+    if os.name == "nt":
+        grants = ["*S-1-5-32-544:(OI)(CI)F", "*S-1-5-18:(OI)(CI)F", "*S-1-5-11:(OI)(CI)M", "*S-1-5-32-545:(OI)(CI)RX"]
+        subprocess.run(["icacls", str(parent), "/inheritance:r", "/grant", *grants], check=True, capture_output=True)
+        yield parent
+        return
+    previous = os.umask(0o002)
+    try:
+        yield parent
+    finally:
+        os.umask(previous)
+
+
+@pytest.mark.parametrize("creator", ["server_start", "instance_lock", "update_check", "config_update"])
+def test_new_explicit_home_is_private_whichever_command_creates_it(
+    config_path: Path, shared_parent: Path, monkeypatch: pytest.MonkeyPatch, creator: str
+) -> None:
+    """指定尚不存在的 home 时，无论哪个入口先创建目录，服务都能写入凭证。"""
+    home = shared_parent / "mineru"
+    monkeypatch.setenv("MINERU_HOME", str(home))
+    if creator == "server_start":
+        monkeypatch.setattr(server_commands, "_server_running", lambda: False)
+        monkeypatch.setattr(server_commands, "_doclib_lock_available", lambda: False)
+        with pytest.raises(MineruError, match="owned by another"):
+            server_commands._start()
+        assert (home / "logs").is_dir()
+    elif creator == "instance_lock":
+        with doclib_home_lock():
+            pass
+    elif creator == "update_check":
+        monkeypatch.setattr(update_check, "_query_sources", lambda *args: None)
+        update_check._check("auto", threading.Event())
+        assert (home / "cache").is_dir()
+    else:
+        update_config_file({"log": {"level": "info"}})
+    assert load_doclib_server_config().config.doclib.auth.token is not None
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")

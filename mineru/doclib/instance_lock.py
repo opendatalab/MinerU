@@ -36,7 +36,7 @@ class DoclibLockUnavailable(RuntimeError):
 def doclib_home_lock() -> Iterator[Path]:
     """Acquire and retain exclusive ownership of the current MinerU home."""
     lock_path = default_doclib_lock_path()
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     lock = FileLock(str(lock_path))
     try:
         lock.acquire(timeout=0)

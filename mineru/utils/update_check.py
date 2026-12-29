@@ -260,7 +260,9 @@ def _check(mode: SourceMode, stopped: threading.Event) -> None:
 
     home = Path(os.environ.get("MINERU_HOME") or "~/.mineru").expanduser()
     path = home / "cache" / "update-check.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
+    # 更新检查可能最先创建 home，需与凭证配置要求的私有权限一致。
+    home.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path.parent.mkdir(exist_ok=True)
     with FileLock(str(path.with_suffix(".lock")), timeout=0):
         if stopped.is_set():
             return
