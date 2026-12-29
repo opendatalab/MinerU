@@ -10,6 +10,46 @@ _ARRAY = re.compile(r"\\begin\{array\}\s*\{[lcr |]+\}")
 _PERIOD = re.compile(r"([^\\&\n]{1,24}?)\1{9,}")
 _WINDOW = 512
 
+# 只接受无参数的标点转义，避免把重音命令和它的参数拆开。
+_ESCAPE = r"\\[%&_#$ {},;!:+-]"
+_TEXT_CHAR = rf"(?:[^\\{{}}$^_]|{_ESCAPE})"
+_INNER_GROUP = rf"(?:(?:\\text|[_^])\s*+)?\{{{_TEXT_CHAR}*+\}}"
+_SCRIPT = rf"[_^]\s*+\{{{_TEXT_CHAR}*+(?:{_INNER_GROUP}{_TEXT_CHAR}*+)?\}}"
+_TEXT = re.compile(rf"\\\\|\\text\s*+\{{((?:{_TEXT_CHAR}|{_SCRIPT})*+)\}}")
+# 一次消费整段数字或单词，只有上下标可以省略底。
+_TEXT_TOKEN = re.compile(rf"({_ESCAPE}|\d+|[^\W\d_]+|[^\s^_]|(?=[_^]))((?:{_SCRIPT})*)")
+
+
+def move_text_scripts_to_math(content: str) -> str:
+    """仅将简单文本参数中的带括号上下标移回数学模式，保持参数边界。"""
+    if r"\text" not in content or ("^" not in content and "_" not in content):
+        return content
+
+    def rewrite(match: re.Match[str]) -> str:
+        """保留未带脚标的原文，数字直接作底，文字和符号仍用正体。"""
+        body = match[1]
+        if not body:
+            return match[0]
+        parts: list[str] = []
+        start = 0
+        for token in _TEXT_TOKEN.finditer(body):
+            base, scripts = token.groups()
+            if not scripts:
+                continue
+            if start < token.start():
+                parts.append(r"\text{" + body[start : token.start()] + "}")
+            if base and not base.isdecimal():
+                base = r"\text{" + base + "}"
+            parts.append((base or "{}") + scripts)
+            start = token.end()
+        if not parts:
+            return match[0]
+        if start < len(body):
+            parts.append(r"\text{" + body[start:] + "}")
+        return "{" + "".join(parts) + "}"
+
+    return _TEXT.sub(rewrite, content)
+
 
 def recover_repeated_array(content: str) -> str | None:
     """仅当短周期复读持续占据未闭合数组时，保留复读前最后一个完整行。"""
