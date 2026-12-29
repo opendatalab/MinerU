@@ -48,14 +48,15 @@ class LLMAidedClient:
         operation: str,
         prompt: str,
         validator: Callable[[Any], ValidatedResult | None],
-        temperature: float,
+        temperature: float | None = None,
     ) -> ValidatedResult | None:
         """异步请求 JSON，并在每次重试中执行调用方提供的结构校验。"""
         request_params: dict[str, Any] = {
             "model": self._config.model,
             "messages": [{"role": "user", "content": prompt}],
-            "temperature": temperature,
         }
+        if self._config.send_temperature and temperature is not None:
+            request_params["temperature"] = temperature
         if self._config.enable_thinking is not None:
             request_params["extra_body"] = {"enable_thinking": self._config.enable_thinking}
 
@@ -94,11 +95,12 @@ class LLMAidedClient:
                 )
             except Exception as exc:
                 logger.warning(
-                    "LLM {} request failed on attempt {}/{}: {}",
+                    "LLM {} request failed on attempt {}/{}: {}: {}",
                     operation,
                     attempt,
                     _MAX_LLM_RETRIES,
                     type(exc).__name__,
+                    exc,
                 )
 
         logger.error("LLM {} failed after {} attempts", operation, _MAX_LLM_RETRIES)
