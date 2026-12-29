@@ -2,6 +2,20 @@
 
 This document records the release history of MinerU, including major capability changes, compatibility updates, and notable fixes.
 
+## 4.5.7
+
+Convert modern WPS Office documents, single-file Apple iWork documents and LaTeX source directly to Markdown and structured data without first creating a PDF.
+
+- **New inputs.** Flash reads unencrypted WPS Writer, Spreadsheets and Presentation files (`.wps`, `.et`, `.dps`) compatible with Microsoft Office, along with modern, unencrypted Pages, Numbers and Keynote files saved as single documents. LaTeX input accepts one UTF-8 file (`.tex` or `.latex`) up to 8 MiB. MinerU does not run TeX or load external files. [Input requirements](../usage/tiers.md#native-document-inputs)
+- **Comments and notes.** Links in Word text take you to comments and replies at the end of the page. Keynote parsing skips hidden slides and keeps presenter notes. **Review exports before sharing. They include comment authors, resolved comments and presenter notes by default.** For Word files already in Doclib, run `mineru parse report.docx --force` to refresh comments and the search index.
+- **Scans and multilingual PDFs.** Improved page correction and local crops for text and formulas, reducing spurious cells along table edges after correction. In text mode, Basic prefers visible PDF text when filling table cells so OCR is less likely to overwrite scripts such as Cyrillic. Fixed the order of right-to-left text fragments and prevented clipped form values from appearing in titles. [#5982](https://github.com/opendatalab/MinerU/issues/5982) [#5990](https://github.com/opendatalab/MinerU/issues/5990)
+- **WebUI.** Preview WPS Office and iWork files and LaTeX source offline. Table headers stay visible as you scroll through Markdown results. When a table has no marked header, the preview pins the first row and includes any rows needed to keep merged cells intact.
+- **Doclib and batch parsing.** Fixed relative path lookups, large batch removals and an issue that restored deleted default exclusion rules after a restart. An invalid page range for one file no longer interrupts parsing of other files in the batch.
+
+This release requires `docvortex>=0.11.2,<0.12`. If you use the WebUI, upgrade both `mineru` and `mineru-webui` to 4.5.7.
+
+[Full changes](https://github.com/opendatalab/MinerU/compare/mineru-4.5.6-released...mineru-4.5.7-released)
+
 ## 4.5.6
 
 Locate a figure, table, chart or code block together with its captions and footnotes. Doclib screenshots and structured exports keep the original body bounds.

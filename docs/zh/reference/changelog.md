@@ -2,6 +2,20 @@
 
 本文档记录 MinerU 项目的版本更新历史、主要能力演进和重要兼容性变动。
 
+## 4.5.7
+
+现在可以直接将现代 WPS Office 文档、Apple iWork 单文件和 LaTeX 源码转成 Markdown 和结构化数据，无需先转成 PDF。
+
+- **新增输入格式。** Flash 支持未加密且与 Microsoft Office 兼容的 WPS 文字、表格和演示文件（`.wps`、`.et`、`.dps`），以及未加密的现代 Pages、Numbers 和 Keynote 单文件。LaTeX 支持不超过 8 MiB 的 UTF-8 单文件（`.tex`、`.latex`），解析时不运行 TeX，也不加载外部文件。[输入要求](../usage/tiers.md#native-document-inputs)
+- **批注和备注。** Word 批注及回复可从正文跳转到页末查看。Keynote 跳过隐藏幻灯片，保留演讲者备注。**分享前请检查导出内容，其中默认包含批注作者、已解决的批注和演讲者备注。** 已入库的 Word 文档可用 `mineru parse report.docx --force` 更新批注和搜索索引。
+- **扫描件和多语言 PDF。** 优化页面矫正和文字、公式的局部裁切，减少矫正后表格边缘多出的单元格。Basic 在文本模式下优先用 PDF 可见文字回填表格，减少西里尔字母等被 OCR 误改的情况。修正从右到左书写的文本片段顺序，避免被裁掉的表单文字混入标题。[#5982](https://github.com/opendatalab/MinerU/issues/5982) [#5990](https://github.com/opendatalab/MinerU/issues/5990)
+- **WebUI。** 支持离线预览 WPS Office、iWork 和 LaTeX 源码。向下滚动 Markdown 表格时，表头保持可见。未标明表头时固定首行，遇到跨行单元格会保留完整的合并区域。
+- **文档库和批处理。** 修复相对路径查找、大批量移除文档和重启后已删除的默认排除规则重新生效的问题。批量解析时，单个文件的页码范围错误不再中断其他文件的处理。
+
+本版要求 `docvortex>=0.11.2,<0.12`。使用 WebUI 时，请将 `mineru` 和 `mineru-webui` 一起升级到 4.5.7。
+
+[完整变更](https://github.com/opendatalab/MinerU/compare/mineru-4.5.6-released...mineru-4.5.7-released)
+
 ## 4.5.6
 
 图片、表格、图表和代码现在可以连同题注、脚注一起定位。只需要主体时，文档库截图和结构化导出仍保留原来的裁切范围。
