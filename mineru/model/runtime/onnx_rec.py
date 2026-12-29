@@ -100,9 +100,9 @@ def _reduce_graph(source: bytes) -> tuple[bytes, int]:
 
 def prepare_rec_model(model_path: str, *, cache_dir: Path | None = None) -> CompactRecModel:
     """Keep the source immutable and atomically cache a checked, compact-output graph."""
-    if cache_dir is None:
-        from ...config import get_config
+    from ...config import ensure_mineru_home_for_path, get_config
 
+    if cache_dir is None:
         cache_dir = Path(get_config().model.base_dir).expanduser() / ".derived" / "ocr-rec"
     path = Path(model_path)
     # 发布模型按清单定位派生图，独立传入的模型仍以实际文件内容为准。
@@ -113,6 +113,7 @@ def prepare_rec_model(model_path: str, *, cache_dir: Path | None = None) -> Comp
         source_sha = hashlib.sha256(source).hexdigest()
     target = cache_dir / f"{REC_OUTPUT_FORMAT}-{source_sha}.onnx"
     manifest = target.with_suffix(".json")
+    ensure_mineru_home_for_path(cache_dir)
     cache_dir.mkdir(parents=True, exist_ok=True)
     with FileLock(str(target.with_suffix(".lock")), timeout=30):
         try:

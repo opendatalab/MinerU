@@ -185,6 +185,7 @@ def resolve_onnx_device(
 ) -> OnnxSelection:
     """执行一次底层选型并保留持久化规则，不读取或发布进程默认设备快照。"""
     from ...config import get_config, get_config_file_path, get_config_source
+    from ...utils.private_file import ensure_private_directory
 
     requested = get_config().model.onnx_device
     source = get_config_source("model.onnx_device")
@@ -196,7 +197,7 @@ def resolve_onnx_device(
             )
         else:
             try:
-                Path(path).parent.mkdir(parents=True, exist_ok=True)
+                ensure_private_directory(Path(path).parent)
                 selection_lock = FileLock(f"{path}.onnx-selection.lock", timeout=30)
                 selection_lock.acquire()
             except OSError:
