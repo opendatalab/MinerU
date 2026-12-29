@@ -1089,12 +1089,16 @@ def _next_content_request(
     if rendered.truncated:
         if rendered.cut_inside_page:
             start = rendered.next_page_no or rendered.last_page_no
-            end = _last_requested_page(request_page_range) or start
-            return ContentNextRequest(page_range=_range_str(start, end), after=rendered.content_ranges[-1].end)
+            page_range = _remaining_page_range(request_page_range, start) or str(start)
+            return ContentNextRequest(page_range=page_range, after=rendered.content_ranges[-1].end)
         start = rendered.next_page_no or (rendered.last_page_no + 1)
-        end = _last_requested_page(request_page_range) or min(total_page_count, start + 9)
-        if start <= end:
-            return ContentNextRequest(page_range=_range_str(start, end))
+        if request_page_range:
+            page_range = _remaining_page_range(request_page_range, start)
+        else:
+            end = min(total_page_count, start + 9)
+            page_range = _range_str(start, end) if start <= end else None
+        if page_range:
+            return ContentNextRequest(page_range=page_range)
         if after:
             return ContentNextRequest(page_range=request_page_range, after=rendered.content_ranges[-1].end)
         return None
@@ -1139,12 +1143,11 @@ def _next_range_read_request(rendered: _RenderedContent, locator: str | None) ->
     return ContentNextRequest(locator=locator, after=rendered.content_ranges[-1].end)
 
 
-def _last_requested_page(page_range: str | None) -> int | None:
-    """返回请求范围中的最后一页。"""
+def _remaining_page_range(page_range: str | None, start: int) -> str | None:
+    """仅保留续读起点及之后的已选页，不补齐跳过的页码。"""
     if not page_range:
         return None
-    page_numbers = parse_page_range_set(page_range)
-    return max(page_numbers) if page_numbers else None
+    return _page_numbers_to_range_str(page_no for page_no in parse_page_range_set(page_range) if page_no >= start) or None
 
 
 def _range_str(start: int, end: int) -> str:

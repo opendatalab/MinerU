@@ -17,7 +17,15 @@ from ..types import FILE_SUFFIXES
 from ..utils.i18n import t
 
 _INPUT_FAILURE_CODES = frozenset(
-    {"file_corrupted", "file_encrypted", "file_too_large", "resource_limit", "file_not_found", "file_permission_denied"}
+    {
+        "file_corrupted",
+        "file_encrypted",
+        "file_too_large",
+        "resource_limit",
+        "file_not_found",
+        "file_permission_denied",
+        "page_range_invalid",
+    }
 )
 
 

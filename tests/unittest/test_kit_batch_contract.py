@@ -9,6 +9,7 @@ from typing import Any
 from zipfile import ZipFile, ZIP_DEFLATED
 
 import pytest
+from reportlab.pdfgen.canvas import Canvas
 from typer.testing import CliRunner
 
 from mineru.errors import InvalidRequestError
@@ -97,6 +98,24 @@ def test_corrupt_document_does_not_prevent_later_success(tmp_path: Path) -> None
     assert "succeeded=1, skipped=0, failed=1, unprocessed=0" in " ".join(result.output.split())
 
 
+def test_batch_pages_isolates_short_pdf_and_non_paginated_input(tmp_path: Path) -> None:
+    """同一选页只让短 PDF 和 CSV 失败，前后的有效 PDF 均生成产物。"""
+    for name, count in (("first", 2), ("short", 1), ("last", 3)):
+        pdf = Canvas(str(tmp_path / f"{name}.pdf"))
+        for page in range(1, count + 1):
+            pdf.drawString(60, 720, f"Page {page}")
+            pdf.showPage()
+        pdf.save()
+    inputs = [tmp_path / "first.pdf", tmp_path / "short.pdf", _csv(tmp_path / "data.csv"), tmp_path / "last.pdf"]
+    output = tmp_path / "out"
+    result = _invoke(inputs, output, "--pages", "2", "--ocr-mode", "txt", "--disable-image-analysis")
+    assert result.exit_code == 1, result.output
+    assert result.output.count("page_range_invalid") == 2
+    assert "succeeded=2, skipped=0, failed=2, unprocessed=0" in " ".join(result.output.split())
+    assert sorted(path.name for path in output.iterdir()) == ["first.md", "last.md"]
+    assert (output / "last.md").read_text().strip() == "Page 2"
+
+
 def test_encrypted_pdf_is_a_reported_input_failure(tmp_path: Path) -> None:
     """真实密码保护 PDF 记录为加密输入，后续原生文档继续处理。"""
     source = _csv(tmp_path / "docs" / "b.csv")
@@ -148,7 +167,14 @@ def test_stat_permission_error_is_not_reported_as_missing(tmp_path: Path, monkey
 
 
 @pytest.mark.parametrize(
-    "code,remaining", [("file_encrypted", True), ("engine_dead", False), ("invalid_api_key", False), ("parse_failed", False)]
+    "code,remaining",
+    [
+        ("file_encrypted", True),
+        ("page_range_invalid", True),
+        ("engine_dead", False),
+        ("invalid_api_key", False),
+        ("parse_failed", False),
+    ],
 )
 def test_remote_preserves_error_codes_and_batch_policy(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: str, remaining: bool
