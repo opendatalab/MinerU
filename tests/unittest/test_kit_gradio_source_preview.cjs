@@ -180,4 +180,28 @@ assert.doesNotMatch(epubFrame, /epub_page/);
 preview('clear');
 assert.equal(preview('apply', JSON.stringify({id: epubTicket.id, kind: 'epub'}), viewer).__type__, 'update');
 
+// 封面不能进入 URL，换文件后丢弃迟到的 iWork 预览，源文件不允许跨站读取。
+const pages = {path: '/tmp/报告 #1.pages', url: '/mineru/gradio_api/file=/tmp/report.pages'};
+const nativeViewer = {path: '/ui/viewer.html', url: '/mineru/gradio_api/file=/ui/viewer.html'};
+const nativeTicket = JSON.parse(preview('begin', pages)[0]);
+const receipt = JSON.stringify({id: nativeTicket.id, kind: 'native', cover: 'YWJjZA=='});
+const frame = preview('apply', receipt, viewer, nativeViewer);
+assert.match(frame, /class="mineru-native-frame"/);
+assert.match(frame, /data-cover="YWJjZA=="/);
+const src = new URL(frame.match(/src="([^"]+)"/)[1].replaceAll('&amp;', '&'));
+assert.equal(src.pathname, '/mineru/gradio_api/file=/ui/viewer.html');
+assert.equal(src.searchParams.get('file'), 'https://demo.example.test/mineru/gradio_api/file=/tmp/%E6%8A%A5%E5%91%8A%20%231.pages');
+assert.ok(!src.href.includes('YWJjZA'));
+// Keynote 仅在备用阅读器可见时加载，Numbers 始终直接打开工作表。
+for (const suffix of ['KEY', 'numbers']) {
+    const file = {path: '/tmp/sample.' + suffix, url: '/mineru/gradio_api/file=/tmp/sample.' + suffix};
+    const ticket = JSON.parse(preview('begin', file)[0]);
+    const html = preview('apply', JSON.stringify({id: ticket.id, kind: 'native'}), viewer, nativeViewer);
+    assert.match(html, /class="mineru-native-frame"/);
+    assert.equal(html.includes('loading="lazy"'), suffix === 'KEY');
+}
+const other = JSON.parse(preview('begin', {path: '/a.tex', url: 'https://other.test/gradio_api/file=/a.tex'})[0]);
+assert.equal(preview('apply', receipt, viewer, nativeViewer).__type__, 'update');
+assert.doesNotMatch(preview('apply', JSON.stringify({id: other.id, kind: 'native'}), viewer, nativeViewer), /iframe/);
+
 console.log('Source preview: switch, clear, re-upload and stale receipts passed');

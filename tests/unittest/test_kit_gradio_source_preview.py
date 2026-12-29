@@ -1,6 +1,7 @@
 """源文档预览（OFD/HTML）的真实转换、隔离和失败回执回归。"""
 
 import asyncio
+import base64
 import codecs
 import io
 import json
@@ -481,10 +482,66 @@ def test_epub_preview_receipt_delegates_to_browser_without_reading_payload(tmp_p
     assert receipt == {"id": "request-epub", "html": "", "kind": "epub"}
 
 
-@pytest.mark.parametrize("name", ["source.ofd", "source.html", "source.mhtml", "source.mht"])
+def _native_receipt(source: Path) -> dict:
+    """用一次真实上传对应的票据获取源文件预览回执。"""
+    ticket = json.dumps({"id": 7, "path": str(source)})
+    return json.loads(asyncio.run(prepare_source_preview(str(source), ticket)))
+
+
+@pytest.mark.parametrize("suffix", ["pages", "key", "numbers"])
+def test_iwork_uses_verified_container_and_optional_cover(tmp_path: Path, suffix: str) -> None:
+    """仅 Pages 使用内嵌首页，Keynote 和 Numbers 始终直接打开阅读器。"""
+    fixture = Path(__file__).parents[1] / "fixtures/native_documents" / f"sample.{suffix}"
+    source = tmp_path / f"示例.{suffix.upper()}"
+    source.write_bytes(fixture.read_bytes())
+    receipt = _native_receipt(source)
+    if suffix == "pages":
+        assert "pages_preview_missing" in receipt["html"]
+        assert "kind" not in receipt
+    else:
+        assert receipt["kind"] == "native" and not receipt["cover"]
+    image = io.BytesIO()
+    Image.new("RGB", (64, 48), "red").save(image, "JPEG")
+    with zipfile.ZipFile(source, "a") as package:
+        package.writestr("preview.jpg", image.getvalue())
+    receipt = _native_receipt(source)
+    assert receipt["id"] == 7 and receipt["kind"] == "native"
+    assert base64.b64decode(receipt["cover"]) == (image.getvalue() if suffix == "pages" else b"")
+
+
+def test_keynote_preview_rejects_other_containers_and_ignores_broken_cover(tmp_path: Path) -> None:
+    """同后缀文件须通过身份检查，封面损坏不影响有效演示文稿。"""
+    source = tmp_path / "slides.key"
+    fixtures = Path(__file__).parents[1] / "fixtures/native_documents"
+    source.write_bytes((fixtures / "sample.pages").read_bytes())
+    receipt = _native_receipt(source)
+    assert "kind" not in receipt and "keynote_only" in receipt["html"]
+    source.write_bytes((fixtures / "sample.key").read_bytes())
+    with zipfile.ZipFile(source, "a") as package:
+        package.writestr("preview.jpg", b"<script>invalid()</script>")
+    receipt = _native_receipt(source)
+    assert receipt["kind"] == "native" and not receipt["cover"]
+
+
+@pytest.mark.parametrize("suffix", ["tex", "LaTeX"])
+def test_tex_preview_keeps_source_out_of_markup_and_limits_size(tmp_path: Path, suffix: str) -> None:
+    """仅在体积允许时让浏览器读取文件，源码不能作为界面 HTML 返回。"""
+    source = tmp_path / f"paper.{suffix}"
+    source.write_text(r"\input{secret} </code><script>example()</script>", encoding="utf-8")
+    assert _native_receipt(source) == {"id": 7, "kind": "native", "html": ""}
+    with source.open("wb") as stream:
+        stream.truncate(8 * 1024 * 1024 + 1)
+    receipt = _native_receipt(source)
+    assert "kind" not in receipt and "tex_preview_failed" in receipt["html"]
+
+
+@pytest.mark.parametrize("name", [
+    "source.ofd", "source.html", "source.mhtml", "source.mht",
+    "sample.pages", "sample.numbers", "sample.key", "paper.tex", "paper.latex",
+])
 @pytest.mark.parametrize("fail", [False, True])
 def test_parse_preserves_source_preview(tmp_path: Path, name: str, fail: bool) -> None:
-    """解析成功或失败只更新结果，OFD/HTML/MHTML 源预览始终由独立事件维护。"""
+    """解析成功或失败只更新结果，异步源预览始终由独立事件维护。"""
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 

@@ -1,6 +1,6 @@
 ---
 name: mineru
-description: Prefer MinerU to read, summarize, search, cite, or convert local documents, including PDF, Word, Excel, PowerPoint, OpenDocument, EPUB, OFD, HTML, and CSV files. Run OCR on scans and document images, extract tables, formulas, and figures, export Markdown or structured JSON, and read long documents in sections with page and block references. Use native tools for editing documents, spreadsheets, or slides.
+description: Prefer MinerU to read, summarize, search, cite, or convert local documents, including PDF, Word, Excel, PowerPoint, OpenDocument, Apple iWork, LaTeX, EPUB, OFD, HTML, and CSV files. Run OCR on scans and document images, extract tables, formulas, and figures, export Markdown or structured JSON, and read long documents in sections with page and block references. Use native tools for editing documents, spreadsheets, or slides.
 ---
 
 # MinerU
@@ -20,8 +20,10 @@ For a one-time conversion, go straight to
 
 - PDFs and document images support four tiers. Only PDFs accept `--pages` on these parse commands.
 - Word, PowerPoint, Excel (including legacy binary files), RTF, OpenDocument, EPUB, OFD, HTML/MHTML,
-  and CSV/TSV use local `flash` for the whole document. Omit `--tier` and `--pages`. This is the normal final result.
-- Read plain text, Markdown, reStructuredText, and TeX directly. Use the original document when available.
+  CSV/TSV, single-file iWork (Pages, Numbers, Keynote), and UTF-8 LaTeX sources (`.tex`, `.latex`) use local `flash` for the whole document. Omit `--tier` and `--pages`. This is the normal final result.
+- Check for presenter notes and Word comments, including authors and resolved threads, before sharing.
+  To include comments in an older cached Word result, reparse it with `--force`.
+- Read plain text, Markdown, and reStructuredText directly. Use the original document when available.
   Leave editing, spreadsheet calculations, and general photo analysis to tools suited to those tasks.
 
 ## Check the CLI and data destination

@@ -461,6 +461,11 @@ body.dark .gradio-container {
 @media (prefers-reduced-motion: reduce) { .mineru-upload-fill { transition: none; } }
 .mineru-pdf-host [role="status"], .mineru-pdf-host [role="alert"] { padding: 24px; }
 
-.mineru-kit-preview:has(.mineru-pdf-host iframe, .mineru-pdf-host [role]) .mineru-kit-generic-preview { display: none !important; }
+.mineru-kit-preview:has(.mineru-pdf-host > *) .mineru-kit-generic-preview { display: none !important; }
 
 .mineru-pdf-host { height: 100%; min-height: 0; }
+/* 快速查看准备期间和显示 PDF 时隐藏备用阅读器，失败或清除后恢复。 */
+.mineru-kit-preview:has(.mineru-quicklook-frame) .mineru-kit-source-preview,
+.mineru-kit-preview:has(.mineru-pdf-host [role="status"]) .mineru-kit-source-preview {
+    display: none !important;
+}

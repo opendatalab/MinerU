@@ -18,10 +18,12 @@ from mineru.filetypes import (
     FLASH_ONLY_PARSE_EXTENSIONS,
     HTML_EXTENSIONS,
     IMAGE_EXTENSIONS,
+    IWORK_EXTENSIONS,
     MHTML_EXTENSIONS,
     OFFICE_EXTENSIONS,
     PARSEABLE_EXTENSIONS,
     PDF_EXTENSIONS,
+    TEX_EXTENSIONS,
 )
 from mineru.parser.execution_limits import DEFAULT_TASK_TIMEOUT_SECONDS
 from mineru.types import TIERS, ServerStartupTier, Tier, select_default_task_tier
@@ -45,6 +47,7 @@ from .lifecycle import with_setup_loop
 from .page_range import validate_max_pages
 from .pdf_preview import pdf_preview_js, register_pdf_preview_resources
 from .preview_assets import preview_assets_route
+from .quicklook_preview import use_quicklook_preview
 from .source_preview import prepare_source_preview
 from .status import (
     DEFAULT_STATUS as _DEFAULT_STATUS,
@@ -174,6 +177,7 @@ _KIT_MENU_CSS = """
 /* PDF/源文档预览直接贴合面板边框，独立预览不再沿用旧组件的标签留白与额外高度。 */
 .mineru-kit-preview:has(.mineru-pdf-frame),
 .mineru-kit-preview:has(.mineru-source-frame),
+.mineru-kit-preview:has(.mineru-native-frame),
 .mineru-kit-preview:has(.mineru-epub-frame) {
     padding: 0; gap: 0; overflow: hidden;
     min-height: var(--mineru-preview-content-height, 775px) !important;
@@ -190,7 +194,7 @@ _KIT_MENU_CSS = """
 }
 .mineru-kit-pdf-preview .html-container, .mineru-kit-pdf-preview .prose,
 .mineru-kit-source-preview .html-container, .mineru-kit-source-preview .prose { height: 100%; padding: 0 !important; }
-.mineru-kit-pdf-preview:not(:has(.mineru-pdf-frame, [role="alert"], [role="status"])) { display: none !important; }
+.mineru-kit-pdf-preview:not(:has(.mineru-pdf-host > *)) { display: none !important; }
 /* HTML 源预览用固定 viewport 裁剪逻辑舞台。缩放舞台而不是 iframe 本体，
    避免 Safari/WebKit 在 transform iframe 时把子文档绘制层裁成局部区域。 */
 .mineru-source-viewport {
@@ -199,7 +203,7 @@ _KIT_MENU_CSS = """
 .mineru-source-stage {
     display: block; width: 100%; height: 100%; min-height: 0; transform-origin: 0 0;
 }
-.mineru-pdf-frame, .mineru-source-frame, .mineru-epub-frame {
+.mineru-pdf-frame, .mineru-source-frame, .mineru-epub-frame, .mineru-native-frame {
     display: block; width: 100%; height: 100%; min-height: 0; border: 0;
 }
 .mineru-kit-source-preview:not(:has(iframe)):not(:has([data-mineru-i18n-key])) { display: none !important; }
@@ -208,6 +212,7 @@ _KIT_MENU_CSS = """
 @media (min-width: 901px) {
   .mineru-kit-results, .mineru-kit-preview:has(.mineru-pdf-frame),
   .mineru-kit-preview:has(.mineru-source-frame),
+  .mineru-kit-preview:has(.mineru-native-frame),
   .mineru-kit-preview:has(.mineru-epub-frame) {
     align-self: stretch !important;
     height: auto;
@@ -567,6 +572,7 @@ def build_gradio_app(
                 pdf_preview = gr.File(visible=False, interactive=False, label="PDF", type="filepath")
                 pdf_viewer_entry = gr.File(value=str(viewer_entry), visible=False, interactive=False)
                 epub_viewer_entry_component = gr.File(value=str(epub_viewer_entry), visible=False, interactive=False)
+                native_viewer_entry = gr.File(value=str(office_viewer_entry), visible=False, interactive=False)
                 pdf_viewer = gr.HTML(
                     value='<div class="mineru-pdf-host"></div>',
                     apply_default_css=False,
@@ -715,8 +721,8 @@ def build_gradio_app(
                     _preview_update(gr, preview_placeholder("source_preview"), visible=False),
                     *reset_result,
                 )
-            if suffix in {"ofd", "epub"} or suffix in HTML_EXTENSIONS | MHTML_EXTENSIONS:
-                # OFD/EPUB/HTML 源预览由独立异步事件挂载，此处只隐藏占位组件。
+            if suffix in {"ofd", "epub"} | HTML_EXTENSIONS | MHTML_EXTENSIONS | IWORK_EXTENSIONS | TEX_EXTENSIONS:
+                # 由独立异步事件挂载源预览，此处只隐藏占位组件。
                 return (
                     _pdf_preview_update(gr, None),
                     _preview_update(gr, None, visible=False),
@@ -775,8 +781,9 @@ def build_gradio_app(
                 return ""
             session = getattr(request, "session_hash", "") or ""
             receipt = {"id": source_id, "path": file_path or "", "pdf": None, "error": ""}
+            quicklook = use_quicklook_preview(_file_suffix(file_path))
             try:
-                if not file_path or _file_suffix(file_path) not in PDF_EXTENSIONS | IMAGE_EXTENSIONS:
+                if not file_path or (not quicklook and not _is_pdf_or_image(file_path)):
                     await conversion_service.sources.retire(session, revision=revision)
                 else:
                     prepared = await conversion_service.sources.prepare(session, Path(file_path), source_id, revision)
@@ -791,15 +798,19 @@ def build_gradio_app(
                             "orig_name": prepared.preview_pdf_path.name,
                         }
             except Exception as exc:
-                receipt["error"] = str(exc)
+                # 快速查看只用于预览，失败不改变原件的转换就绪状态。
+                if not quicklook:
+                    receipt["error"] = str(exc)
             return json.dumps(receipt, ensure_ascii=False)
 
         prepare_uploaded_source.__annotations__["request"] = gr.Request
+        # 按部署主机决定是否等待 Keynote 快速查看，其他平台直接加载幻灯片。
+        keynote_quicklook = json.dumps(use_quicklook_preview("key"))
         prepare_input = input_file.change(
             fn=None,
             inputs=input_file,
             outputs=[source_preparation_ticket, source_ready],
-            js=f"file => [({pdf_preview_js('prepare')})(file), window.__mineruPdfPreview.readyPath]",
+            js=f"file => [({pdf_preview_js('prepare')})(file, {keynote_quicklook}), window.__mineruPdfPreview.readyPath]",
             **private_event_kwargs,
         )
         prepare_input.then(
@@ -854,7 +865,7 @@ def build_gradio_app(
         )
         render_source_preview.then(
             fn=None,
-            inputs=[source_receipt, epub_viewer_entry_component],
+            inputs=[source_receipt, epub_viewer_entry_component, native_viewer_entry],
             outputs=source_preview,
             js=f"(...args) => ({source_script})('apply', ...args)",
             **private_event_kwargs,

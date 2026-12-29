@@ -43,10 +43,12 @@ from .model_inputs import (
     _sidecar_bbox_to_page_bbox,
     _table_crop_bbox,
 )
+from .native_table import NativeTableOcrEngine
 from .seals import table_seal_masks
 from .snapshots import (
     PageSnapshotCache,
     get_page_snapshot_entry,
+    get_page_unicode_map_errors,
     get_visible_chars,
     get_visible_chars_with_geometry,
 )
@@ -912,25 +914,28 @@ def _prepare_medium_table_ocr_results(
         masked_image = mask_formula_regions_for_ocr_det(bgr_image, mask_boxes)
 
         try:
-            page_ocr_results = _run_table_ocr(table_ocr_model, masked_image, table_task["det_boxes"])
-            raw_ocr_result = page_ocr_results[0] if page_ocr_results else None
-            for raw_item in raw_ocr_result or []:
-                if not raw_item or len(raw_item) < 2:
-                    continue
-                box, rec_result = raw_item[0], raw_item[1]
-                if not rec_result or len(rec_result) < 2:
-                    continue
-                text, score = rec_result[0], rec_result[1]
-                normalized_text = _normalize_medium_content(text)
-                if not normalized_text:
-                    continue
-                ocr_result.append(
-                    [
-                        np.asarray(box, dtype=np.float32),
-                        html.escape(normalized_text),
-                        float(score or 0.0),
-                    ]
-                )
+            if (engine := table_task.get("ocr_engine")) is not None:
+                ocr_result = engine.tokens(masked_image, table_task["det_boxes"])
+            else:
+                page_ocr_results = _run_table_ocr(table_ocr_model, masked_image, table_task["det_boxes"])
+                raw_ocr_result = page_ocr_results[0] if page_ocr_results else None
+                for raw_item in raw_ocr_result or []:
+                    if not raw_item or len(raw_item) < 2:
+                        continue
+                    box, rec_result = raw_item[0], raw_item[1]
+                    if not rec_result or len(rec_result) < 2:
+                        continue
+                    text, score = rec_result[0], rec_result[1]
+                    normalized_text = _normalize_medium_content(text)
+                    if not normalized_text:
+                        continue
+                    ocr_result.append(
+                        [
+                            np.asarray(box, dtype=np.float32),
+                            html.escape(normalized_text),
+                            float(score or 0.0),
+                        ]
+                    )
         except Exception as exc:
             logger.warning(f"Hybrid medium table OCR failed: page_idx={table_task['page_idx']}, error={exc}")
 
@@ -968,22 +973,61 @@ def _apply_medium_table_recognition(
     inline_formula_list: list[list[dict[str, Any]]],
     np_images: list[np.ndarray],
     table_detections: TableDetections | None = None,
+    *,
+    joint_pages: frozenset[int] = frozenset(),
+    parse_mode: Literal["txt", "ocr"] = "ocr",
+    pdf_pages: list[PDFPage] | None = None,
+    images_list: list[dict[str, Any]] | None = None,
+    page_text_geometries: list[PDFPageTextGeometry | None] | None = None,
+    page_snapshots: PageSnapshotCache | None = None,
 ) -> None:
     """基于共享 OCR 和物理格证据选择 UNet 或 LynxTSR，只有不确定的表格才双跑。"""
     table_tasks = _collect_medium_table_tasks(model_list, inline_formula_list, np_images, table_detections)
-    if table_tasks:
-        _recognize_medium_tables(local_model_context, table_tasks)
+    if not table_tasks:
+        return
+    native_pages = {}
+    if parse_mode == "txt" and pdf_pages is not None and images_list is not None:
+        # 仅在调度线程读取 PDF，跨表复用同一页的可见几何和映射错误索引。
+        for index in dict.fromkeys(task["page_idx"] for task in table_tasks):
+            page = pdf_pages[index]
+            scale = float(images_list[index].get("scale") or 0)
+            if index in joint_pages or page is None or not math.isfinite(scale) or scale <= 0:
+                continue
+            try:
+                geometry = page_text_geometries[index] if page_text_geometries is not None else None
+                entry = get_page_snapshot_entry(page_snapshots, index, page, geometry=geometry)
+                if geometry is None:
+                    geometry = entry.get_full_snapshot(page).text_geometry if entry else get_visible_chars_with_geometry(page)
+                if not len(geometry.chars):
+                    # 整页无可见原文时，保留模型原有的一体化检测和识别。
+                    continue
+                errors = get_page_unicode_map_errors(page, geometry, entry)
+            except Exception as exc:
+                logger.warning("Native table text unavailable, using OCR: page_idx={}, error={}", index, exc)
+                continue
+            native_pages[index] = (geometry, errors, scale)
+    _recognize_medium_tables(local_model_context, table_tasks, joint_pages, native_pages=native_pages)
 
 
 def _recognize_medium_tables(
     local_model_context: HybridLocalModelContext,
     table_tasks: list[dict[str, Any]],
+    joint_pages: frozenset[int],
+    *,
+    native_pages: dict[int, tuple[PDFPageTextGeometry, frozenset[int], float]] | None = None,
 ) -> None:
     """窗口内相邻表格交叠主 OCR 和结构识别，按原顺序完成回填。"""
     from ....model.table.selection import prepare_table_structure, recognize_table
 
     # 两个结构模型也依赖同一个 TableOCR，初始化失败时直接传播原始异常。
     table_ocr_model = local_model_context.table_ocr_model
+    for task in table_tasks:
+        if native_pages and (native := native_pages.get(task["page_idx"])) is not None:
+            geometry, errors, scale = native
+            height, width = task["table_img"].shape[:2]
+            task["ocr_engine"] = NativeTableOcrEngine(
+                geometry, errors, task["table_bbox"], task["angle"], scale, (width, height), table_ocr_model
+            )
 
     def render(task: dict[str, Any], prepared: PreparedTable | None = None) -> None:
         """每次只写入当前表格，补读仍由结构模型按原有顺序触发。"""
@@ -994,6 +1038,8 @@ def _recognize_medium_tables(
             task["atomic_token_indices"],
             image_boxes=task["image_boxes"],
             prepared=prepared,
+            joint=task["page_idx"] in joint_pages,
+            **({"ocr_engine": task["ocr_engine"]} if "ocr_engine" in task else {}),
         )
         if html_code:
             task["table_block"]["content"] = _trim_medium_table_html(html_code)
@@ -1008,7 +1054,13 @@ def _recognize_medium_tables(
         current = table_tasks[0]
         if len(table_tasks) == 1:
             # 单表没有相邻任务，只把不依赖 OCR 的图像计算交给工作线程。
-            geometry = worker.submit(copy_context().run, prepare_table_structure, local_model_context, current["table_img"])
+            geometry = worker.submit(
+                copy_context().run,
+                prepare_table_structure,
+                local_model_context,
+                current["table_img"],
+                joint=current["page_idx"] in joint_pages,
+            )
             _prepare_medium_table_ocr_results(table_ocr_model, table_tasks)
             render(current, geometry.result())
             return

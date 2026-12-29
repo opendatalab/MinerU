@@ -20,6 +20,7 @@ from ....model.runtime.execution import acquire_document, local_model_stage, rel
 from ....model.runtime.memory import clean_memory
 from ....types import BBox
 from .images import get_crop_img, load_images_from_pdf_bytes_range
+from .text.diagnostics import mark_unsupported_ocr, unsupported_scripts
 
 if TYPE_CHECKING:
     from docvortex.document.pdf import PDFDocument
@@ -95,6 +96,8 @@ def _crop_candidates(
         if calculate_contrast(bgr, img_mode="bgr") < 0.17:
             continue
         upright = rotate_image_to_upright(bgr, angle) if angle else bgr
+        if unsupported_scripts(candidate.text):
+            mark_unsupported_ocr()
         crops.append((candidate.candidate_id, np.ascontiguousarray(upright)))
     return crops
 

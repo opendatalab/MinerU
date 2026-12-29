@@ -229,10 +229,26 @@ def render_html_preview(artifacts: RunArtifacts, *, public_base_url: str) -> str
         )
 
 
-def _add_trace_preview(document: str, artifacts: RunArtifacts, *, middle_json: MiddleJson, public_base_url: str) -> str:
-    """向隔离结果页注入溯源配置，并由公共接口提供合并前的原始布局。"""
+def _trace_layout_regions(middle_json: MiddleJson) -> list[dict[str, Any]]:
+    """仅在预览中补上与主体不同框的视觉父块，沿用主体的阅读序号和类型色。"""
     from docvortex.visualization import collect_layout_regions
 
+    regions = [asdict(region) for region in collect_layout_regions(middle_json.pages)]
+    bodies = {
+        (region["page_idx"], region["block_index"]): region
+        for region in regions
+        if len(region["child_path"]) == 1 and region["type"].endswith("_body")
+    }
+    for page in middle_json.pages:
+        for block in page.blocks:
+            body = bodies.get((page.page_idx, block.index))
+            if body and block.bbox is not None and block.bbox != body["bbox"]:
+                regions.append({**body, "type": str(block.type), "child_path": [], "bbox": block.bbox, "visual_parent": True})
+    return regions
+
+
+def _add_trace_preview(document: str, artifacts: RunArtifacts, *, middle_json: MiddleJson, public_base_url: str) -> str:
+    """向隔离结果页注入溯源配置，并由公共接口提供合并前的原始布局。"""
     from .i18n import MESSAGES
 
     base = urlsplit(public_base_url)
@@ -250,7 +266,7 @@ def _add_trace_preview(document: str, artifacts: RunArtifacts, *, middle_json: M
                 "pdfPageSync": artifacts.file_suffix in PDF_EXTENSIONS or multi_page_image,
                 "parentOrigin": f"{base.scheme}://{base.netloc}",
                 "pageLabels": MESSAGES["trace_source"],
-                "layoutRegions": [asdict(region) for region in collect_layout_regions(middle_json.pages)],
+                "layoutRegions": _trace_layout_regions(middle_json),
             },
             ensure_ascii=True,
         )

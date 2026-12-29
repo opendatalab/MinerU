@@ -210,6 +210,7 @@ def test_table_seal_cleanup_is_limited_to_recognition_copies(guard: str) -> None
     vlm, held = tables._split_vlm_input_blocks([blocks])
     with Image.fromarray(page) as image:
         state = SimpleNamespace(
+            images_list=[{"img_pil": image}],
             images_pil_list=[image],
             np_images=[page],
             vl_style_layout_blocks=[blocks],

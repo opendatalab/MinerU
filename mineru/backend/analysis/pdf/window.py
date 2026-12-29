@@ -78,6 +78,7 @@ from .snapshots import (
     get_page_snapshot_entry,
     get_visible_chars_with_geometry,
 )
+from .text.diagnostics import record_window_text
 from .visual_containers import supplement_missing_image_block_containers as _supplement_missing_image_block_containers
 
 if TYPE_CHECKING:
@@ -153,6 +154,7 @@ def _log_processing_window(window: _ProcessingWindow, page_count: int, image_cou
 def _close_images(images_list: list[dict[str, Any]]) -> None:
     """尽力关闭窗口内全部 PIL 图片，确保异常路径也能释放图像资源。"""
     for image_dict in images_list or []:
+        image_dict.pop("block_crops", None)
         pil_img = image_dict.get("img_pil")
         if pil_img is not None:
             try:
@@ -194,6 +196,7 @@ def _process_flash_ocr(
             empty_formula_list,
             True,
             PIPELINE_DET_TYPE,
+            **_ocr_crop_options(images_list),
         )
     with stage_timer("pdf.ocr_recognition"):
         _apply_ocr_rec_results(local_model_context, ocr_res_list)
@@ -218,6 +221,13 @@ def _process_flash_ocr(
     return model_list
 
 
+def _ocr_crop_options(images_list: list[dict[str, Any]]) -> dict[str, Any]:
+    """没有局部裁片时保留普通 OCR 路径，窗口内按相对页号对齐。"""
+    if any(item.get("block_crops") for item in images_list):
+        return {"block_crops": [item.get("block_crops", {}) for item in images_list]}
+    return {}
+
+
 def _process_text_and_formulas(
     images_list: list[dict[str, Any]],
     pdf_pages: list[PDFPage],
@@ -232,6 +242,7 @@ def _process_text_and_formulas(
     page_snapshots: PageSnapshotCache | None = None,
     np_images: list[np.ndarray] | None = None,
     table_detections: TableDetections | None = None,
+    joint_pages: frozenset[int] = frozenset(),
     recognized_inline_formulas: list[list[dict[str, Any]]] | None = None,
 ) -> list[list[dict[str, Any]]]:
     """在当前窗口内完成 OCR、公式、原生文本及 block 行信息回填。"""
@@ -280,13 +291,21 @@ def _process_text_and_formulas(
             raise ValueError("High/Xhigh TXT requires window inline recognition results")
         images_formula_list = recognized_inline_formulas
     elif mfr_enable and any(mfd_res):
+        # 只传入独立公式的识别图，原检测框仍供表格及正文遮罩使用。
+        formula_inputs = mfd_res.copy()
+        for i, (items, image, pixels) in enumerate(zip(mfd_res, images_list, np_images, strict=True)):
+            if crops := image.get("block_crops"):
+                from .block_crops import prepare_formula_crops
+
+                formula_inputs[i] = prepare_formula_crops(items, pixels, crops)
         with basic_model_lock("formula"), stage_timer("pdf.formulas"):
             images_formula_list = local_model_context.mfr_model.batch_predict(
-                mfd_res,
+                formula_inputs,
                 np_images,
                 batch_size=BATCH_RATIO * MFR_BASE_BATCH_SIZE,
                 interline_enable=True,
             )
+        del formula_inputs
 
     inline_formula_list, display_formula_list = _split_formula_results(images_formula_list)
     if effort == "medium":
@@ -298,6 +317,12 @@ def _process_text_and_formulas(
                 inline_formula_list,
                 np_images,
                 table_detections,
+                joint_pages=joint_pages,
+                parse_mode=parse_mode,
+                pdf_pages=pdf_pages,
+                images_list=images_list,
+                page_text_geometries=page_text_geometries,
+                page_snapshots=page_snapshots,
             )
         # 将行间公式span回填入block
         _apply_medium_display_formula_results(
@@ -328,6 +353,7 @@ def _process_text_and_formulas(
             need_rec_img,
             ocr_det_type,
             rescore_empty=parse_mode == "ocr",
+            **(_ocr_crop_options(images_list) if need_rec_img else {}),
         )
 
     # 如果有rec_img则做ocr_rec
@@ -412,6 +438,7 @@ def _predict_window_layout_and_rectify(
     window: _ProcessingWindow,
     parse_mode: Literal["txt", "ocr"],
     rectified_pages: dict[int, RectifiedGeometry] | None = None,
+    effort: AnalyzeEffort = "medium",
 ) -> list[list[dict[str, Any]]]:
     """在裁图前同步矫正 OCR 页图和版面，复用一次推理的四角点。"""
     batch_size = min(8, BATCH_RATIO * LAYOUT_BASE_BATCH_SIZE)
@@ -419,7 +446,8 @@ def _predict_window_layout_and_rectify(
     if parse_mode != "ocr" or not supports_geometry or not get_config().model.page_rectification:
         return layout_model.batch_predict(images_pil_list, batch_size=batch_size)
 
-    from .rectify import keystone_deg, plan_page_correction, project_raw_layout_prediction, rectify_page_image
+    from .block_crops import build_block_crops
+    from .rectify import keystone_deg, project_raw_layout_prediction, rectify_layout_page
 
     predictions = layout_model.batch_predict_with_geometry(images_pil_list, batch_size=batch_size)
     results = [page.boxes for page in predictions]
@@ -427,31 +455,31 @@ def _predict_window_layout_and_rectify(
         if page.warp_params is None:
             continue
         pixels = np_images[offset]
-        correction = plan_page_correction(pixels.shape, page.warp_params)
-        if correction is None:
-            continue
         original = images_pil_list[offset]
-        rectified = rectify_page_image(
-            original,
-            pixels,
-            float(image_dict["scale"]),
-            correction,
-            page.raw_prediction.get("quads"),
-            labels=page.raw_prediction.get("labels"),
+        raw = page.raw_prediction
+        rectified, local = rectify_layout_page(
+            original, pixels, float(image_dict["scale"]), page.warp_params, raw["quads"], raw["labels"]
         )
+        if rectified is not None:
+            page_idx = window.start + offset
+            old_size = original.size
+            _close_images([image_dict])
+            image_dict.update(img_pil=rectified.image_pil, scale=rectified.scale, logical_page_size=rectified.logical_page_size)
+            images_pil_list[offset] = rectified.image_pil
+            np_images[offset] = rectified.np_image
+            if rectified_pages is not None:
+                rectified_pages[page_idx] = rectified.geometry(old_size)
+            raw = project_raw_layout_prediction(raw, rectified.matrix)
+            results[offset] = layout_model.postprocess_prediction(raw, rectified.np_image.shape[:2])
+
+        # Advanced 未做整页联合矫正的页仍由 VLM 自行定位，不能套用本地框。
+        joint = rectified is not None and rectified.correction.homography is not None
+        if local and (effort != "xhigh" or joint):
+            crops = build_block_crops(results[offset], raw, pixels, rectified, vlm=effort in {"high", "xhigh"})
+            if crops:
+                image_dict["block_crops"] = crops
         if rectified is None:
             continue
-
-        page_idx = window.start + offset
-        old_size = original.size
-        _close_images([image_dict])
-        image_dict.update(img_pil=rectified.image_pil, scale=rectified.scale, logical_page_size=rectified.logical_page_size)
-        images_pil_list[offset] = rectified.image_pil
-        np_images[offset] = rectified.np_image
-        if rectified_pages is not None:
-            rectified_pages[page_idx] = rectified.geometry(old_size)
-        projected = project_raw_layout_prediction(page.raw_prediction, rectified.matrix)
-        results[offset] = layout_model.postprocess_prediction(projected, rectified.np_image.shape[:2])
 
         roll, conf, shear, kx, ky = page.warp_params
         logger.debug(
@@ -526,6 +554,7 @@ def _prepare_pdf_window(
                 window=window,
                 parse_mode=parse_mode,
                 rectified_pages=rectified_pages,
+                effort=effort,
             )
 
         # 只按实际成功的联合矫正分流，纯直角旋转和原图继续使用 Advanced 版面。
@@ -761,6 +790,7 @@ def _finish_pdf_window(
             **({"page_snapshots": state.page_snapshots} if state.page_snapshots is not None else {}),
             np_images=np_images,
             **({"table_detections": state.table_detections} if state.table_detections else {}),
+            **({"joint_pages": state.joint_pages} if effort == "medium" and state.joint_pages else {}),
             **inline_options,
         )
 
@@ -777,6 +807,12 @@ def _finish_pdf_window(
             [vl_style_layout_blocks[i] for i in indices],
         )
 
+    record_window_text(
+        window.start,
+        window_model_list,
+        page_text_geometries,
+        np_images if parse_mode == "ocr" and effort in {"flash", "medium"} else None,
+    )
     with stage_timer("pdf.image_assets"):
         _attach_visual_block_images(
             window_model_list,
@@ -825,6 +861,12 @@ def _inference_batches(
                         with PILImage.fromarray(mask) as region:
                             image.paste((255, 255, 255), box, region)
                     options["images"][i] = image
+            if use_local:
+                for offset, i in enumerate(indices):
+                    if crops := state.images_list[i].get("block_crops"):
+                        from .block_crops import RecognitionPage
+
+                        options["images"][offset] = RecognitionPage(options["images"][offset], crops)
             yield indices, use_local, options
 
 

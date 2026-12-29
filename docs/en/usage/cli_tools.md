@@ -91,6 +91,8 @@ Use `mineru-kit --help` to list the available tools.
 
 ```bash
 mineru-kit parse report.pdf -o report.md --tier standard
+mineru-kit parse slides.key -o slides.md
+mineru-kit parse paper.tex -o paper.json --format middle_json
 mineru-kit parse ./documents -o ./output --format zip
 ```
 

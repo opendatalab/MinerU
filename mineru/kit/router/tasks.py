@@ -18,7 +18,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
-from ...filetypes import batch_effective_parse_tier, is_flash_only_parse_extension
+from ...errors import InvalidRequestError
+from ...filetypes import batch_effective_parse_tier, is_flash_only_parse_extension, validate_keynote_file
 from ...tasks.contracts import (
     CancelTaskResponse,
     CreateTaskResponse,
@@ -33,7 +34,7 @@ from ...tasks.contracts import (
 from ...tasks.errors import ApiServerError, raise_api_error
 from ...tasks.execution import TaskExecution, TaskInputMetadata, TaskUpload
 from ...tasks.service import TERMINAL_TASK_STATUSES, file_chunks, resolve_task_tier
-from ...utils.async_utils import drain_future
+from ...utils.async_utils import drain_future, run_sync
 from .proxy import (
     RouterProxyError,
     _drain_shielded,
@@ -390,6 +391,11 @@ class RouterTaskBackend:
         """为单文件预占 worker，并把公开文件身份与下游身份一一关联。"""
         if options.tier is None:
             raise ValueError("Task tier must be resolved before execution")
+        if upload is not None and item.file_name.lower().endswith(".key"):
+            try:
+                await run_sync(validate_keynote_file, upload.path)
+            except InvalidRequestError as exc:
+                raise_api_error(400, code=exc.code, message=exc.message)
         lightweight = is_flash_only_parse_extension(item.file_name)
         tier = batch_effective_parse_tier(options.tier, item.file_name)
         reservation = self.pool.reserve_job(

@@ -1,0 +1,68 @@
+.native-preview {
+    display: flex;
+    flex-direction: column;
+    color: #26364c;
+    background: #fff;
+}
+.native-preview header {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 7px 12px;
+    border-bottom: 1px solid #e1e6ed;
+    font-size: 13px;
+    font-weight: 550;
+}
+.native-preview .zoom { display: flex; gap: 3px; margin-left: auto; }
+.native-preview header button {
+    border: 1px solid #dce2eb;
+    border-radius: 6px;
+    background: #fff;
+    color: inherit;
+    font: inherit;
+    padding: 5px 9px;
+    min-width: 32px;
+    cursor: pointer;
+}
+.native-preview header button:hover {
+    background: #eff6ff;
+    color: #175cca;
+    border-color: #bad4fc;
+}
+.native-preview main { flex: 1; min-height: 0; overflow: hidden; }
+.native-preview main > section { height: 100%; }
+.native-preview [role=alert] { padding: 20px; text-align: center; }
+.native-preview .cover { overflow: auto; background: #edf0f5; }
+.native-preview .cover img { display: block; width: 100%; margin: 0 auto; max-width: none; }
+.native-preview .tex-source {
+    height: 100%;
+    box-sizing: border-box;
+    overflow: auto;
+    margin: 0;
+    padding: 14px;
+    font: 13px/1.7 ui-monospace, Menlo, Consolas, monospace;
+    tab-size: 4;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+.tex-source code { font: inherit; }
+.tex-source .comment { color: #677787; }
+.tex-source .function { color: #155edc; }
+.tex-source .equation, .tex-source .equation-command { color: #7d3fbb; }
+.tex-source .headline, .tex-source .keyword { color: #0a7464; }
+.tex-source .punctuation { color: #657489; }
+.tex-source.line-numbers { position: relative; padding-left: 5em; counter-reset: line; }
+.tex-source .line-numbers-rows {
+    position: absolute;
+    left: 0;
+    top: 14px;
+    width: 4em;
+    text-align: right;
+    color: #75849a;
+    border-right: 1px solid #e1e6ed;
+    pointer-events: none;
+    user-select: none;
+}
+.tex-source .line-numbers-rows > span { display: block; padding-right: .65em; }
+.tex-source .line-numbers-rows > span::before { counter-increment: line; content: counter(line); }

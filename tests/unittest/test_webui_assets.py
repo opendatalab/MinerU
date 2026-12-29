@@ -90,6 +90,7 @@ def test_local_render_assets(tmp_path: Path, prefix: str) -> None:
             "fonts/mathjax-newcm-font/svg.js",
             "fonts/mathjax-newcm-font/svg/dynamic/math.js",
             "prismjs/components/prism-python.min.js",
+            "prismjs/components/prism-latex.min.js",
         ):
             assert client.get(root + path).status_code == 200
         for path in (

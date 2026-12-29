@@ -1,5 +1,5 @@
 # Copyright (c) Opendatalab. All rights reserved.
-"""统一文档解析器，委托 backend.analyze 处理 PDF、EPUB、HTML、OFD、图片、CSV 与 Office/RTF/ODF。"""
+"""统一文档解析器，委托 backend.analyze 处理 PDF、图片与原生文档。"""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from docvortex.schema import DocumentProperties
 from ..backend.analyze import aio_doc_analyze, doc_analyze
 from ..config import VlmConfig, get_config
 from ..errors import InvalidRequestError
-from ..filetypes import IMAGE_EXTENSIONS, PAGE_RANGE_PARSE_EXTENSIONS
+from ..filetypes import IMAGE_EXTENSIONS, IWORK_EXTENSIONS, PAGE_RANGE_PARSE_EXTENSIONS, has_iwork_suffix
 from ..integrations.docvortex import read_source_properties, translate_document_errors
 from ..utils.async_utils import run_sync
 from ..utils.logger import configure_global_log_level
@@ -60,7 +60,7 @@ class _PreparedInput:
 
 
 class MinerUParser(DocumentParser):
-    """统一文档解析器，支持 PDF、EPUB、HTML、OFD、图片、CSV 与 Office/RTF/ODF 文档。
+    """统一文档解析器，支持 PDF、图片、Office、iWork、LaTeX 等原生文档。
 
     通过 file_suffix 路由到 backend.analyze 的统一 doc_analyze 入口，
     保留 PDF 输入的图片转 PDF、页范围重写和坏页补齐；其他格式仅支持整本解析。
@@ -172,6 +172,8 @@ class MinerUParser(DocumentParser):
         page_range = normalize_page_range_input(page_range)
 
         file_name = path.stem
+        if has_iwork_suffix(path) and path.is_dir():
+            raise InvalidRequestError("file_type_unsupported", "Save the iWork package as a single file.", "input")
         try:
             file_bytes = path.read_bytes()
             suffix = guess_suffix_by_path(path)
@@ -222,11 +224,12 @@ class MinerUParser(DocumentParser):
                 source_uri=resolved_path.as_uri(),
                 local_resource_root=resolved_path.parent,
             )
-        source_properties = (
-            DocumentProperties()
-            if source_suffix in IMAGE_EXTENSIONS
-            else read_source_properties(file_bytes, cast(FileSuffix, suffix), resolved_source_context)
-        )
+        if source_suffix in IMAGE_EXTENSIONS:
+            source_properties = DocumentProperties()
+        elif suffix in IWORK_EXTENSIONS or suffix == "tex":
+            source_properties = None  # 原生分析在读取正文时同时提取属性。
+        else:
+            source_properties = read_source_properties(file_bytes, cast(FileSuffix, suffix), resolved_source_context)
         original_bytes = file_bytes
         file_bytes, retained_page_indices, broken_page_indices = self._maybe_adjust_pdf_bytes(
             file_bytes,

@@ -311,7 +311,7 @@ def test_identical_options_in_wrong_field_cannot_claim_markers(template_path: Pa
 
 
 def test_issue_forms_are_equivalent_and_keep_unavailable_environment_fallbacks() -> None:
-    """两种语言保留七项数据和一次确认，旧版、开发版及安装失败用户仍可如实反馈。"""
+    """两种语言保留七项数据和三项前置确认，旧版、开发版及安装失败用户仍可如实反馈。"""
     structures = []
     for template in TEMPLATES:
         form = yaml.safe_load(template.read_text(encoding="utf-8"))
@@ -327,8 +327,9 @@ def test_issue_forms_are_equivalent_and_keep_unavailable_environment_fallbacks()
             "device_mode",
         ]
         assert len([field for field in form["body"] if field["type"] == "checkboxes"]) == 1
-        assert len(fields["precheck"]["attributes"]["options"]) == 1
-        assert fields["precheck"]["attributes"]["options"][0]["required"] is True
+        precheck_options = fields["precheck"]["attributes"]["options"]
+        assert len(precheck_options) == 3
+        assert all(option["required"] is True for option in precheck_options)
         structure = []
         for field_id, field in fields.items():
             attrs = field["attributes"]

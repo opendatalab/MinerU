@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from collections.abc import Collection
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 from docvortex.image import gray_image, morphology, resize_image
@@ -211,18 +211,25 @@ def _projection(lines: np.ndarray) -> tuple[float, float, int]:
     return float(scores[border:-border].max(initial=0)), float(max(scores[:border].max(), scores[-border:].max())), n
 
 
-def first_choice(lines: LineMap, count: int | None) -> tuple[Route | None, float]:
-    """横竖线不足或边框清晰时可直接选型，仅密度判断需要等待 OCR 数量。"""
+def first_choice(lines: LineMap, count: int | None, *, joint: bool = False) -> tuple[Route | None, float | None]:
+    """返回首选模型及供复核的竖线响应。首选为空时等待 OCR，响应为空时不再请求 UNet。"""
     v, side, nv = _projection(lines.vertical.T)
     h, _, nh = _projection(lines.horizontal)
-    if v < 0.45 or h < 0.30:
+    # 联合矫正后，单靠竖线不足以确认横向分格，避免复核时把倾斜边框切成空行。
+    if h < 0.30:
+        return "LynxTSR", None if joint else v
+    if v < 0.45:
         return "LynxTSR", v
-    if side >= 0.45:
-        return "UNet", v
-    if count is None:
-        return None, v
-    estimate = max(1, nv - 1) * max(1, nh - 1)
-    return ("UNet" if count <= 2 * estimate else "LynxTSR"), v
+    if side < 0.45:
+        if count is None:
+            return None, v
+        estimate = max(1, nv - 1) * max(1, nh - 1)
+        if count > 2 * estimate:
+            return "LynxTSR", v
+    # 只收紧原本会首选 UNet 的表。单条强线无法证明矫正后仍有规整网格。
+    if joint and min(nh, nv) < 2:
+        return "LynxTSR", None
+    return "UNet", v
 
 
 @dataclass(frozen=True)
@@ -231,15 +238,15 @@ class PreparedTable:
 
     lines: LineMap
     first: Route | None
-    vertical: float
+    vertical: float | None
     wired: tuple[np.ndarray, np.ndarray] | None = None
     grid: LynxGrid | None = None
 
 
-def prepare_table_structure(context: HybridLocalModelContext, rgb: np.ndarray) -> PreparedTable:
+def prepare_table_structure(context: HybridLocalModelContext, rgb: np.ndarray, *, joint: bool = False) -> PreparedTable:
     """只提前运行图像已能确定的首选模型，保留双模型复核和补读的原有时机。"""
     lines = LineMap.prepare(rgb)
-    first, vertical = first_choice(lines, None)
+    first, vertical = first_choice(lines, None, joint=joint)
     if first == "UNet":
         return PreparedTable(lines, first, vertical, wired=context.wired_table_model.detect(rgb))
     if first == "LynxTSR":
@@ -247,10 +254,10 @@ def prepare_table_structure(context: HybridLocalModelContext, rgb: np.ndarray) -
     return PreparedTable(lines, first, vertical)
 
 
-def should_compare(first: Route, primary: Evidence, vertical: float, count: int) -> bool:
+def should_compare(first: Route, primary: Evidence, count: int) -> bool:
     """只有首个结构存在穿线、切字或空格异常时才请求另一模型。"""
     if first == "LynxTSR":
-        return vertical >= 0.25 and (primary.through >= LINE_ALERT or primary.cut >= 0.25)
+        return primary.through >= LINE_ALERT or primary.cut >= 0.25
     moderate_blank = 0.08 <= primary.empty <= 0.30 and 0.85 * count <= primary.cells <= 1.25 * count
     return primary.cut >= 0.05 or moderate_blank
 
@@ -277,6 +284,27 @@ def choose(first: Route, u: Evidence, lynx: Evidence, count: int) -> Route:
         and lynx.through < 0.15
     )
     return "LynxTSR" if text_repaired or blanks_repaired else first
+
+
+def _review_lynx(lynx: Evidence, u: Evidence, lines: LineMap, grid: np.ndarray, boxes: np.ndarray, *, joint: bool) -> Route:
+    """联合矫正后，若原格与文字一一对应且没有切字，新增空格需要内部分隔线支持。"""
+    pick = choose("LynxTSR", u, lynx, len(boxes))
+    if not joint or pick != "UNet" or u.cells <= lynx.cells:
+        return pick
+    if lynx.cut or not (lynx.cells == lynx.occupied == len(boxes)):
+        return pick
+
+    def interior(active: slice, size: int, axis: int) -> slice:
+        """只排除靠近裁图边缘且位于全部文字之外的区域，保留紧邻外框的文字和分隔线。"""
+        positions = boxes[:, :, axis] * lines.scale
+        border = _border_width(size)
+        start = min(border, int(np.floor(positions.min())))
+        stop = max(size - border, int(np.ceil(positions.max())))
+        return slice(max(active.start, start), min(active.stop, stop))
+
+    h, w = lines.horizontal.shape
+    core = replace(lines, inner_rows=interior(lines.inner_rows, h, 1), inner_cols=interior(lines.inner_cols, w, 0))
+    return "LynxTSR" if core.conflict(grid) < LINE_ALERT else pick
 
 
 def _review_unet(u: Evidence, lynx: Evidence, count: int, conflict: float, *, standard_review: bool) -> Route:
@@ -360,6 +388,8 @@ def recognize_table(
     *,
     image_boxes: dict[int, BBox] | None = None,
     prepared: PreparedTable | None = None,
+    joint: bool = False,
+    ocr_engine: Any = None,
 ) -> str:
     """原图选定结构模型，含图表必要时遮图复核 UNet，最后只在原图上补读一次。"""
     boxes = np.asarray([word[0] for word in tokens], dtype=float).reshape(-1, 4, 2)
@@ -367,7 +397,7 @@ def recognize_table(
     if prepared is not None and prepared.first is not None:
         first, vertical = prepared.first, prepared.vertical
     else:
-        first, vertical = first_choice(lines, len(boxes))
+        first, vertical = first_choice(lines, len(boxes), joint=joint)
     wired = None
     lynx: LynxStructure | None = None
     pick = first
@@ -378,7 +408,7 @@ def recognize_table(
             coverage, conflict = unet_quality(wired[0], boxes, *rgb.shape[:2])
             if coverage >= UNET_MIN_COVERAGE:
                 primary = evidence(wired[0], boxes, lines.scale)
-                standard = should_compare(first, primary, vertical, len(boxes))
+                standard = should_compare(first, primary, len(boxes))
                 missed_split = len(boxes) > primary.cells and primary.loss >= 0.10
                 pick = "UNet"
                 if conflict > UNET_MAX_CONFLICT or standard or missed_split:
@@ -390,21 +420,22 @@ def recognize_table(
         lynx = context.lynx_table_model.detect(
             rgb, tokens, atomic, image_boxes=image_boxes, prepared_grid=prepared.grid if prepared is not None else None
         )
-        if vertical >= 0.25:
+        if vertical is not None and vertical >= 0.25:
             grid = lynx.boxes
             primary = evidence(grid, boxes, lines.scale, lines.conflict(grid))
-            if should_compare(first, primary, vertical, len(boxes)):
+            if should_compare(first, primary, len(boxes)):
                 wired = context.wired_table_model.detect(rgb)
                 if wired is not None and accept_unet(wired[0], boxes, *rgb.shape[:2]):
                     other = evidence(wired[0], boxes, lines.scale, lines.conflict(wired[0]))
-                    pick = choose(first, other, primary, len(boxes))
+                    pick = _review_lynx(primary, other, lines, grid, boxes, joint=joint)
+    render_options = {"ocr_engine": ocr_engine} if ocr_engine is not None else {}
     if pick == "UNet" and wired is not None:
         if image_boxes:
             wired = _recover_image_cells(context.wired_table_model, rgb, wired, image_boxes.values(), lines, boxes)
-        result = context.wired_table_model.render(rgb, wired, tokens, atomic, image_boxes=image_boxes)
+        result = context.wired_table_model.render(rgb, wired, tokens, atomic, image_boxes=image_boxes, **render_options)
         if result:
             return result
         logger.warning("UNet returned an empty table, using LynxTSR")
     if lynx is None:
         lynx = context.lynx_table_model.detect(rgb, tokens, atomic, image_boxes=image_boxes)
-    return context.lynx_table_model.render(rgb, lynx)
+    return context.lynx_table_model.render(rgb, lynx, **render_options)

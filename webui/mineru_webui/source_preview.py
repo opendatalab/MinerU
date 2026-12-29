@@ -3,16 +3,22 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import codecs
 import html
+import io
 import json
 import re
+import zipfile
 from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 
 from bs4 import BeautifulSoup
 from loguru import logger
+
+from mineru.filetypes import IWORK_EXTENSIONS, TEX_EXTENSIONS
+from mineru.parser.file_type import guess_suffix_by_path
 
 from .i18n import preview_placeholder
 from .ofd_preview import build_ofd_preview
@@ -326,18 +332,68 @@ _PREVIEW_KINDS: dict[str, tuple[Callable[[bytes], str], str]] = {
 }
 
 _EPUB_SUFFIX = ".epub"
+_MAX_COVER_BYTES = 2 * 1024 * 1024
+
+
+def _iwork_cover(path: Path) -> str:
+    """只读包根目录的内嵌 JPEG，限制解压和像素开销，不把正文插图当成首页。"""
+    from PIL import Image
+
+    with zipfile.ZipFile(path) as package:
+        for name in ("preview.jpg", "preview-web.jpg"):
+            if name not in package.NameToInfo:
+                continue
+            entry = package.getinfo(name)
+            if entry.file_size > _MAX_COVER_BYTES or entry.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+                continue
+            with package.open(entry) as stream:
+                data = stream.read(_MAX_COVER_BYTES + 1)
+            with Image.open(io.BytesIO(data), formats=["JPEG"]) as image:
+                if image.width * image.height > 16_000_000:
+                    continue
+                image.load()
+            return base64.b64encode(data).decode("ascii")
+    return ""
+
+
+def _native_preview(path: Path, suffix: str) -> dict[str, str]:
+    """先确认 iWork 容器身份再展示原件；TeX 源码不经过预览回执。"""
+    if suffix in TEX_EXTENSIONS:
+        if path.stat().st_size > 8 * 1024 * 1024:
+            return {"html": preview_placeholder("tex_preview_failed")}
+        return {"kind": "native"}
+    if guess_suffix_by_path(path) != suffix:
+        return {"html": preview_placeholder("keynote_only" if suffix == "key" else "office_error_office")}
+    cover = ""
+    if suffix == "pages":
+        try:
+            cover = _iwork_cover(path)
+        except Exception:
+            logger.debug("Embedded Pages preview unavailable")
+        if not cover:
+            return {"html": preview_placeholder("pages_preview_missing")}
+    return {"kind": "native", "cover": cover}
 
 
 async def prepare_source_preview(file_path: str | None, ticket: str) -> str:
     """后台生成带请求标识的预览回执，交由浏览器丢弃过期结果。"""
     request = json.loads(ticket)
     result = {"id": request["id"], "html": ""}
-    suffix = Path(file_path).suffix.lower() if file_path else ""
-    if suffix == _EPUB_SUFFIX and request.get("path") == file_path:
+    if not file_path or request.get("path") != file_path:
+        return json.dumps(result)
+    path = Path(file_path)
+    suffix = path.suffix.lower()
+    if suffix == _EPUB_SUFFIX:
         # EPUB 由浏览器端 viewer 直接读取 Gradio 文件 URL；此处不重复实现 EPUB 解析。
         result["kind"] = "epub"
         return json.dumps(result)
-    kind = _PREVIEW_KINDS.get(suffix) if request.get("path") == file_path else None
+    if suffix[1:] in IWORK_EXTENSIONS | TEX_EXTENSIONS:
+        try:
+            result.update(await asyncio.to_thread(_native_preview, path, suffix[1:]))
+        except Exception:
+            result["html"] = preview_placeholder("office_error_office")
+        return json.dumps(result)
+    kind = _PREVIEW_KINDS.get(suffix)
     if kind is None:
         return json.dumps(result)
     builder, failure_key = kind
