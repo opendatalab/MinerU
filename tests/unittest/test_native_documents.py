@@ -25,7 +25,7 @@ from mineru.filetypes import (
 from mineru.kit.batch_parse import validate_parse_input
 from mineru.kit.common import expand_input_paths
 from mineru.parser import MinerUApiParser, ParseResult, parse, parse_async
-from mineru.render import render_content_list, render_content_list_v2
+from mineru.render import render_content_list, render_content_list_v2, render_latex
 
 _SAMPLES = Path(__file__).parents[1] / "fixtures/native_documents"
 
@@ -128,6 +128,26 @@ def test_native_analysis(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ext: s
     with pytest.raises(InvalidRequestError) as exc:
         parse(source, page_range="1")
     assert exc.value.code == "page_range_invalid"
+
+
+def test_tex_exports_use_converted_formulas(tmp_path: Path) -> None:
+    """Flash 解析后只存转换结果，旧 JSON 中的原式记录也不能覆盖导出内容。"""
+    source = tmp_path / "paper.tex"
+    display = r"\begin{multline}a+b\\+c=d\label{eq:sum}\end{multline}"
+    source.write_text(r"\newcommand{\vx}{\mathbf{x}}$\vx$" + display, encoding="utf-8")
+    result = parse(source, tier="flash")
+    portable = r"\begin{equation}\begin{gathered}a+b\\+c=d \end{gathered}\end{equation}"
+    assert "docvortex_tex" not in result.to_dict()["extensions"]
+    assert "docvortex_tex" not in result.structured_content()["extensions"]
+    assert result.pages[0].blocks[0].content[0].content == r"\mathbf{x}"
+    assert result.pages[0].blocks[1].content == portable
+    assert portable in result.markdown()
+    middle = ParseResult.from_json(result.to_json()).middle_json
+    middle.extensions["docvortex_tex"] = {
+        "originals": [{"page_idx": 0, "block_index": 1, "formula_index": 0, "latex": display}]
+    }
+    exported = render_latex(middle)
+    assert r"\mathbf{x}" in exported and portable in exported and r"\label{eq:sum}" not in exported
 
 
 @pytest.mark.parametrize("ext", ["doc", "docx"])
