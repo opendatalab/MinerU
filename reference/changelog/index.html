@@ -1388,6 +1388,17 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#457" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        4.5.7
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#456" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2567,6 +2578,17 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#457" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        4.5.7
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#456" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3719,6 +3741,17 @@
 
 <div><h1 id="changelog">Changelog<a class="headerlink" href="#changelog" title="Permanent link">¶</a></h1>
 <p>This document records the release history of MinerU, including major capability changes, compatibility updates, and notable fixes.</p>
+<h2 id="457">4.5.7<a class="headerlink" href="#457" title="Permanent link">¶</a></h2>
+<p>Convert modern WPS Office documents, single-file Apple iWork documents and LaTeX source directly to Markdown and structured data without first creating a PDF.</p>
+<ul>
+<li><strong>New inputs.</strong> Flash reads unencrypted WPS Writer, Spreadsheets and Presentation files (<code>.wps</code>, <code>.et</code>, <code>.dps</code>) compatible with Microsoft Office, along with modern, unencrypted Pages, Numbers and Keynote files saved as single documents. LaTeX input accepts one UTF-8 file (<code>.tex</code> or <code>.latex</code>) up to 8 MiB. MinerU does not run TeX or load external files. <a href="../../usage/tiers/#native-document-inputs">Input requirements</a></li>
+<li><strong>Comments and notes.</strong> Links in Word text take you to comments and replies at the end of the page. Keynote parsing skips hidden slides and keeps presenter notes. <strong>Review exports before sharing. They include comment authors, resolved comments and presenter notes by default.</strong> For Word files already in Doclib, run <code>mineru parse report.docx --force</code> to refresh comments and the search index.</li>
+<li><strong>Scans and multilingual PDFs.</strong> Improved page correction and local crops for text and formulas, reducing spurious cells along table edges after correction. In text mode, Basic prefers visible PDF text when filling table cells so OCR is less likely to overwrite scripts such as Cyrillic. Fixed the order of right-to-left text fragments and prevented clipped form values from appearing in titles. <a href="https://github.com/opendatalab/MinerU/issues/5982">#5982</a> <a href="https://github.com/opendatalab/MinerU/issues/5990">#5990</a></li>
+<li><strong>WebUI.</strong> Preview WPS Office and iWork files and LaTeX source offline. Table headers stay visible as you scroll through Markdown results. When a table has no marked header, the preview pins the first row and includes any rows needed to keep merged cells intact.</li>
+<li><strong>Doclib and batch parsing.</strong> Fixed relative path lookups, large batch removals and an issue that restored deleted default exclusion rules after a restart. An invalid page range for one file no longer interrupts parsing of other files in the batch.</li>
+</ul>
+<p>This release requires <code>docvortex&gt;=0.11.2,&lt;0.12</code>. If you use the WebUI, upgrade both <code>mineru</code> and <code>mineru-webui</code> to 4.5.7.</p>
+<p><a href="https://github.com/opendatalab/MinerU/compare/mineru-4.5.6-released...mineru-4.5.7-released">Full changes</a></p>
 <h2 id="456">4.5.6<a class="headerlink" href="#456" title="Permanent link">¶</a></h2>
 <p>Locate a figure, table, chart or code block together with its captions and footnotes. Doclib screenshots and structured exports keep the original body bounds.</p>
 <ul>
@@ -4654,7 +4687,7 @@ pip<span class="w"> </span>install<span class="w"> </span>-U<span class="w"> </s
       
     
   
-  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 88964, "forks": 7190, "version": "mineru-4.5.6-released", "updated_at": "2026-12-29T16:46:26Z"}</script>
+  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 88968, "forks": 7190, "version": "mineru-4.5.6-released", "updated_at": "2026-12-29T17:09:07Z"}</script>
   <script src="../../javascripts/repo-stats.js" defer></script>
 
   </body>
