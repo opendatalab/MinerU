@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import re
 import uuid
 from collections.abc import Callable
 from typing import Any, TypeVar
@@ -18,6 +19,59 @@ from ...config import LLMAidedConfig
 ValidatedResult = TypeVar("ValidatedResult")
 
 _MAX_LLM_RETRIES = 3
+_SAFE_ERROR_TOKEN_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+
+
+def _http_status_code(exc: Exception) -> int | None:
+    """只接受整数 HTTP 状态码，排除布尔值和字符串。"""
+    status_code = getattr(exc, "status_code", None)
+    return status_code if type(status_code) is int else None
+
+
+def _is_non_retryable_http_status(status_code: int | None) -> bool:
+    """除超时、冲突和限流外，重复提交相同请求无法修复客户端错误。"""
+    return status_code is not None and 400 <= status_code < 500 and status_code not in {408, 409, 429}
+
+
+def _format_request_error(exc: Exception, *, send_temperature: bool, api_key: str = "") -> str:
+    """只记录状态码和安全标识符，服务端消息仅用于判断是否提示关闭温度参数。"""
+    name = type(exc).__name__
+    status_code = _http_status_code(exc)
+    if status_code is None:
+        return name
+
+    body = getattr(exc, "body", None)
+    error = body if isinstance(body, dict) else {}
+    if isinstance(error.get("error"), dict):
+        error = error["error"]
+
+    def field(key: str) -> str | None:
+        """优先读取结构化错误中的字符串字段，否则回退到 SDK 同名属性。"""
+        value = error.get(key)
+        if not isinstance(value, str):
+            value = getattr(exc, key, None)
+        return value if isinstance(value, str) else None
+
+    code = field("code")
+    raw_param = field("param")
+    details = [f"status={status_code}"]
+    for key, value in (("code", code), ("type", field("type")), ("param", raw_param)):
+        if value is None or value == api_key or not _SAFE_ERROR_TOKEN_RE.fullmatch(value):
+            continue
+        if key == "type" and value in {code, name}:
+            continue
+        details.append(f"{key}={value}")
+    summary = f"{name} ({', '.join(details)})"
+    if status_code == 400 and send_temperature:
+        param = (raw_param or "").strip()
+        if param:
+            temperature_rejected = param.lower() == "temperature"
+        else:
+            raw_message = error.get("message")
+            temperature_rejected = isinstance(raw_message, str) and "temperature" in raw_message.lower()
+        if temperature_rejected:
+            summary += "; hint: set llm_aided.send_temperature=false (or MINERU_LLM_AIDED_SEND_TEMPERATURE=false)"
+    return summary
 
 
 class LLMAidedClient:
@@ -54,8 +108,9 @@ class LLMAidedClient:
         request_params: dict[str, Any] = {
             "model": self._config.model,
             "messages": [{"role": "user", "content": prompt}],
-            "temperature": temperature,
         }
+        if self._config.send_temperature:
+            request_params["temperature"] = temperature
         if self._config.enable_thinking is not None:
             request_params["extra_body"] = {"enable_thinking": self._config.enable_thinking}
 
@@ -93,12 +148,25 @@ class LLMAidedClient:
                     _MAX_LLM_RETRIES,
                 )
             except Exception as exc:
+                status_code = _http_status_code(exc)
+                error_summary = _format_request_error(
+                    exc, send_temperature=self._config.send_temperature, api_key=self._config.api_key
+                )
+                if _is_non_retryable_http_status(status_code):
+                    logger.error(
+                        "LLM {} request failed with non-retryable status on attempt {}/{}: {}; skipping retries",
+                        operation,
+                        attempt,
+                        _MAX_LLM_RETRIES,
+                        error_summary,
+                    )
+                    return None
                 logger.warning(
                     "LLM {} request failed on attempt {}/{}: {}",
                     operation,
                     attempt,
                     _MAX_LLM_RETRIES,
-                    type(exc).__name__,
+                    error_summary,
                 )
 
         logger.error("LLM {} failed after {} attempts", operation, _MAX_LLM_RETRIES)

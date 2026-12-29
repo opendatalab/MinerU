@@ -55,6 +55,29 @@ def test_serial_table_path(monkeypatch: pytest.MonkeyPatch, enabled: bool, count
     pool.assert_not_called()
 
 
+@pytest.mark.parametrize("overlap", [False, True])
+def test_single_table_on_joint_page_skips_unet(overlap: bool) -> None:
+    """单表预取和串行识别都按实际页号选型，单条强横线不会触发 UNet。"""
+    page = np.full((120, 180, 3), 255, np.uint8)
+    page[:, [1, 70, 178]] = 0
+    page[60] = 0
+    assert selection.first_choice(selection.LineMap.prepare(page), 0)[0] == "UNet"
+    table = {"type": "table", "bbox": (0, 0, 180, 120)}
+    lynx, wired = Mock(), Mock()
+    lynx.render.return_value = "<table>L</table>"
+    ctx = SimpleNamespace(
+        enable_table_overlap=overlap,
+        table_ocr_model=Mock(ocr=Mock(return_value=[None])),
+        lynx_table_model=lynx,
+        wired_table_model=wired,
+    )
+    tables._apply_medium_table_recognition(ctx, [[], [table]], [[], []], [page, page], joint_pages=frozenset({1}))
+    assert table["content"] == "<table>L</table>"
+    assert lynx.detect_grid.call_count == int(overlap)
+    lynx.detect.assert_called_once()
+    wired.detect.assert_not_called()
+
+
 def test_table_ocr_init_failure_stops_before_structure(monkeypatch: pytest.MonkeyPatch) -> None:
     """共享 OCR 初始化失败时原样抛出，不进入会再次请求该模型的结构识别。"""
     ctx = Mock(enable_table_overlap=True)
@@ -127,10 +150,12 @@ def test_adjacent_tables_keep_masks_and_document_scope(monkeypatch: pytest.Monke
         *,
         image_boxes: dict,
         prepared: selection.PreparedTable | None,
+        joint: bool,
     ) -> str:
         """首张回填后第二张结构与第三页 OCR 交叠，原子对象只属于第二张。"""
         marker = int(rgb[0, 0, 0])
         assert prepared is None
+        assert joint == (marker == 5)
         assert current_runtime_owner() is owner
         if marker == 0:
             workers.append(threading.current_thread())
@@ -150,7 +175,7 @@ def test_adjacent_tables_keep_masks_and_document_scope(monkeypatch: pytest.Monke
     token = runtime_owner.set(owner)
     try:
         with runtime_document_scope():
-            tables._apply_medium_table_recognition(ctx, pages, formulas, images, detections)
+            tables._apply_medium_table_recognition(ctx, pages, formulas, images, detections, joint_pages=frozenset({2}))
     finally:
         runtime_owner.reset(token)
     assert len(workers) == 1 and not workers[0].is_alive()

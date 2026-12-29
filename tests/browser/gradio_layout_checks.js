@@ -29,6 +29,7 @@ async (page) => {
             if (!layer) return false;
             const bounds = layer.getBoundingClientRect();
             const nodes = [...layer.children];
+            const activeParent = layer.querySelector("[data-visual-parent].expanded");
             if (nodes.length !== expected.length) throw new Error("Layout region count differs from shared collector");
             for (const region of expected) {
                 const key = JSON.stringify([region.page_idx, region.block_index, region.child_path]);
@@ -43,10 +44,14 @@ async (page) => {
                     throw new Error(`Misaligned source region ${key}`);
                 }
                 const label = node.firstElementChild.getBoundingClientRect();
-                if (label.left < bounds.left - 2 || label.right > bounds.right + 2 || label.top < bounds.top - 2) {
+                const expanded = node.classList.contains("expanded");
+                // 整组和主体共用一个序号，外框展开时才把序号从主体移到外框。
+                const hidden = region.visual_parent ? !expanded :
+                    region.type.endsWith("_body") && activeParent?.dataset.blockIndex === node.dataset.blockIndex;
+                if (hidden ? label.width : !label.width) throw new Error(`Missing or duplicate visual label ${key}`);
+                if (!hidden && (label.left < bounds.left - 2 || label.right > bounds.right + 2 || label.top < bounds.top - 2)) {
                     throw new Error(`Label outside page ${key}`);
                 }
-                const expanded = node.classList.contains("expanded");
                 const number = region.index == null
                     ? `${region.block_index + 1}/${region.child_path.map(index => index + 1).join(".")}`
                     : String(region.index + 1);

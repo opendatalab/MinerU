@@ -5,13 +5,16 @@ from __future__ import annotations
 import os
 import shutil
 import time
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 from ...errors import InvalidRequestError
 from ..core.db import DatabaseManager
 from ..rows import CountRow, DocRow, IdRow, WatchTargetRow
 from ..types import FILE_STATUS_DELETED
 from ..utils.path_utils import normalize_doclib_path
+
+if TYPE_CHECKING:
+    import aiosqlite
 
 FORGET_WATCH_ROOT_WARNING = "Path is a configured watch root and may be rediscovered on the next scan."
 FORGET_UNDER_ACTIVE_WATCH_WARNING = "Path is under an active watch and may be rediscovered on the next scan."
@@ -120,36 +123,33 @@ class CleanupService:
         matched_as = await self._forget_matched_as(normalized, file_ids)
         warnings = _forget_warnings(normalized, watches)
 
+        forgotten_files = len(file_ids)
         if not dry_run and file_ids:
-            placeholders = ",".join("?" * len(file_ids))
-            await self.db.execute(
-                f"DELETE FROM fts_filenames WHERE file_id IN ({placeholders})",
-                tuple(file_ids),
-            )
-            await self.db.execute(
-                f"DELETE FROM files WHERE id IN ({placeholders})",
-                tuple(file_ids),
-            )
-            await self.db.commit()
+            where, params = _forget_filter(normalized)
+
+            async def delete_matches(conn: aiosqlite.Connection) -> None:
+                """在同一事务内按路径删除文件名索引和记录，以实际删除行数为准。"""
+                nonlocal forgotten_files
+                await conn.execute(
+                    f"DELETE FROM fts_filenames WHERE file_id IN (SELECT id FROM files WHERE {where})", params
+                )
+                cursor = await conn.execute(f"DELETE FROM files WHERE {where}", params)
+                if cursor.rowcount >= 0:
+                    forgotten_files = cursor.rowcount
+
+            await self.db.execute_atomic([], before=delete_matches)
 
         return {
             "path": normalized,
             "matched_as": matched_as,
-            "forgotten_files": len(file_ids),
+            "forgotten_files": forgotten_files,
             "dry_run": dry_run,
             "warnings": warnings,
         }
 
     async def _forget_file_ids(self, path: str) -> list[int]:
-        prefix = _path_prefix(path)
-        upper = prefix + "\U0010ffff"
-        rows = cast(
-            list[IdRow],
-            await self.db.fetchall(
-                "SELECT id FROM files WHERE path=? OR (path>=? AND path<?) ORDER BY path",
-                (path, prefix, upper),
-            ),
-        )
+        where, params = _forget_filter(path)
+        rows = cast(list[IdRow], await self.db.fetchall(f"SELECT id FROM files WHERE {where} ORDER BY path", params))
         return [row["id"] for row in rows]
 
     async def _forget_matched_as(self, path: str, file_ids: list[int]) -> str:
@@ -205,6 +205,12 @@ def _normalize_path(path: str) -> str:
 
 def _path_prefix(path: str) -> str:
     return path if path.endswith(os.sep) else path + os.sep
+
+
+def _forget_filter(path: str) -> tuple[str, tuple[str, str, str]]:
+    """用固定数量的参数匹配路径本身及其子目录，排除同前缀的兄弟目录。"""
+    prefix = _path_prefix(path)
+    return "path=? OR (path>=? AND path<?)", (path, prefix, prefix + "\U0010ffff")
 
 
 # TODO

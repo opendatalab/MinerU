@@ -6,6 +6,8 @@
         const identity = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), value => value.toString(16).padStart(2, "0")).join("");
         // 文件路径只作为已完成上传的身份，不依据文件名猜测对应关系。
         const key = file => String(file?.path || file?.url || "");
+        // 快速查看的 PDF 只用于浏览，始终独立于原件的转换就绪状态和溯源坐标。
+        const isQuickLookSource = () => /\.(pages|key)$/i.test(state.source);
         const skip = () => ({ __type__: "update" });
         const host = () => document.querySelector(".mineru-pdf-host");
         // 继续使用 Gradio 的同源文件路由，正确编码路径中的特殊字符和代理前缀。
@@ -60,8 +62,18 @@
                 frame.setAttribute("sandbox", "allow-scripts allow-same-origin");
                 frame.src = url.href;
                 state.frame = frame;
+                if (isQuickLookSource()) {
+                    frame.className += " mineru-quicklook-frame";
+                    // 加载失败只移除当前全文预览，恢复 Pages 首页或 Keynote 幻灯片。
+                    frame.addEventListener("mineru-pdf-load-error", () => {
+                        if (state.frame === frame) dispose();
+                    }, { once: true });
+                }
                 host().replaceChildren(frame);
-            } catch (error) { notice(text("pdf_load_failed"), true); }
+            } catch (error) {
+                if (isQuickLookSource()) dispose();
+                else notice(text("pdf_load_failed"), true);
+            }
         };
         // 原生文件组件清空可能是上传开始时的桥接事件，不能撤销刚建立的本地预览。
         const reset = file => {
@@ -122,8 +134,16 @@
             if (operation === "reset") { reset(values[0]); return skip(); }
             if (operation === "prepare") {
                 // 本地选择尚无服务器路径，也要生成匹配空路径的票据以清除旧结果。
-                reset(values[0]);
-                return JSON.stringify({ id: state.sourceId, revision: state.revision, path: key(values[0]) });
+                const [file, keynoteQuickLook] = values;
+                reset(file);
+                // 上传完成即可转换。等待预览回执时先隐藏备用幻灯片，避免同时下载整份演示文稿。
+                if (isQuickLookSource()) {
+                    if (keynoteQuickLook && !state.readyPath && /\.key$/i.test(state.source)) {
+                        notice(window.__mineruI18n.text("office_loading"));
+                    }
+                    state.readyPath = state.source;
+                }
+                return JSON.stringify({ id: state.sourceId, revision: state.revision, path: key(file) });
             }
             if (operation === "prepared") {
                 let receipt;
@@ -133,10 +153,13 @@
                 if (!receipt.path) return "";
                 window.__mineruUpload?.prepared(receipt.error);
                 if (receipt.error) { if (!state.frame) notice(receipt.error, true); return ""; }
-                // 已显示结果时，迟到的上传准备回执只更新就绪状态。
-                if (!state.result && receipt.pdf) {
+                // 已显示的结果 PDF 优先。快速查看可在解析完成后独立就绪。
+                if ((!state.result || isQuickLookSource()) && receipt.pdf) {
                     if (receipt.replace_preview) dispose();
                     mount(receipt.pdf);
+                } else if (isQuickLookSource() && !state.frame) {
+                    // 非 Mac 或快速查看未生成 PDF，撤下加载提示，让原文阅读器接管。
+                    host()?.replaceChildren();
                 }
                 state.readyPath = receipt.path;
                 return receipt.path;

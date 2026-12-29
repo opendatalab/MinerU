@@ -110,11 +110,13 @@ def test_all_tiers_preserve_geometry_to_pdf(
         "parse_mode": parse_mode,
         "page_index_map": [1, 4, 5],
         "source_properties": DocumentProperties(),
+        "source_file_suffix": ".PDF",
     }
     middle, model = (
         asyncio.run(analyze.aio_doc_analyze(_source(), **kwargs)) if asynchronous else analyze.doc_analyze(_source(), **kwargs)
     )
     assert model.extensions["mineru"] == {"tier": tier, "parse_mode": parse_mode}
+    assert middle.extensions["source_file_suffix"] == model.extensions["source_file_suffix"] == "pdf"
     expected_sizes = [(343, 468), (481, 320), (600, 400)]
     expected = [
         {"page_idx": idx, "width_pt": width, "height_pt": height}
@@ -176,6 +178,9 @@ def test_compaction_merges_page_geometry_with_latest_content(tmp_path: Path, cor
         path = Path(parse_batch_json_path(str(tmp_path), sha, "standard", page_range, done_at))
         path.parent.mkdir(parents=True, exist_ok=True)
         cached = json.loads(middle.to_json())
+        if done_at == 2:
+            # 共享缓存混有带文件名来源的批次时，仍应与旧批次合并且不沿用其路径信息。
+            cached["extensions"]["source_file_suffix"] = "pdf"
         if corrected:
             cached["extensions"][SOURCE_TRANSFORMS] = {"0": inverse, "1": inverse} if done_at == 1 else {"2": inverse}
         if done_at == 1:
@@ -188,6 +193,7 @@ def test_compaction_merges_page_geometry_with_latest_content(tmp_path: Path, cor
     loaded = compaction._load_batch_payloads(sha, "standard", rows)
     assert loaded is not None
     pages_by_index, envelope = loaded
+    assert "source_file_suffix" not in envelope["extensions"]
     if corrected:
         assert envelope["extensions"][SOURCE_TRANSFORMS] == {"0": inverse, "2": inverse}
     else:

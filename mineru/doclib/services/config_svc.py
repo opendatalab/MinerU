@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import fnmatch
+import glob
 import hashlib
 import os
 import time
 from typing import cast
 
 from ...errors import InvalidRequestError
+from ...filetypes import has_iwork_suffix
 from ...parser.page_range import normalize_page_range_input
 from ...types import Tier
 from ..config_defaults import CONFIG_DEFAULTS, CONFIG_SOURCE_DEFAULT, CONFIG_SOURCE_OVERRIDE, ConfigSource
@@ -105,6 +107,8 @@ class ConfigService:
             raise InvalidRequestError("invalid_request", f"Watch path must be normalized: {path}", "path")
         if not os.path.isdir(path):
             raise InvalidRequestError("invalid_request", f"Watch path does not exist or is not a directory: {path}", "path")
+        if has_iwork_suffix(path):
+            raise InvalidRequestError("file_type_unsupported", "Save the iWork package as a single file.", "path")
 
         watches = cast(list[WatchTargetRow], await self.db.fetchall("SELECT * FROM watches WHERE enabled=1"))
         for watch in watches:
@@ -273,7 +277,7 @@ class ConfigService:
         table = _rule_table(rule_type)
         matched: list[RuleRow] = []
         for rule in rules:
-            if fnmatch.fnmatch(file_path, rule["pattern"]):
+            if fnmatch.fnmatch(file_path, _expand_home_pattern(rule["pattern"])):
                 matched.append(rule)
                 await self.db.execute(
                     f"UPDATE {table} SET hit_count=hit_count+1, updated_at=? WHERE id=?",
@@ -286,6 +290,13 @@ class ConfigService:
     async def is_path_excluded(self, file_path: str) -> bool:
         matched = await self.match_rules(file_path, RULE_TYPE_EXCLUDE)
         return len(matched) > 0
+
+
+def _expand_home_pattern(pattern: str) -> str:
+    """仅在匹配时展开开头的主目录，并按字面量匹配目录名中的通配符。"""
+    if pattern.startswith("~") and pattern[1:2] in {"/", os.sep}:
+        return glob.escape(normalize_doclib_path("~")) + pattern[1:]
+    return pattern
 
 
 def _rule_table(rule_type: RuleType) -> str:

@@ -62,7 +62,7 @@ ModelJson 仅用于内部解析与后处理，不属于 HTTP 或 SDK 结果。�
 请求包含 PDF/图片且显式提供 tier 时，服务支持该档位就原样使用；不支持则在创建阶段返回 `400 invalid_request`，`error.param="tier"`，整个请求不接单、不分配上传链接，也不自动升档或降档。
 空字符串和未知枚举始终是参数错误，包括纯原生文档请求。
 
-Office、HTML 等已支持的原生文档固定使用 flash，不受请求 tier 影响。纯原生文档批次忽略合法的显式 tier，不要求服务开放该 PDF/图片档位；原生解析是所有正常可用服务的必备能力，不从 `/v1/tiers` 判断。
+OFD、Microsoft Office、WPS Office、OpenDocument、Apple iWork、LaTeX 和网页文档等[原生文档](tiers.md#supported-formats)固定使用 flash，不受请求 tier 影响。纯原生文档批次忽略合法的显式 tier，不要求服务开放该 PDF/图片档位；原生解析是所有正常可用服务的必备能力，不从 `/v1/tiers` 判断。
 例如，部署只对 PDF/图片开放 standard 时：
 
 | 输入 | 请求 tier | 执行结果 |

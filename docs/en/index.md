@@ -12,22 +12,25 @@ hide:
 ![MinerU](../images/MinerU-logo-light.png#only-light){ .mineru-hero__logo width=1056 height=306 }
 ![MinerU](../images/MinerU-logo-dark.png#only-dark){ .mineru-hero__logo width=1056 height=306 }
 
-# Turn complex PDFs, images, and office documents into AI-ready Markdown and structured data { #mineru .mineru-hero__title }
+# Turn complex PDF/OFD files, images, and office documents into AI-ready Markdown and structured data { #mineru .mineru-hero__title }
 
 <p class="mineru-hero__subtitle">Inspect results alongside the source in WebUI, convert files locally in batch, integrate via Python SDK or HTTP API, and power Agent workflows with a searchable document library.</p>
 
 <div class="mineru-hero__formats">
   <span class="mineru-hero__formats-label">Supported Formats</span>
-  <span class="mineru-format-chip mineru-format-chip--primary">PDF</span>
+  <span class="mineru-format-chip mineru-format-chip--primary">PDF/OFD</span>
   <span class="mineru-format-chip mineru-format-chip--primary">Images</span>
   <span class="mineru-format-chip">Word (DOC/DOCX)</span>
-  <span class="mineru-format-chip">PPT (PPT/PPTX)</span>
+  <span class="mineru-format-chip">PowerPoint (PPT/PPTX)</span>
   <span class="mineru-format-chip">Excel (XLS/XLSX)</span>
-  <span class="mineru-format-chip">HTML / MHTML</span>
-  <span class="mineru-format-chip">EPUB</span>
-  <span class="mineru-format-chip">OFD</span>
-  <span class="mineru-format-chip">RTF / ODF</span>
+  <span class="mineru-format-chip">WPS Office (WPS/ET/DPS)</span>
+  <span class="mineru-format-chip">OpenDocument (ODT/ODS/ODP)</span>
+  <span class="mineru-format-chip">Apple iWork</span>
+  <span class="mineru-format-chip">RTF</span>
   <span class="mineru-format-chip">CSV / TSV</span>
+  <span class="mineru-format-chip">LaTeX</span>
+  <span class="mineru-format-chip">EPUB</span>
+  <span class="mineru-format-chip">Web documents</span>
 </div>
 
 <p class="mineru-hero__actions" markdown>
@@ -96,9 +99,9 @@ hide:
 
 -   :material-file-multiple-outline:{ .lg .middle } **Native document formats**
 
-    DocVortex runs local Flash parsing for DOC/DOCX, PPT/PPTX, XLS/XLSX, RTF, ODT/ODS/ODP, EPUB, OFD, HTML/MHTML, CSV/TSV.
+    DocVortex parses Microsoft Office, WPS Office, OpenDocument, Apple iWork, LaTeX, EPUB, and web documents locally without converting them to PDF first.
 
-    :octicons-arrow-right-24: [Convert a native file](quick_start/index.md)
+    :octicons-arrow-right-24: [See supported formats](usage/tiers.md#supported-formats) · [Convert a native file](quick_start/index.md)
 
 -   :material-file-export-outline:{ .lg .middle } **Structured outputs and exports**
 

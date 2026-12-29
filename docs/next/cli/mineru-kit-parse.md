@@ -32,7 +32,9 @@ mineru-kit parse <input...> -o <output> [flags]
 | 多文件 | 一次提交多个文件 |
 | 目录 | 展开目录中的可解析文件 |
 
-当前支持的扩展名包括 PDF、OFD、EPUB、常见图片、CSV/TSV、RTF、DOC/DOCX、PPT/PPTX、XLS/XLSX、ODT/ODS/ODP、HTML/HTM/SHTML、MHTML/MHT。目录输入只展开一层，不递归；只有 PDF 支持 `--pages`，图片及其他非 PDF 输入均整文件解析，显式 `--pages` 返回 `page_range_invalid`。EPUB 页面严格遵循 OPF spine 顺序，并保留作者目录中可解析的内部跳转。
+[支持的输入格式](https://opendatalab.github.io/MinerU/zh/usage/tiers/#supported-formats)包括 PDF/OFD、图片、Microsoft Office（DOC/DOCX、XLS/XLSX、PPT/PPTX）、WPS Office（`.wps`、`.et`、`.dps`）、OpenDocument（ODT/ODS/ODP）、Apple iWork（`.pages`、`.numbers`、`.key`）、RTF、CSV/TSV、LaTeX（`.tex`、`.latex`）、EPUB 和网页文档（HTML/HTM/SHTML、MHTML/MHT）。除 PDF 和图片外，其余格式均按原生文档处理。
+
+目录输入只展开一层，不递归。只有 PDF 支持 `--pages`，图片及其他非 PDF 输入均整文件解析，显式 `--pages` 返回 `page_range_invalid`。EPUB 页面严格遵循 OPF spine 顺序，并保留作者目录中可解析的内部跳转。
 
 HTML/HTM/SHTML 使用静态源码 Flash 解析：固定 `auto` 正文选择、单逻辑页、无 JavaScript/浏览器布局。远程图片只保留
 HTTP(S) URL，解析器不会下载；本地相对图片只能从 HTML 文件所在安全根目录读取。
@@ -120,8 +122,8 @@ local 模式支持：
 
 1. 可以只传 `--tier`
 2. 不传 `--tier` 时，PDF/image 当前默认为 `standard`
-3. 单文件 OFD/EPUB/Office/HTML/MHTML/CSV/TSV 未指定 tier 时归一为 `flash`；显式指定质量 tier 时报错
-4. 多文件或目录输入按批量规则处理，OFD/EPUB/Office/HTML/MHTML/CSV/TSV 即使遇到质量 tier 也归一为 `flash`
+3. 单个原生文档未指定 tier 时归一为 `flash`，显式指定质量 tier 时报错
+4. 多文件或目录输入按批量规则处理，其中的原生文档即使遇到质量 tier 也归一为 `flash`
 5. PDF/image 的 `flash` 只能通过 `--tier flash` 显式指定
 
 ### remote 模式
@@ -140,7 +142,7 @@ remote 模式通过以下参数进入：
 4. remote 模式传了 `--tier` 时：
    - 服务提供该 tier，则按该 tier 解析
    - 服务不提供该 tier，则报错
-5. `mineru-kit parse` 是低层工具特例，允许 remote 模式处理 OFD/EPUB/Office/HTML/MHTML/CSV/TSV 等非 PDF/image 输入；这类输入按批量归一规则使用 `flash` 语义。
+5. `mineru-kit parse` 是低层工具特例，允许 remote 模式处理原生文档，这类输入按批量归一规则使用 `flash` 语义。
 
 ## 6. 参数分组
 
@@ -160,7 +162,7 @@ local 模式的 `ocr-mode`、`disable-image-analysis` 与 `mineru-kit api-server
 目录候选仍按后缀进行非递归、稳定排序的发现；实际准入复用 DocVortex 内容签名和容器识别。不按 `~$` 名称过滤，合法特殊文件名正常处理。本地与远程请求执行相同的输入校验。
 
 - 确认为不支持的内容：批处理中记录路径、原因并跳过；显式单文件报错。
-- 明确的损坏、加密、资源限制、输入缺失或输入权限错误：记录失败，继续其他文件。
+- 文件损坏、加密、超出资源限制、缺失或无读取权限时，记录失败并继续处理其他文件。`--pages` 语法错误会在批次开始前报错。若某个 PDF 没有选中任何有效页，或文件不支持选页，仅将该文件记为 `page_range_invalid` 并继续。
 - 引擎失效、依赖或连接/认证故障、输出写入故障及无法分类的异常：停止后续工作，不把未知异常当成可跳过输入。
 
 结果摘要报告成功、跳过、失败、未处理数量。至少一个成功且没有失败或全局中止时退出 `0`；有失败、中止或没有成功文档时退出 `1`。已完成产物保留。输出映射和同名冲突在执行前确定，不随最终成功数量变化。

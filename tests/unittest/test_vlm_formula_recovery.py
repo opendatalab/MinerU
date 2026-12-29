@@ -13,10 +13,78 @@ from typing import Any
 import pytest
 
 from mineru.backend.analysis.pdf.layout import _convert_vlm_results_to_model_list
-from mineru.model.vlm.formula import recover_repeated_array
+from mineru.model.vlm.formula import move_text_scripts_to_math, recover_repeated_array
 
 _PREFIX = r"\begin{array} { r l } a & = b \\ c & = d"
 _LOOP = _PREFIX + r" \\ & x" + " . " * 70 + " [ " * 70 + " C _" * 60
+
+
+@pytest.mark.parametrize(
+    "source,expected",
+    [
+        (
+            r"\text {Output (\% of 2^{14} counts)} = \frac{80\%}{P_{\text{max.}} - P_{\text{min.}}}",
+            r"{\text{Output (\% of }2^{14}\text{ counts)}} = \frac{80\%}{P_{\text{max.}} - P_{\text{min.}}}",
+        ),
+        (r"\text{2^ {14}}", r"{2^ {14}}"),
+        (r"\text {P_ {\text {max}}^ {2}}", r"{\text{P}_ {\text {max}}^ {2}}"),
+        (r"\text{P_{x_ {1}}}", r"{\text{P}_{x_ {1}}}"),
+        (r"\text{Output (\% of 2^{14} counts)}", r"{\text{Output (\% of }2^{14}\text{ counts)}}"),
+        (r"\text{area in mm^{2}}", r"{\text{area in }\text{mm}^{2}}"),
+        (r"\text{of ^{14}C}", r"{\text{of }{}^{14}\text{C}}"),
+        (r"\text{P_{\text{max}}^{2} + 10^{-3}}", r"{\text{P}_{\text{max}}^{2}\text{ + }10^{-3}}"),
+        (r"\text{P_{x_{1}}}", r"{\text{P}_{x_{1}}}"),
+        (r"\text{\%_{1}}", r"{\text{\%}_{1}}"),
+        (r"x_\text{10^{2}}^{3}", r"x_{10^{2}}^{3}"),
+        (r"\frac\text{2^{14}}{b}", r"\frac{2^{14}}{b}"),
+        (r"a \\\text{10^{2} counts}", r"a \\{10^{2}\text{ counts}}"),
+    ],
+)
+def test_move_text_scripts_to_math(source: str, expected: str) -> None:
+    """仅移动明确的上下标，保留正体、外层参数边界和幂等性。"""
+    assert move_text_scripts_to_math(source) == expected
+    assert move_text_scripts_to_math(expected) == expected
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        r"a \\text{2^{14}}",
+        r"\text{r\'e^{2}}",
+        r"\text{r\^^{2}}",
+        r"\text{r\^{o}le}",
+        r'\text{r\"e^{2}}',
+        r"\text{r\~e^{2}}",
+        r"\text{r\`e^{2}}",
+        r"\text{r\.e^{2}}",
+        r"\text{r\=e^{2}}",
+        r"\text{\alpha e^{2}}",
+        r"\text{a_{\unknown{x}}}",
+        r"\text{$a^{2}$ and b_{1}}",
+        r"\text{\(a^{2}\) and b_{1}}",
+        r"\text{a_b and m^{2}}",
+        r"\text{m^2 and n_{1}}",
+        r"\text{a_{b{c{d}}}}",
+        r"\text{m^{2}",
+        r"\text{" + "a" * 50000 + "^{2}",
+    ],
+)
+def test_ambiguous_text_scripts_are_untouched(source: str) -> None:
+    """转义反斜杠、重音、嵌入数学、复杂或不完整参数不拆分。"""
+    assert move_text_scripts_to_math(source) == source
+
+
+def test_text_scripts_only_repaired_in_vlm_equation_strings() -> None:
+    """数组截断后再修复行间公式，不改预测原文、其他块或非字符串。"""
+    text = r"\text{2^{14}}"
+    blocks = [{"type": kind, "content": text} for kind in ("equation", "text", "table")]
+    blocks.append({"type": "equation", "content": [text]})
+    blocks.append({"type": "equation", "content": _LOOP.replace("a &", text + " &")})
+    result = _convert_vlm_results_to_model_list([blocks])[0]
+    assert result[0]["content"] == r"{2^{14}}"
+    assert result[1:4] == blocks[1:4]
+    assert result[4]["content"] == _PREFIX.replace("a &", r"{2^{14}} &") + r" \end{array}"
+    assert blocks[0]["content"] == text
 
 
 def test_vlm_equation_recovers_only_complete_rows() -> None:

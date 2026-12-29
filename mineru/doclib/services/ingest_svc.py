@@ -14,23 +14,37 @@ from ...filetypes import (
     CSV_EXTENSIONS,
     IMAGE_EXTENSIONS,
     INGESTIBLE_EXTENSIONS,
+    IWORK_EXTENSIONS,
     PAGE_RANGE_PARSE_EXTENSIONS,
     TEXT_EXTENSIONS,
     TIERED_PARSE_EXTENSIONS,
+    WPS_EXTENSIONS,
     file_type_for_extension,
     is_office_temp_lock_file,
+    validate_keynote_file,
 )
-from ...parser.page_range import expand_page_range
+from ...parser.page_range import expand_page_range, format_page_range, parse_page_range_set
 from ...types import Tier
 from ..core.db import DatabaseManager
-from ..parse_server_state import ParseServerHealth
-from ..core.file_io import FileStat, MetadataExtractionError, compute_sha256, extract_metadata, get_file_stat
+from ..core.file_io import (
+    FileStat,
+    MetadataExtractionError,
+    compute_sha256,
+    extract_metadata,
+    get_file_stat,
+    metadata_to_doclib,
+    read_text_file,
+)
 from ..core.fts import FTSManager, truncate_head_tail
-from ..rows import FileRow, Sha256Row, ShortIdRow, WatchTargetRow
+from ..core.parse_artifacts import parse_batch_is_readable
+from ..parse_server_state import ParseServerHealth
+from ..rows import FileRow, ParseBatchRow, Sha256Row, ShortIdRow, WatchTargetRow
 from ..types import (
     FILE_STATUS_ACTIVE,
     FILE_STATUS_DELETED,
     FILE_STATUS_UNREACHABLE,
+    PARSE_STATUS_DONE,
+    PARSE_STATUS_PARSING,
     PARSE_STATUS_PENDING,
     RULE_TYPE_PARSING_RULE,
     WATCH_STATUS_UNREACHABLE,
@@ -44,6 +58,28 @@ if TYPE_CHECKING:
     import aiosqlite
 
     from ..telemetry import TelemetryService
+
+_RETRYABLE_FILE_ERRORS = frozenset({"file_permission_denied", "stat_failed"})
+
+
+def _is_path_missing(path: str) -> bool:
+    """仅确认路径或符号链接目标不存在时返回 True，权限等瞬态错误不当作删除。"""
+    try:
+        os.stat(path)
+        return False
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+
+
+def _is_file_readable(path: str) -> bool:
+    """实际打开文件探测读取权限，避免对仍被占用的文件反复入队。"""
+    try:
+        with open(path, "rb"):
+            return True
+    except OSError:
+        return False
 
 
 def _now_ms() -> int:
@@ -154,6 +190,7 @@ class IngestService:
         config_svc: ConfigService,
         *,
         health: ParseServerHealth,
+        data_dir: str | None = None,
         telemetry_svc: TelemetryService | None = None,
     ) -> None:
         """保存显式数据库、索引、规则配置和可选指标记录依赖。"""
@@ -161,6 +198,7 @@ class IngestService:
         self.db = db
         self.fts = fts
         self.config_svc = config_svc
+        self.data_dir = os.path.expanduser(data_dir) if data_dir is not None else None
         self.telemetry_svc = telemetry_svc
 
     async def refresh_file(
@@ -176,19 +214,34 @@ class IngestService:
         ext = Path(path).suffix.lower().lstrip(".")
         existing = cast(FileRow | None, await self.db.fetchone("SELECT * FROM files WHERE path=?", (path,)))
         if ext not in INGESTIBLE_EXTENSIONS or (ext in IMAGE_EXTENSIONS and not allow_images) or is_office_temp_lock_file(path):
+            if (
+                ext in IMAGE_EXTENSIONS
+                and existing
+                and existing["status"] == FILE_STATUS_ACTIVE
+                and await asyncio.to_thread(_is_path_missing, path)
+            ):
+                return await self._refresh_missing_file(path, existing, watch_id=watch_id)
             return FileRefreshResult(file=_file_info(existing), status="unsupported")
 
         try:
             stat = await get_file_stat(path)
+            if ext in IWORK_EXTENSIONS and await asyncio.to_thread(os.path.isdir, path):
+                return FileRefreshResult(file=None, status="unsupported")
+            if ext == "key":
+                await asyncio.to_thread(validate_keynote_file, path)
+        except InvalidRequestError as exc:
+            if existing is None and exc.code == "file_type_unsupported":
+                return FileRefreshResult(file=None, status="unsupported")
+            return await self._refresh_stat_error(existing, exc.code, exc.message)
         except FileNotFoundError:
-            return await self._refresh_missing_file(path, existing)
+            return await self._refresh_missing_file(path, existing, watch_id=watch_id)
         except PermissionError as exc:
             return await self._refresh_stat_error(existing, "file_permission_denied", str(exc))
         except OSError as exc:
             return await self._refresh_stat_error(existing, "stat_failed", str(exc))
 
         result = await self._refresh_existing_file_with_stat(path, ext, stat, existing, watch_id)
-        if ensure_ingested and result.needs_ingest:
+        if ensure_ingested and result.status != "error" and result.needs_ingest:
             row = await self.ingest_file(path, watch_id=watch_id, allow_images=allow_images)
             return FileRefreshResult(file=_file_info(row), status=result.status)
         return result
@@ -208,6 +261,22 @@ class IngestService:
         if existing and existing["status"] == FILE_STATUS_ACTIVE:
             unchanged = existing["mtime_ms"] == stat.mtime_ms and existing["size_bytes"] == stat.size_bytes
             if unchanged:
+                if existing["sha256"] is None and existing.get("error_code") in _RETRYABLE_FILE_ERRORS:
+                    if not await asyncio.to_thread(_is_file_readable, path):
+                        return FileRefreshResult(
+                            file=_file_info(existing),
+                            status="error",
+                            error_code=existing["error_code"],
+                            error_msg=existing["error_msg"],
+                        )
+                    await self.db.execute(
+                        "UPDATE files SET error_code=NULL, error_msg=NULL, updated_at=? "
+                        "WHERE id=? AND sha256 IS NULL AND error_code=?",
+                        (now, existing["id"], existing["error_code"]),
+                    )
+                    existing = cast(FileRow | None, await self.db.fetchone("SELECT * FROM files WHERE id=?", (existing["id"],)))
+                    if existing is None:
+                        return FileRefreshResult(file=None, status="missing")
                 if watch_id is not None and existing["watch_id"] is None:
                     await self.db.execute(
                         "UPDATE files SET watch_id=?, updated_at=? WHERE id=? AND watch_id IS NULL",
@@ -277,43 +346,55 @@ class IngestService:
             return await self._refresh_existing_file_with_stat(path, ext, stat, existing, watch_id)
         return FileRefreshResult(file=_file_info(row), status="new")
 
-    async def _refresh_missing_file(self, path: str, existing: FileRow | None) -> FileRefreshResult:
+    async def _refresh_missing_file(
+        self, path: str, existing: FileRow | None, *, watch_id: int | None = None
+    ) -> FileRefreshResult:
         """区分已删除路径与不可达的可移动监控目录。"""
         if existing is None:
             return FileRefreshResult(file=None, status="missing")
 
         now = _now_ms()
-        file_status = FILE_STATUS_DELETED
-        deleted_at: int | None = now
-        if existing["status"] != FILE_STATUS_DELETED and await self._is_missing_due_to_unreachable_watch(existing):
-            file_status = FILE_STATUS_UNREACHABLE
-            deleted_at = None
+        unreachable_watch_id = None
+        if existing["status"] != FILE_STATUS_DELETED:
+            unreachable_watch_id = await self._unreachable_removable_watch_id(existing, watch_id=watch_id)
+        file_status = FILE_STATUS_UNREACHABLE if unreachable_watch_id is not None else FILE_STATUS_DELETED
+        deleted_at = None if unreachable_watch_id is not None else now
 
         await self.db.execute(
-            "UPDATE files SET status=?, locked_at=NULL, error_code=NULL, error_msg=NULL, deleted_at=?, updated_at=? WHERE id=?",
-            (file_status, deleted_at, now, existing["id"]),
+            "UPDATE files SET status=?, watch_id=COALESCE(watch_id, ?), locked_at=NULL, "
+            "error_code=NULL, error_msg=NULL, deleted_at=?, updated_at=? WHERE id=?",
+            (file_status, unreachable_watch_id, deleted_at, now, existing["id"]),
         )
         row = cast(FileRow | None, await self.db.fetchone("SELECT * FROM files WHERE id=?", (existing["id"],)))
         refresh_status: FileRefreshStatus = "unreachable" if file_status == FILE_STATUS_UNREACHABLE else "deleted"
         return FileRefreshResult(file=_file_info(row), status=refresh_status)
 
-    async def _is_missing_due_to_unreachable_watch(self, file_row: FileRow) -> bool:
-        """检查缺失路径是否来自暂不可达的可移动目录。"""
-        watch_id = file_row.get("watch_id")
-        if watch_id is None:
-            return False
-        watch = cast(WatchTargetRow | None, await self.db.fetchone("SELECT * FROM watches WHERE id=?", (watch_id,)))
-        if not watch or not watch.get("removable"):
-            return False
+    async def _unreachable_removable_watch_id(self, file_row: FileRow, *, watch_id: int | None = None) -> int | None:
+        """优先检查文件绑定和事件来源，手动入库的文件按目录补找离线设备。"""
+        for candidate_id in (file_row.get("watch_id"), watch_id):
+            if candidate_id is None:
+                continue
+            watch = cast(
+                WatchTargetRow | None,
+                await self.db.fetchone("SELECT * FROM watches WHERE id=? AND removable=1", (candidate_id,)),
+            )
+            if watch is not None:
+                break
+        else:
+            watches = cast(
+                list[WatchTargetRow], await self.db.fetchall("SELECT * FROM watches WHERE enabled=1 AND removable=1")
+            )
+            path = Path(file_row["path"])
+            watch = next((w for w in watches if path.is_relative_to(normalize_doclib_path(w["path"]))), None)
+        if watch is None:
+            return None
         if watch["status"] == WATCH_STATUS_UNREACHABLE:
-            return True
-        try:
-            await get_file_stat(watch["path"])
-        except OSError:
+            return watch["id"]
+        if not await asyncio.to_thread(os.path.exists, watch["path"]):
             if self.config_svc is not None:
-                await self.config_svc.update_watch_status(watch_id, WATCH_STATUS_UNREACHABLE)
-            return True
-        return False
+                await self.config_svc.update_watch_status(watch["id"], WATCH_STATUS_UNREACHABLE)
+            return watch["id"]
+        return None
 
     async def _refresh_stat_error(self, existing: FileRow | None, error_code: str, error_msg: str) -> FileRefreshResult:
         """保留原有权限和 stat 失败状态，并解除文件锁与哈希绑定。"""
@@ -379,105 +460,66 @@ class IngestService:
         if ext not in INGESTIBLE_EXTENSIONS or (ext in IMAGE_EXTENSIONS and not allow_images) or is_office_temp_lock_file(path):
             return None
 
+        # 后台任务与发现文件之间有时间间隔，读取前再核实同名文件仍是演示文稿。
+        if ext == "key":
+            await asyncio.to_thread(validate_keynote_file, path)
         stat = await get_file_stat(path)
         sha256 = await compute_sha256(path)
-        now = _now_ms()
         filename = Path(path).name
+        now = _now_ms()
 
         existing_path = cast(
             FileRow | None,
             await self.db.fetchone("SELECT * FROM files WHERE path=? AND status=?", (path, FILE_STATUS_ACTIVE)),
         )
-        if existing_path and existing_path["sha256"] == sha256:
+        if (
+            existing_path
+            and existing_path["sha256"] == sha256
+            and existing_path["mtime_ms"] == stat.mtime_ms
+            and existing_path["locked_at"] is None
+            and existing_path["error_code"] is None
+            and existing_path["error_msg"] is None
+            and (watch_id is None or watch_id == existing_path["watch_id"])
+        ):
             return existing_path
 
-        # check if same content (sha256) is already tracked by another path
-        existing_sha = cast(FileRow | None, await self.db.fetchone("SELECT * FROM files WHERE sha256=?", (sha256,)))
+        # 已跟踪的同内容副本只绑定路径，不把目标目录的自动解析授权扩展到其他路径。
+        existing_sha = await self.db.fetchone("SELECT * FROM files WHERE sha256=?", (sha256,))
         if existing_sha:
-            # same content, possibly a new or changed path — bind this file row
-            # to the existing doc without duplicating docs/parses.
-            if existing_path:
-                await self.db.execute(
-                    "UPDATE files SET filename=?, ext=?, size_bytes=?, mtime_ms=?, "
-                    "sha256=?, watch_id=COALESCE(?, watch_id), locked_at=NULL, error_code=NULL, error_msg=NULL, updated_at=? "
-                    "WHERE id=?",
-                    (
-                        filename,
-                        ext,
-                        stat.size_bytes,
-                        stat.mtime_ms,
-                        sha256,
-                        watch_id,
-                        now,
-                        existing_path["id"],
-                    ),
-                )
-            else:
-                await self.db.execute(
-                    "INSERT INTO files (path, filename, ext, size_bytes, mtime_ms, "
-                    "sha256, watch_id, first_seen_at, updated_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (
-                        path,
-                        filename,
-                        ext,
-                        stat.size_bytes,
-                        stat.mtime_ms,
-                        sha256,
-                        watch_id,
-                        now,
-                        now,
-                    ),
-                )
-            file_row = cast(FileRow | None, await self.db.fetchone("SELECT * FROM files WHERE path=?", (path,)))
+            file_row = cast(
+                FileRow | None,
+                await self.db.fetchone_write(
+                    "INSERT INTO files (path, filename, ext, size_bytes, mtime_ms, sha256, "
+                    "watch_id, first_seen_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                    "ON CONFLICT(path) DO UPDATE SET "
+                    "filename=excluded.filename, ext=excluded.ext, size_bytes=excluded.size_bytes, mtime_ms=excluded.mtime_ms, "
+                    "sha256=excluded.sha256, watch_id=COALESCE(excluded.watch_id, files.watch_id), "
+                    "locked_at=NULL, error_code=NULL, error_msg=NULL, updated_at=excluded.updated_at RETURNING *",
+                    (path, filename, ext, stat.size_bytes, stat.mtime_ms, sha256, watch_id, now, now),
+                ),
+            )
             if file_row:
                 await self.fts.upsert_filename(file_row["id"], Path(path).stem, ext)
-            # the source may have been moved here from another tracked path;
-            # retire stale duplicates whose files no longer exist.
             await self._mark_moved_duplicate_files_deleted(sha256, path)
             return file_row
 
-        # brand new document
-        metadata_error_code = None
-        metadata_error_msg = None
         try:
             metadata = await extract_metadata(path)
-            metadata_error_code = metadata.get("error_code")
-            metadata_error_msg = metadata.get("error_msg")
-        except MetadataExtractionError as exc:
-            metadata_error_code = exc.code
-            metadata_error_msg = str(exc)[:500] or "Failed to extract document metadata"
-            metadata = {
-                "page_count": None,
-                "title": None,
-                "author": None,
-                "subject": None,
-                "keywords": None,
-                "is_image_based": 0,
-            }
         except Exception as exc:
-            metadata_error_code = "open_failed"
-            metadata_error_msg = str(exc)[:500] or "Failed to extract document metadata"
-            metadata = {
-                "page_count": None,
-                "title": None,
-                "author": None,
-                "subject": None,
-                "keywords": None,
-                "is_image_based": 0,
-            }
+            metadata = metadata_to_doclib(None)
+            metadata["error_code"] = exc.code if isinstance(exc, MetadataExtractionError) else "open_failed"
+            metadata["error_msg"] = str(exc)[:500] or "Failed to extract document metadata"
 
         # 无固有分页或元数据暂不可读的结构化格式默认按一页处理。
         page_count = metadata["page_count"]
         if page_count is None:
             if ext in ("doc", "docx", "rtf"):
                 page_count = 1  # reflow docs
-            elif ext in ("ppt", "pptx", "xls", "xlsx"):
+            elif ext in ("ppt", "pptx", "xls", "xlsx") or ext in WPS_EXTENSIONS:
                 page_count = 1  # will be updated by metadata extraction
             elif ext in CSV_EXTENSIONS:
                 page_count = 1
 
-        now = _now_ms()
         await self.db.execute(
             "INSERT OR IGNORE INTO files (path, filename, ext, size_bytes, mtime_ms, "
             "watch_id, first_seen_at, updated_at) "
@@ -506,8 +548,8 @@ class IngestService:
             keywords=metadata["keywords"],
             is_image_based=int(metadata.get("is_image_based") or 0),
             language=metadata.get("language"),
-            error_code=metadata_error_code,
-            error_msg=metadata_error_msg,
+            error_code=metadata.get("error_code"),
+            error_msg=metadata.get("error_msg"),
             first_seen_at=now,
             updated_at=now,
         )
@@ -523,10 +565,11 @@ class IngestService:
 
         if ext in TEXT_EXTENSIONS:
             await self.db.execute(
-                "UPDATE files SET sha256=?, locked_at=NULL, updated_at=? WHERE path=?",
-                (sha256, now, path),
+                "UPDATE files SET sha256=?, watch_id=COALESCE(?, watch_id), locked_at=NULL, "
+                "error_code=NULL, error_msg=NULL, updated_at=? WHERE path=?",
+                (sha256, watch_id, now, path),
             )
-            text = await asyncio.to_thread(Path(path).read_text, encoding="utf-8", errors="replace")
+            text = await read_text_file(path)
             await self.fts.replace(
                 sha256=sha256,
                 tier=None,
@@ -536,16 +579,10 @@ class IngestService:
             )
             return cast(FileRow | None, await self.db.fetchone("SELECT * FROM files WHERE path=?", (path,)))
 
-        # determine tier and page_range for initial parse
         tier: Tier = "flash"
         privacy = "local"
-        initial_page_range = (
-            parse_policy.default_parse_range(page_count)
-            if ext in PAGE_RANGE_PARSE_EXTENSIONS
-            else expand_page_range(None, page_count or 1)
-        )
+        rule_page_range = None
 
-        # check parsing-rules
         matched = await self.config_svc.match_rules(path, RULE_TYPE_PARSING_RULE)
         if matched:
             rule = matched[0]
@@ -554,31 +591,70 @@ class IngestService:
             if ext in TIERED_PARSE_EXTENSIONS:
                 tier = rule_tier or parse_policy.resolve_parsing_rule_default_tier(health=self.health, remote=rule_remote)
                 privacy = "remote" if rule_remote and tier != "flash" else "local"
-            else:
-                tier = "flash"
-                privacy = "local"
-            rule_page_range = rule.get("page_range")
-            if rule_page_range and ext in PAGE_RANGE_PARSE_EXTENSIONS:
-                initial_page_range = expand_page_range(rule_page_range, page_count or 1)
+            if ext in PAGE_RANGE_PARSE_EXTENSIONS:
+                rule_page_range = rule.get("page_range")
 
-        parse_page_range = expand_page_range(initial_page_range, page_count or 1)
         created = False
 
         async def bind_and_enqueue(conn: aiosqlite.Connection) -> None:
             """只有首次绑定哈希的调用负责入队；入队失败时一并回滚绑定，允许后续重试。"""
             nonlocal created
             bound = await conn.execute(
-                "UPDATE files SET sha256=?, locked_at=NULL, updated_at=? WHERE path=? AND sha256 IS NOT ?",
-                (sha256, now, path, sha256),
+                "UPDATE files SET sha256=?, watch_id=COALESCE(?, watch_id), locked_at=NULL, "
+                "error_code=NULL, error_msg=NULL, updated_at=? WHERE path=? AND sha256 IS NOT ?",
+                (sha256, watch_id, now, path, sha256),
             )
-            created = bound.rowcount > 0
-            if not created:
+            if bound.rowcount <= 0:
                 return
+
+            # 冻结分页可能改变页数，只在绑定事务中按当前文档坐标展开规则。
+            async with conn.execute("SELECT page_count FROM docs WHERE sha256=?", (sha256,)) as cursor:
+                doc_row = await cursor.fetchone()
+            doc_page_count = doc_row["page_count"] if doc_row and doc_row["page_count"] is not None else page_count
+            if rule_page_range:
+                try:
+                    enqueue_page_range = expand_page_range(rule_page_range, doc_page_count or 1)
+                except InvalidRequestError:
+                    # 自动规则越界不影响哈希绑定，显式解析仍可独立指定有效页。
+                    return
+            elif ext in PAGE_RANGE_PARSE_EXTENSIONS:
+                enqueue_page_range = parse_policy.default_parse_range(doc_page_count)
+            else:
+                enqueue_page_range = expand_page_range(None, doc_page_count or 1)
+
+            rows = await conn.execute_fetchall(
+                "SELECT page_range, done_at, pagination_plan_sha256, status FROM parses "
+                "WHERE sha256=? AND tier=? AND status IN (?, ?, ?)",
+                (sha256, tier, PARSE_STATUS_PENDING, PARSE_STATUS_PARSING, PARSE_STATUS_DONE),
+            )
+            needed = parse_page_range_set(enqueue_page_range) if rows and ext in PAGE_RANGE_PARSE_EXTENSIONS else None
+            for row in rows:
+                if (
+                    row["status"] == PARSE_STATUS_DONE
+                    and self.data_dir is not None
+                    and not await asyncio.to_thread(
+                        parse_batch_is_readable, self.data_dir, sha256, tier, cast(ParseBatchRow, dict(row))
+                    )
+                ):
+                    continue
+                if needed is None:
+                    return
+                try:
+                    needed.difference_update(parse_page_range_set(row["page_range"]))
+                except InvalidRequestError:
+                    # 无法还原的历史范围不计入覆盖，避免漏排有效页。
+                    continue
+                if not needed:
+                    return
+            if needed is not None:
+                enqueue_page_range = format_page_range(needed)
+
             await conn.execute(
                 "INSERT INTO parses (sha256, tier, page_range, status, privacy, priority, created_at, updated_at) "
                 "VALUES (?, ?, ?, ?, ?, 0, ?, ?)",
-                (sha256, tier, parse_page_range, PARSE_STATUS_PENDING, privacy, now, now),
+                (sha256, tier, enqueue_page_range, PARSE_STATUS_PENDING, privacy, now, now),
             )
+            created = True
 
         await self.db.execute_atomic([], before=bind_and_enqueue)
         if created:
@@ -591,17 +667,13 @@ class IngestService:
         rows = cast(
             list[FileRow],
             await self.db.fetchall(
-                "SELECT id, path FROM files WHERE sha256=? AND status=? AND path<>?",
+                "SELECT * FROM files WHERE sha256=? AND status=? AND path<>?",
                 (sha256, FILE_STATUS_ACTIVE, keep_path),
             ),
         )
-        now = _now_ms()
         for row in rows:
-            if not os.path.exists(row["path"]):
-                await self.db.execute(
-                    "UPDATE files SET status=?, deleted_at=?, updated_at=? WHERE id=?",
-                    (FILE_STATUS_DELETED, now, now, row["id"]),
-                )
+            if await asyncio.to_thread(_is_path_missing, row["path"]):
+                await self._refresh_missing_file(row["path"], row)
 
     async def _record_count(self, metric_name: str, *, value: int = 1, dimensions: dict[str, str] | None = None) -> None:
         """通过显式指标接口记录入库和初始解析计数。"""

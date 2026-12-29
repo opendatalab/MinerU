@@ -205,6 +205,24 @@ def test_materialized_html_and_independent_archives(tmp_path: Path, image_source
         render_download(artifacts.as_state(), "zip")
 
 
+def test_table_headers_are_preview_only_without_outline(tmp_path: Path) -> None:
+    """无章节标题的长 CSV 也能冻结表头，表格结构和 HTML 下载不受影响。"""
+    source = tmp_path / "report.csv"
+    source.write_text("item,count\n" + "".join(f"item-{i},{i}\n" for i in range(60)), encoding="utf-8")
+    middle, _ = doc_analyze(source.read_bytes(), effort="flash", file_suffix="csv")
+    artifacts = persist_parse_result(ParseResult(middle_json=middle), source, output_root=tmp_path, page_range="")
+    base = "http://testserver"
+    frame = BeautifulSoup(render_html_preview(artifacts, public_base_url=base), "html.parser").iframe
+    preview = BeautifulSoup(frame["srcdoc"], "html.parser")
+    download = Path(render_download(artifacts.as_state(), "html", public_base_url=base)).read_text(encoding="utf-8")
+
+    assert not preview.select("[data-mineru-outline]")
+    assert len(preview.select("head script[data-mineru-table-headers]")) == 1
+    assert len(preview.table.find_all("tr")) == 61
+    assert preview.table == BeautifulSoup(download, "html.parser").table
+    assert "mineru-frozen-header" not in download
+
+
 @pytest.mark.parametrize("public_base", ["http://localhost:17866", "https://demo.example.test/mineru"])
 def test_epub_preview_anchors_stay_in_srcdoc_without_changing_download(tmp_path: Path, public_base: str) -> None:
     """EPUB 跨章和返回链接使用预览自身的基准地址，独立 HTML 下载保留普通锚点语义。"""

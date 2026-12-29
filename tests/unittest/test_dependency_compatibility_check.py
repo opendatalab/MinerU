@@ -37,22 +37,13 @@ def test_expected_transformers_conflict(
     assert is_expected_transformers_conflict(transformers_version, platform, package, extra) is expected
 
 
-def test_docvortex_excludes_legacy_windows_runtime() -> None:
-    """排除旧版 Windows 运行时和仍输出 Middle JSON 2.0 的 DocVortex。"""
+def test_docvortex_version_range() -> None:
+    """锁定支持 WPS 输入且按当前公式导出 LaTeX 的 DocVortex 版本范围。"""
     pyproject = Path(__file__).resolve().parents[2] / "pyproject.toml"
     dependencies = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]["dependencies"]
     (docvortex,) = (req for req in map(Requirement, dependencies) if req.name == "docvortex")
     assert docvortex.marker is None
-    assert "0.8.13" not in docvortex.specifier
-    assert "0.9.0" not in docvortex.specifier
-    assert "0.9.1" not in docvortex.specifier
-    assert "0.9.2" not in docvortex.specifier
-    assert "0.9.3" not in docvortex.specifier
-    assert "0.9.4" not in docvortex.specifier
-    assert "0.9.5" not in docvortex.specifier
-    assert "0.9.6" not in docvortex.specifier
-    assert "0.10.0" in docvortex.specifier
-    assert "0.11.0" not in docvortex.specifier
+    assert docvortex.specifier == SpecifierSet(">=0.11.2,<0.12")
 
 
 def test_webgpu_dependency_is_shared_by_all_platforms() -> None:

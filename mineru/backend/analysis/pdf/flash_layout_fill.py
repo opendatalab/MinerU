@@ -36,6 +36,7 @@ from ....types import RAW_FORMULA_NUMBER, BBox, BlockType
 from .constants import CODE_CONTENT_BLOCK_TYPES, LINE_METADATA_BLOCK_TYPES, VLM_LAYOUT_LABEL_MAP
 from .flash_unicode_repair import FlashUnicodeLineCandidate
 from .formulas import optimize_hybrid_formula_number_blocks
+from .text.lines import is_rtl_text_fragment
 from .text.native import _replace_private_use_chars
 
 _ImageLineRepair = Callable[[Sequence[FlashUnicodeLineCandidate]], dict[int, str]]
@@ -237,7 +238,8 @@ def _repair_region_lines(
             if (target_style.start, target_style.end) != (0, len(style.text)):
                 continue
             candidate_styles[index] = matches[0]
-        candidates.append(FlashUnicodeLineCandidate(index, page_index, line.bbox, line.angle, line.text))
+        preserved_text = "".join(char["char"] for char in line.chars if char["char_idx"] not in errors)
+        candidates.append(FlashUnicodeLineCandidate(index, page_index, line.bbox, line.angle, line.text, preserved_text))
     if candidates:
         for index, text in repair_page(candidates).items():
             region, line = owned[index]
@@ -258,7 +260,11 @@ def _repair_region_lines(
 
 
 def _join_row_fragments(fragments: list[PDFTextLine], page_size: tuple[float, float], angle: int, *, code: bool) -> str:
-    """按原生词界拼接同一视觉行，保留源空格并去除合成的中日韩空格。"""
+    """在回正坐标中按阅读方向拼接同一视觉行的片段，保留原生词界。"""
+    if len(fragments) == 1:
+        return fragments[0].text
+    rtl = not code and all(is_rtl_text_fragment(line.text) for line in fragments)
+    fragments.sort(key=lambda line: rotate_bbox(line.bbox, *page_size, angle)[0], reverse=rtl)
     parts = [fragments[0].text]
     for left, right in pairwise(fragments):
         left_end = next(index for index in range(len(left.chars) - 1, -1, -1) if not left.chars[index]["char"].isspace())
@@ -271,7 +277,8 @@ def _join_row_fragments(fragments: list[PDFTextLine], page_size: tuple[float, fl
             left_box = rotate_bbox(tuple(left_char["bbox"].bbox), *page_size, angle)
             right_box = rotate_bbox(tuple(right_char["bbox"].bbox), *page_size, angle)
             glyph_width = min(left_box[2] - left_box[0], right_box[2] - right_box[0])
-            if right_box[0] - left_box[2] > max(0.5, 0.25 * glyph_width):
+            gap = left_box[0] - right_box[2] if rtl else right_box[0] - left_box[2]
+            if gap > max(0.5, 0.25 * glyph_width):
                 separator = " "
         parts.extend((separator if code else (" " if separator else ""), right.text))
     return "".join(parts)
@@ -290,7 +297,6 @@ def _fill_text_region(region: _LayoutRegion, page_size: tuple[float, float]) -> 
         by_row.setdefault(key, []).append(line)
     rows = []
     for fragments in by_row.values():
-        fragments.sort(key=lambda line: rotate_bbox(line.bbox, *page_size, angle)[0])
         bbox = _union_boxes([line.bbox for line in fragments])
         local_bbox = rotate_bbox(bbox, *page_size, angle)
         text = _join_row_fragments(fragments, page_size, angle, code=code)

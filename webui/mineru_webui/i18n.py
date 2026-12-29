@@ -8,11 +8,17 @@ import re
 # 每项依次为英文和简体中文；同时供 Gradio 属性、Python HTML 和前端事件使用。
 MESSAGES: dict[str, tuple[str, str]] = {
     "header_title": ("MinerU 4: Document Extraction", "MinerU 4：文档提取"),
+    # 套件名称中的不换行空格可避免窄屏把 WPS Office 等名称拆到两行。
     "header_subtitle": (
-        "Open-source document extraction for PDF/JPG/PNG, DOC/DOCX, PPT/PPTX, XLS/XLSX, "
-        "RTF, ODT/ODS/ODP, EPUB, HTML/MHTML, OFD, CSV and TSV.",
-        "开源文档提取工具，支持 PDF/JPG/PNG、DOC/DOCX、PPT/PPTX、XLS/XLSX、RTF、ODT/ODS/ODP、"
-        "EPUB、HTML/MHTML、OFD、CSV 和 TSV。",
+        "Convert PDF/OFD files, images, Microsoft\u00a0Office, WPS\u00a0Office, OpenDocument, "
+        "Apple\u00a0iWork, LaTeX, EPUB, and web documents to Markdown and structured JSON.",
+        "将 PDF/OFD、图片、Microsoft\u00a0Office、WPS\u00a0Office、OpenDocument、Apple\u00a0iWork、"
+        "LaTeX、EPUB 和网页文档转为 Markdown 和结构化 JSON。",
+    ),
+    "header_formats": ("All formats", "查看全部格式"),
+    "header_formats_url": (
+        "https://opendatalab.github.io/MinerU/usage/tiers/#supported-formats",
+        "https://opendatalab.github.io/MinerU/zh/usage/tiers/#supported-formats",
     ),
     "header_support_text": (
         "If you find our project helpful, please consider supporting us with a ⭐️!",
@@ -44,6 +50,14 @@ MESSAGES: dict[str, tuple[str, str]] = {
     "upload_progress": ("Upload progress", "上传进度"),
     "uploading": ("Uploading…", "正在上传…"),
     "upload_unsupported": ("Unsupported file type", "不支持此文件类型"),
+    "keynote_only": ("Choose a single-file Keynote presentation (.key).", "请选择单文件格式的 Keynote 演示文稿（.key）。"),
+    "pages_preview_missing": (
+        "This Pages file has no usable first-page preview. You can still convert it.",
+        "此 Pages 文件没有可用的首页预览，仍可转换。",
+    ),
+    "preview_first_page": ("First page", "首页预览"),
+    "tex_source": ("LaTeX source", "LaTeX 源码"),
+    "tex_preview_failed": ("Choose a UTF-8 TeX file up to 8 MiB.", "请选择不超过 8 MiB 的 UTF-8 TeX 源文件。"),
     "preparing_pdf": ("Preparing PDF preview…", "正在准备 PDF 预览…"),
     "tier": ("Parsing tier", "解析等级"),
     "tier_value": ("Parsing tier: {tier}{notice}", "解析等级：{tier}{notice}"),

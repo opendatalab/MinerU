@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from ...errors import InvalidRequestError, NotFoundError
-from ...filetypes import DISCOVERABLE_EXTENSIONS, is_office_temp_lock_file
+from ...filetypes import DISCOVERABLE_EXTENSIONS, has_iwork_suffix, is_iwork_package_member, is_office_temp_lock_file
 from ..core.db import DatabaseManager
 from ..core.file_io import get_file_stat
 from ..rows import PathRow, ScanRow, WatchTargetRow
@@ -278,6 +278,8 @@ class ScanService:
                 await self.config_svc.update_watch_status(watch["id"], WATCH_STATUS_ACTIVE)
 
         if os.path.isdir(path):
+            if has_iwork_suffix(path):
+                raise InvalidRequestError("file_type_unsupported", "Save the iWork package as a single file.", "path")
             await self._scan_directory(path, watch_id=watch_id, apply_excludes=True, counters=counters)
             return counters
 
@@ -298,7 +300,7 @@ class ScanService:
     ) -> None:
         await self._refresh_known_active_files_under(path, watch_id=watch_id, counters=counters)
         for root, dirs, files in os.walk(path):
-            dirs[:] = [d for d in dirs if not d.startswith(".")]
+            dirs[:] = [d for d in dirs if not d.startswith(".") and not has_iwork_suffix(d)]
             for fname in files:
                 filepath = os.path.join(root, fname)
                 counters.files_seen += 1
@@ -358,6 +360,8 @@ class ScanService:
             params = (watch_id, FILE_STATUS_ACTIVE)
         rows = cast(list[PathRow], await self.db.fetchall(sql, params))
         for row in rows:
+            if is_iwork_package_member(row["path"]):
+                continue
             await self._refresh_file(row["path"], watch_id=watch_id, counters=counters)
 
     async def _refresh_file(self, path: str, *, watch_id: int | None, counters: "_ScanCounters") -> FileRefreshResult:

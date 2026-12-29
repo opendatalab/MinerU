@@ -1,6 +1,6 @@
 {
   "versions": {
-    "@exav/viewer": "0.0.3",
+    "@exav/viewer": "0.0.4",
     "@silurus/ooxml": "0.91.2",
     "react": "19.3.1",
     "react-dom": "19.3.1",

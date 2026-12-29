@@ -22,9 +22,10 @@
     // 文件图标只按用途分组，不改变可上传格式；图片仍复用后端提供的扩展名集合。
     const iconByExtension = {
         pdf: "pdf", ofd: "ofd",
-        doc: "document", docx: "document", odt: "document", rtf: "document",
-        xls: "sheet", xlsx: "sheet", ods: "sheet", csv: "sheet", tsv: "sheet",
-        ppt: "slides", pptx: "slides", odp: "slides",
+        doc: "document", docx: "document", odt: "document", rtf: "document", pages: "document",
+        tex: "document", latex: "document",
+        xls: "sheet", xlsx: "sheet", ods: "sheet", csv: "sheet", tsv: "sheet", numbers: "sheet",
+        ppt: "slides", pptx: "slides", odp: "slides", key: "slides",
         html: "web", htm: "web", shtml: "web", mhtml: "web", mht: "web",
         epub: "ebook",
     };
@@ -105,6 +106,10 @@
     };
     // 由公开组件服务函数提供部署地址；复用原生上传路由的登录、大小限制和缓存管理。
     const uploadFile = async (file, current) => {
+        // .key 也可能是密钥。浏览器在传输前排除非 ZIP 文件，服务端再验证 Keynote 容器身份。
+        if (file.name.toLowerCase().endsWith(".key") && await file.slice(0, 4).text() !== "PK\x03\x04") {
+            throw new Error(text("keynote_only"));
+        }
         const context = await server.upload_context();
         if (id !== current) throw new DOMException("Upload cancelled", "AbortError");
         return new Promise((resolve, reject) => {
@@ -251,6 +256,8 @@
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
             "application/vnd.openxmlformats-officedocument.presentationml.presentation": "pptx",
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
+            "application/vnd.apple.pages": "pages", "application/vnd.apple.numbers": "numbers",
+            "application/vnd.apple.keynote": "key", "text/x-tex": "tex", "application/x-latex": "latex",
         };
         const data = event.clipboardData;
         const files = data?.files?.length ? Array.from(data.files) : Array.from(data?.items || []).map(item => item.getAsFile()).filter(Boolean);

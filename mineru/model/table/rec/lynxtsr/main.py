@@ -75,20 +75,30 @@ class LynxTSR:
         """网格可在 OCR 之前计算，文字归格仍使用完整的 OCR 和原子对象标记。"""
         grid, rows, cols = prepared_grid if prepared_grid is not None else self.detect_grid(rgb)
         words = []
-        for i, (points, text, _) in enumerate(tokens):
+        for i, (points, text, confidence) in enumerate(tokens):
             quad = np.asarray(points).reshape(-1, 2)
-            words.append({"bbox": [*quad.min(0), *quad.max(0)], "text": text, "quad": quad, "atomic": i in atomic})
+            words.append(
+                {
+                    "bbox": [*quad.min(0), *quad.max(0)],
+                    "text": text,
+                    "quad": quad,
+                    "atomic": i in atomic,
+                    "confidence": confidence,
+                }
+            )
             if image_boxes and i in image_boxes:
                 words[-1]["image_bbox"] = image_boxes[i]
         return LynxStructure(rows, cols, build_cells(grid, rows, cols, words))
 
-    def render(self, rgb: np.ndarray, structure: LynxStructure) -> str:
+    def render(self, rgb: np.ndarray, structure: LynxStructure, *, ocr_engine: Any = None) -> str:
         """选中后再拆分跨列文字、补读有墨迹空格，并导出带跨度的 HTML。"""
         if not structure.cells:
             return ""
         # 校正仅影响本次文字归属，保留参与模型选择的原始几何与 OCR 框。
         cells = [cell.copy() for cell in structure.cells]
-        refine_cell_text(rgb_to_bgr(rgb), cells, structure.rows, structure.cols, self.ocr_engine)
+        refine_cell_text(
+            rgb_to_bgr(rgb), cells, structure.rows, structure.cols, self.ocr_engine if ocr_engine is None else ocr_engine
+        )
         lines = [[] for _ in structure.rows[:-1]]
         for cell in sorted(cells, key=lambda c: (c["row_nums"].start, c["column_nums"].start)):
             rs, cs = cell["row_nums"], cell["column_nums"]

@@ -12,7 +12,6 @@ from docvortex.image import gray_image
 from loguru import logger
 
 from .....types import BBox
-from ....ocr.image import rgb_to_bgr
 from ....registry import small_model_repo
 from ..cell_ocr import recognize_lines, side_image, text_lines
 from ..cell_symbols import SymbolCell, recover_cell_symbols
@@ -72,6 +71,7 @@ class WiredTableRecognition:
         *,
         atomic_token_indices: frozenset[int] = frozenset(),
         image_boxes: dict[int, BBox] | None = None,
+        ocr_engine: Any = None,
         structure: tuple[np.ndarray, np.ndarray] | None = None,
         **kwargs: Any,
     ) -> WiredTableOutput:
@@ -104,9 +104,10 @@ class WiredTableRecognition:
                 )
             cell_box_det_map, unmatched = match_ocr_cell(ocr_result, polygons, atomic_token_indices=atomic_token_indices)
             # 如果有识别框没有ocr结果，直接进行rec补充
-            cell_box_det_map = self.fill_blank_rec(img, polygons, cell_box_det_map)
-            if unmatched and not atomic_token_indices and self.ocr_engine is not None:
-                self._recover_cross_cell_text(img, polygons, ocr_result, unmatched, cell_box_det_map)
+            engine = self.ocr_engine if ocr_engine is None else ocr_engine
+            cell_box_det_map = self.fill_blank_rec(img, polygons, cell_box_det_map, ocr_engine=engine)
+            if unmatched and not atomic_token_indices and engine is not None:
+                self._recover_cross_cell_text(img, polygons, ocr_result, unmatched, cell_box_det_map, ocr_engine=engine)
             # 转换为中间格式，修正识别框坐标,将物理识别框，逻辑识别框，ocr识别框整合为dict，方便后续处理
             t_rec_ocr_list = self.transform_res(cell_box_det_map, polygons, logi_points)
             if image_boxes:
@@ -152,6 +153,8 @@ class WiredTableRecognition:
         tokens: list[list[Any]],
         unmatched: list[list[Any]],
         cells: dict[int, list[list[Any]]],
+        *,
+        ocr_engine: Any = None,
     ) -> None:
         """漏配框覆盖同一行多个格时，只有逐格结果能拼回整段文字才补入空格。"""
         bounds = polygons[:, [0, 2]].reshape(-1, 4)
@@ -171,7 +174,7 @@ class WiredTableRecognition:
             lines = [list(text_lines(grey, bounds[i], height)) for i in blanks]
             if not lines or any(len(line) != 1 for line in lines):
                 continue
-            results = recognize_lines(image, [line[0] for line in lines], self.ocr_engine)
+            results = recognize_lines(image, [line[0] for line in lines], self.ocr_engine if ocr_engine is None else ocr_engine)
             if not results or not all(s and score >= 0.6 for s, score in results):
                 continue
             extra = {i: [[polygons[i], s, score]] for i, (s, score) in zip(blanks, results, strict=True)}
@@ -238,16 +241,18 @@ class WiredTableRecognition:
         img: np.ndarray,
         sorted_polygons: np.ndarray,
         cell_box_map: Dict[int, List[str]],
+        *,
+        ocr_engine: Any = None,
     ) -> Dict[int, List[Any]]:
         """找到poly对应为空的框，尝试将直接将poly框直接送到识别中"""
-        bgr_img = rgb_to_bgr(img)
+        engine = self.ocr_engine if ocr_engine is None else ocr_engine
         img_crop_info_list = []
-        img_crop_list = []
+        boxes = []
         for i in range(sorted_polygons.shape[0]):
             if cell_box_map.get(i):
                 continue
             box = sorted_polygons[i]
-            if self.ocr_engine is None:
+            if engine is None:
                 logger.warning(f"No OCR engine provided for box {i}: {box}")
                 continue
             # 从img中截取对应的区域
@@ -259,7 +264,7 @@ class WiredTableRecognition:
             if (x2 - x1) / (y2 - y1) > 20 or (y2 - y1) / (x2 - x1) > 20:
                 # logger.warning(f"Box {i} has invalid aspect ratio: {x1, y1, x2, y2}")
                 continue
-            img_crop = bgr_img[int(y1) : int(y2), int(x1) : int(x2)]
+            img_crop = img[int(y1) : int(y2), int(x1) : int(x2)]
 
             # 计算span的对比度，低于0.20的span不进行ocr
             if calculate_contrast(img_crop, img_mode="bgr") <= 0.17:
@@ -267,45 +272,25 @@ class WiredTableRecognition:
                 # logger.debug(f"Box {i} skipped due to low contrast.")
                 continue
 
-            img_crop_list.append(img_crop)
-            img_crop_info_list.append([i, box])
+            boxes.append((x1, y1, x2, y2))
+            img_crop_info_list.append((i, box))
 
-        if len(img_crop_list) > 0:
-            # 进行ocr识别
-            ocr_result = self.ocr_engine.ocr(img_crop_list, det=False)
-            # ocr_result = [[]]
-            # for crop_img in img_crop_list:
-            #     tmp_ocr_result = self.ocr_engine.ocr(crop_img)
-            #     if (
-            #         tmp_ocr_result[0]
-            #         and len(tmp_ocr_result[0]) > 0
-            #         and isinstance(tmp_ocr_result[0], list)
-            #         and len(tmp_ocr_result[0][0]) == 2
-            #     ):
-            #         ocr_result[0].append(tmp_ocr_result[0][0][1])
-            #     else:
-            #         ocr_result[0].append(("", 0.0))
-
-            if not ocr_result or not isinstance(ocr_result, list) or len(ocr_result) == 0:
-                logger.warning("OCR engine returned no results or invalid result for image crops.")
+        if boxes:
+            # 补读与跨格拆分共用已转义的结果，原生引擎需要用整表坐标反查字符。
+            native = hasattr(type(engine), "recognize_boxes")
+            if native:
+                results = recognize_lines(img, boxes, engine)
+            else:
+                raw = engine.ocr([img[y:b, x:r] for x, y, r, b in boxes], det=False)
+                results = [(html.escape(text or ""), score) for text, score in raw[0]] if raw and raw[0] else None
+            if results is None or len(results) != len(boxes):
                 return cell_box_map
-            ocr_res_list = ocr_result[0]
-            if not isinstance(ocr_res_list, list) or len(ocr_res_list) != len(img_crop_list):
-                logger.warning("OCR result list length does not match image crop list length.")
-                return cell_box_map
-            for j, ocr_res in enumerate(ocr_res_list):
-                img_crop_info_list[j].append(ocr_res)
-
-            for i, box, ocr_res in img_crop_info_list:
-                # 处理ocr结果
-                ocr_text, ocr_score = ocr_res
-                # logger.debug(f"OCR result for box {i}: {ocr_text} with score {ocr_score}")
-                if self._should_drop_blank_cell_rec_result(ocr_text, ocr_score):
-                    # logger.warning(f"Low confidence OCR result for box {i}: {ocr_text} with score {ocr_score}")
-                    box = sorted_polygons[i]
+            for (i, box), (text, score) in zip(img_crop_info_list, results, strict=True):
+                # 只对模型补读结果做噪声过滤，原生单字（如数字 1）仍有意义。
+                if not (native and score == 1.0 and text) and self._should_drop_blank_cell_rec_result(text, score):
                     cell_box_map[i] = [[box, "", 0.1]]
-                    continue
-                cell_box_map[i] = [[box, html.escape(ocr_text), ocr_score]]
+                else:
+                    cell_box_map[i] = [[box, text, score]]
 
         return cell_box_map
 
@@ -332,7 +317,10 @@ class UnetTableModel:
         atomic: frozenset[int],
         *,
         image_boxes: dict[int, BBox] | None = None,
+        ocr_engine: Any = None,
     ) -> str:
         """复用已推理的结构做文字归格和空格补读，避免第二次运行 UNet。"""
-        output = self.wired_table_model(rgb, tokens, structure=structure, atomic_token_indices=atomic, image_boxes=image_boxes)
+        output = self.wired_table_model(
+            rgb, tokens, structure=structure, atomic_token_indices=atomic, image_boxes=image_boxes, ocr_engine=ocr_engine
+        )
         return output.pred_html or ""

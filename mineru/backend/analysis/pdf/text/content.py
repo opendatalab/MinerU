@@ -32,13 +32,15 @@ from ..snapshots import (
     get_visible_chars,
     get_visible_chars_with_geometry,
 )
+from .diagnostics import mark_unsupported_ocr, unsupported_scripts
 from .inline_images import record_inline_images
-from .lines import group_spans_to_lines
+from .lines import group_spans_to_lines, is_rtl_text_fragment
 from .models import _AnalyzeLine, _AnalyzeSpan
 from .native import (
     MAX_NATIVE_TEXT_CHARS_PER_PAGE,
     POST_OCR_ANGLE_KEY,
     POST_OCR_FALLBACK_CONTENT_KEY,
+    POST_OCR_PRESERVED_TEXT_KEY,
     SpanBlockMatcher,
     __replace_ligatures,
     __replace_unicode,
@@ -425,6 +427,16 @@ def _apply_window_post_ocr(
 
     for span, ocr_res in zip(need_ocr_spans, ocr_res_list):
         ocr_text, ocr_score = ocr_res
+        preserved_text = span.metadata.get(
+            POST_OCR_PRESERVED_TEXT_KEY,
+            span.metadata.get(POST_OCR_FALLBACK_CONTENT_KEY, ""),
+        )
+        scripts = unsupported_scripts(preserved_text)
+        if scripts:
+            mark_unsupported_ocr()
+            if not scripts.issubset(unsupported_scripts(ocr_text)):
+                _restore_post_ocr_fallback(span)
+                continue
         if ocr_score > OcrConfidence.min_confidence and (
             POST_OCR_FALLBACK_CONTENT_KEY not in span.metadata or ocr_text.strip()
         ):
@@ -504,11 +516,22 @@ def _lines_to_block_content(lines: list[_AnalyzeLine], block_type: str) -> str:
     """将真实行折叠为统一 block content，保留目录/代码换行并处理自然语言跨行连接。"""
     if block_type in CODE_CONTENT_BLOCK_TYPES:
         return _project_code_lines(lines)
-    content_lines = [parts for line in lines if (parts := _line_content_parts(line))]
-    if not content_lines:
+    rendered_lines = []
+    for line in lines:
+        parts = _line_content_parts(line)
+        if not parts:
+            continue
+        # 识别完成后只调整输出次序，保留原始 span 几何顺序和片段内部字符顺序。
+        if (
+            not line.is_vertical
+            and len(parts) > 1
+            and all(kind == ContentType.TEXT and is_rtl_text_fragment(text) for kind, text, _ in parts)
+        ):
+            parts.reverse()
+        rendered_lines.append(" ".join(content for _, content, _ in parts))
+    if not rendered_lines:
         return ""
 
-    rendered_lines = [" ".join(content for _, content, _ in parts) for parts in content_lines]
     if block_type == BlockType.INDEX:
         return "\n".join(rendered_lines).strip()
 

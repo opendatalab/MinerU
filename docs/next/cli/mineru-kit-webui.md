@@ -105,11 +105,11 @@ SDK 的 `MinerUApiParser(poll_timeout_seconds=3600)` 控制客户端等待预算
 
 ## 解析流程
 
-界面一次提交一个文件，支持 `filetypes.PARSEABLE_EXTENSIONS` 中的 PDF、图片、Office/ODF、RTF、HTML、MHTML/MHT、CSV/TSV、EPUB 和 OFD。
+界面一次提交一个文件，[支持的输入格式](https://opendatalab.github.io/MinerU/zh/usage/tiers/#supported-formats)由 `filetypes.PARSEABLE_EXTENSIONS` 决定，包括 PDF/OFD、图片、Microsoft Office、WPS Office、OpenDocument、Apple iWork、RTF、CSV/TSV、LaTeX、EPUB 和网页文档。
 
 解析 tier 使用原生离散滑块选择，上方即时显示当前档位。滑块按 `flash → basic → standard → advanced` 排列，只包含所连接服务发布的 PDF/图片档位。界面与 Tasks 省略 tier 共用 `standard → basic → flash → advanced` 选择规则，仅服务只开放 advanced 时默认选 advanced；仅有一个档位时隐藏滑块，保留固定档位说明。
 
-上传 Office/ODF、RTF、HTML、MHTML/MHT、CSV/TSV、EPUB、OFD 时，显示固定 `flash` 并隐藏滑块，不要求服务在 tiers 中发布 flash。界面记住本会话最后一次未锁定的档位，连续更换这类文件不会覆盖记忆；切回 PDF/图片或清除文件时恢复此前选择。PDF/图片之间切换继续保留当前档位。锁定与恢复同时更新档位标签、页码控件和转换按钮，无需向 Python 发送滑块拖动请求。
+上传 PDF 和图片以外的原生文档时，显示固定 `flash` 并隐藏滑块，不要求服务在 tiers 中发布 flash。界面记住本会话最后一次未锁定的档位，连续更换这类文件不会覆盖记忆；切回 PDF/图片或清除文件时恢复此前选择。PDF/图片之间切换继续保留当前档位。锁定与恢复同时更新档位标签、页码控件和转换按钮，无需向 Python 发送滑块拖动请求。
 
 原生文档不校验隐藏滑块的位置，实际请求固定走原生解析路径；PDF/图片继续校验位置及服务公开的档位。
 
@@ -169,7 +169,19 @@ MinerU 自定义文案跟随浏览器首选语言：中文（包括 `zh-CN`、`z
 
 ## 预览与兼容边界
 
-Office 类文件（DOC/DOCX、PPT/PPTX、XLS/XLSX、RTF、ODT/ODS/ODP）上传后，浏览器从当前 WebUI 读取原文件，使用随包分发的 exav 只读预览，无需将文件链接提供给第三方服务。预览与解析互相独立。Office 原文预览和 Markdown 结果预览均使用 MathJax，以 NewCM 字体将公式渲染为 SVG。特殊符号、图表和嵌入图片可能与原文有差异。
+iWork 和 LaTeX 沿用异步原文预览回执，切换或清除文件后丢弃迟到回执。转换成功或失败都保留原文浏览位置。
+WebUI 通过 DocVortex 识别单文件 iWork 容器。Pages 优先显示可缩放的内嵌首页。macOS 宿主还会在后台用系统“快速查看”生成全文预览，
+按 Quick Look 索引中的阅读顺序合并单页 PDF 并用本地 PDF.js 显示。预览 PDF 随上传租期清理，不参与解析、下载或页码联动。
+分页、表格和图片可能与原文有差异。每个进程最多同时生成两份预览，系统命令超时为 15 秒，最多合并 1,000 页、总计 64 MiB 的 PDF 附件。
+系统不可用、繁忙、超时或无法生成完整预览时保留首页，不影响转换。
+
+Keynote 优先显示封面，打开幻灯片或没有封面时再由浏览器读取原件并使用 exav 近似预览。Numbers 通过 exav 切换表格，同一工作表可能拆成多个标签。
+预览可能缺图、改变版式或显示隐藏幻灯片，不参与解析。Keynote 解析仍跳过隐藏页。
+
+浏览器按 UTF-8 读取单个 `.tex` 或 `.latex` 文件（最多 8 MiB），支持换行和复制，不执行 TeX 或加载外部引用。
+超过 512 KiB 或 10,000 行时使用纯文本预览，避免语法高亮和行号占用大量浏览器资源。
+
+Office 类文件（DOC/DOCX、XLS/XLSX、PPT/PPTX、现代 WPS Office 的 WPS/ET/DPS、RTF、ODT/ODS/ODP）上传后，浏览器从当前 WebUI 读取原文件，使用随包分发的 exav 只读预览，无需将文件链接提供给第三方服务。预览与解析互相独立。Office 原文预览和 Markdown 结果预览均使用 MathJax，以 NewCM 字体将公式渲染为 SVG。特殊符号、图表和嵌入图片可能与原文有差异。
 
 公式引擎、字体、Prism 和 Mermaid 由站点下的 `/_mineru/render/` 路由提供。只有随包分发的公开静态资源允许跨域读取，结果页保留独立沙箱。下载 HTML 保留 DocVortex 的原有外链，上传 HTML/MHTML 的原文也可能引用外部资源。
 

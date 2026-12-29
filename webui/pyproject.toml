@@ -20,6 +20,7 @@ dependencies = [
     "mineru==4.5.6",
     "gradio>=6.32,<7",
     "beautifulsoup4>=4.13.5,<5",
+    "pypdf>=5.6.0; sys_platform == 'darwin'",
     "tinycss2>=1.5.1,<2",
 ]
 

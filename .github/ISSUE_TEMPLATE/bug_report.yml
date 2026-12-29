@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        [Documentation](https://opendatalab.github.io/MinerU/) · [Discussions](https://github.com/opendatalab/MinerU/discussions) · [AI assistant (optional)](https://deepwiki.com/opendatalab/MinerU)
+        [Documentation](https://opendatalab.github.io/MinerU/) · [Contributing Guide](https://github.com/opendatalab/MinerU/blob/master/CONTRIBUTING.md) · [Discussions](https://github.com/opendatalab/MinerU/discussions) · [AI assistant (optional)](https://deepwiki.com/opendatalab/MinerU)
 
   - type: checkboxes
     id: precheck
@@ -14,6 +14,10 @@ body:
       label: Before submitting
       options:
         - label: I searched existing [Issues](https://github.com/opendatalab/MinerU/issues) and [Discussions](https://github.com/opendatalab/MinerU/discussions) and found no matching report.
+          required: true
+        - label: I have attached a reproducible sample file for this issue (original or minimal trimmed/anonymized real sample for parsing/document issues; or complete minimal commands and error output for pure installation/build/non-document issues).
+          required: true
+        - label: If AI or AI agents were used to discover or draft this issue, I have personally reproduced and verified it in a real scenario, and I understand that low-quality AI bulk submissions may be closed without notice and blocked from further submissions.
           required: true
 
   - type: textarea
@@ -30,9 +34,8 @@ body:
   - type: markdown
     attributes:
       value: |
-        For parsing problems, attach the original document and identify the affected pages or regions.
-        A minimal anonymized sample is fine if it still reproduces the problem.
-        For installation/build problems, provide the commands and complete output; no document is needed.
+        **Sample file requirement:** For parsing or document-handling issues, you **must** attach a sample file that reproduces the problem (original document, or a minimal trimmed/anonymized real sample) and identify the affected pages or regions. Issues without reproducible samples may be closed directly.
+        For pure installation/build or document-independent issues, provide the exact minimal commands, configuration, and complete output.
 
   - type: textarea
     id: reproduce

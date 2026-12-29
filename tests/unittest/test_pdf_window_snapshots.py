@@ -70,6 +70,53 @@ def test_native_table_excludes_clipped_overflow_and_orders_wrapped_cell(mode: st
         assert "<td>Plan A</td><td>12,345.78</td>" in table["content"]
 
 
+@pytest.mark.parametrize("effort", ["medium", "high"])
+def test_clipped_form_values_stay_out_of_document_title(effort: str) -> None:
+    """表头上方复用的表单只显示标志，裁掉的数值不能进入标题，表内可见值仍需保留。"""
+    stream = BytesIO()
+    canvas = Canvas(stream, pagesize=(200, 200))
+    canvas.beginForm("banner")
+    canvas.drawString(110, 175, "125 C")
+    canvas.drawString(175, 175, "M")
+    canvas.endForm()
+    canvas.saveState()
+    clip = canvas.beginPath()
+    clip.rect(170, 170, 25, 25)
+    canvas.clipPath(clip, stroke=0, fill=0)
+    canvas.doForm("banner")
+    canvas.restoreState()
+    canvas.drawString(20, 175, "Product")
+    canvas.grid([20, 100, 180], [40, 100, 160])
+    for y, label, value in [(125, "Limit", "125 C"), (65, "Color", "Blue")]:
+        canvas.drawString(28, y, label)
+        canvas.drawString(110, y, value)
+    canvas.save()
+
+    with PDFDocument(stream.getvalue()) as doc, doc.render_page(0, scale=1).pil_image as image:
+        page = doc[0]
+        assert "".join(c["char"] for c in page.get_chars()).count("125 C") == 2
+        cache = snapshots.create_page_snapshot_cache([page], enabled=True)
+        images = [{"img_pil": image, "scale": 1}]
+        title = {"type": BlockType.DOC_TITLE, "bbox": [0.08, 0.05, 0.8, 0.16]}
+        table = {"type": BlockType.TABLE, "bbox": [0.1, 0.2, 0.9, 0.8]}
+        model = [[title, table]]
+        tables._apply_native_txt_table_priority(model, [[]], [page], images, effort=effort, page_snapshots=cache)
+        content._fill_window_block_content_and_lines(
+            images,
+            [page],
+            model,
+            [[]],
+            [[{"bbox": (16, 10, 160, 32), "score": 1.0}]],
+            "txt",
+            effort,
+            set(),
+            MagicMock(),
+            page_snapshots=cache,
+        )
+        assert "".join(part["content"] for part in title["content"]) == "Product"
+        assert "<td>Limit</td><td>125 C</td>" in table["content"]
+
+
 @pytest.mark.parametrize("enabled", [True, False])
 def test_visible_snapshot_fallback_for_unicode_ocr(enabled: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     """紧凑文字不可用时，从可见整页快照读取映射错误，只修复受影响的正文。"""

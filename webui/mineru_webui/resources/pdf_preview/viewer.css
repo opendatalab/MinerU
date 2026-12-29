@@ -51,6 +51,9 @@ button:focus-visible, input:focus-visible, #viewer-container:focus-visible { out
     --trace-strong: color-mix(in srgb, var(--trace-color, #596673) 65%, black);
 }
 .mineru-trace-layer > button { position: absolute; pointer-events: auto; min-width: 0; height: auto; padding: 0; border: 1px solid transparent; border-radius: 2px; background: transparent; cursor: pointer; }
+.mineru-trace-layer > button[data-visual-parent] { z-index: -1; }
+/* 把外移的虚线也纳入命中范围，不改变定位和高亮使用的原始坐标。 */
+.mineru-trace-layer > button[data-visual-parent]::before { content: ""; position: absolute; inset: -4px; }
 .mineru-trace-layer > button:hover, .mineru-trace-layer > button:focus-visible {
     outline: 1px solid var(--trace-strong); outline-offset: 1px;
     background: color-mix(in srgb, var(--trace-color) 5%, transparent);
@@ -65,6 +68,12 @@ button:focus-visible, input:focus-visible, #viewer-container:focus-visible { out
 .mineru-layout-layer.show-all > .mineru-layout-region,
 .mineru-layout-region.selected, .mineru-layout-region.hovered { visibility: visible; }
 .mineru-layout-region.selected, .mineru-layout-region.hovered { border-color: var(--trace-strong); }
+/* 外框用略微外移的虚线，和贴边的主体、图注实线分开，选中后由溯源层描边。 */
+.mineru-layout-region[data-visual-parent] { border: none; }
+.mineru-layout-region[data-visual-parent]:not(.selected, .hovered) {
+    outline: 1px dashed color-mix(in srgb, var(--trace-strong) 70%, transparent);
+    outline-offset: 2px;
+}
 /* 常驻序号使用紧凑透明文字，只有当前交互的完整标签使用贴合文字的浅底。 */
 .mineru-layout-label {
     position: absolute; display: block; width: max-content; padding: 0 1px;

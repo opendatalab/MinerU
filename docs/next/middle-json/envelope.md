@@ -29,6 +29,12 @@ Python 使用 `document.metadata.file_suffix` 和 `document.metadata.producer`�
 
 ## 来源与产品扩展
 
+Model 和 Middle 共用可选的 `extensions.source_file_suffix`，记录原始文件名最后一个扩展名，转为小写并去掉前导点。
+它与解析格式相同时仍写入。例如 `a.PDF` 对应 `pdf` 和 `pdf`，`a.JPG` 对应 `jpg` 和 `pdf`。
+路由、渲染和坐标判断继续使用 `metadata.file_suffix`。裸字节、无后缀输入及旧结果允许缺省来源后缀。
+Tasks 以逻辑文件名为准，WebUI 使用图片转 PDF 之前的文件名。Structured Content 与结果包保留来源后缀。
+DocLib 按内容共享的批次不保存路径后缀。调用 `read_cached_middle_json(path, source_path=...)` 时才从指定原件路径恢复。
+
 `producer` 只表达真实生成来源。加载、渲染、保存不改写，Model 到 Middle 深拷贝
 来源和扩展。没有 MinerU 扩展的 DocVortex 文档可以直接在 MinerU 渲染。
 
@@ -42,6 +48,9 @@ MinerU 校验已存在的自身扩展；DocVortex 不依赖产品枚举，完整
 OCR 页成功执行整页旋转或联合矫正后，块坐标和布局尺寸以矫正页为准。
 可选的 `extensions.mineru_source_transforms` 按原文零基页号的十进制字符串保存
 3 × 3 逆变换矩阵，仅记录已矫正的页。选页时，键与 `PageInfo.page_idx` 同步映射。
+
+局部四角拉平和回取原图仅改变识别输入。OCR 行框在写入前已变换回当前页面，
+块定位和素材沿用页面坐标。局部处理不会新增来源矩阵，调用方无需再对单块做逆变换。
 
 回到原文定位时，将矫正页归一化点 `[x, y, 1]ᵀ` 左乘对应矩阵，再除以第三分量，
 得到原页显示方向的归一化坐标。原 PDF 自带的旋转已计入显示方向。

@@ -133,6 +133,7 @@ llm_aided:
   base_url: https://dashscope.aliyuncs.com/compatible-mode/v1
   model: qwen3.8-flash
   enable_thinking: false
+  send_temperature: true
   max_concurrency: 16
   allow_partial_title_leveling: false
   features:
@@ -152,7 +153,12 @@ llm_aided:
 MinerU VLM 的跨页单元格检测保持关闭。任一功能启用时，`api_key`、`base_url` 和 `model`
 均必须为非空字符串；省略 `enable_thinking` 时不会发送该扩展参数。
 
+默认情况下，标题分级请求发送 `temperature=0.7`，跨页表格单元格续接请求发送 `temperature=0.1`。
+如果模型只接受默认采样设置，可在配置中写入 `send_temperature: false` 或设置环境变量
+`MINERU_LLM_AIDED_SEND_TEMPERATURE=false`，两种请求都会省略 `temperature` 参数。
+
 环境变量可覆盖任意强类型字段，例如 `MINERU_LLM_AIDED_API_KEY`、
+`MINERU_LLM_AIDED_SEND_TEMPERATURE`、
 `MINERU_LLM_AIDED_MAX_CONCURRENCY`、
 `MINERU_LLM_AIDED_ALLOW_PARTIAL_TITLE_LEVELING`、
 `MINERU_LLM_AIDED_FEATURES_TITLE_LEVELING` 和
@@ -401,7 +407,7 @@ mineru config parsing-rules add "*/合同/*" --tier standard --remote
 
 ### 8.3 Exclude
 
-Exclude 使用 glob 模式排除路径。默认 exclude 规则由 DB 初始化写入 `exclude_rules` 表，而不是写死在 config KV 中。
+Exclude 使用 glob 模式排除路径。默认 exclude 规则仅在新建数据库时写入 `exclude_rules` 表，而不是写死在 config KV 中；用户删除后，重启服务不会恢复。
 
 默认规则覆盖：
 

@@ -24,6 +24,23 @@ if __name__ == "__main__":
     assert restored.to_dict() == result.to_dict()
 ```
 
+用 `result.middle_json.extensions.get("source_file_suffix")` 读取原始文件后缀，值为小写且不含点。
+例如 `photo.JPEG` 返回 `jpeg`，`metadata.file_suffix` 则是解析时使用的 `pdf`。
+无后缀文件和旧结果可能没有这个字段。仅用于展示时，可回退到 `result.middle_json.metadata.file_suffix`。
+
+同一个入口也能直接解析 WPS Office、Apple iWork 和 LaTeX 文件。WPS 文件按内容识别为对应的 Office 格式，两个 LaTeX 后缀都对应 `tex`。Word 批注和 Keynote 演讲者备注使用 `page_footnote`。详见[支持的输入格式](tiers.md#supported-formats)。
+
+```python
+from mineru.parser import parse
+
+for path in (
+    "report.wps", "budget.et", "slides.dps",
+    "report.pages", "budget.numbers", "slides.key", "paper.tex",
+):
+    result = parse(path, tier="flash")
+    print(result.middle_json.metadata.file_suffix, result.markdown())
+```
+
 原生文档调用 `parse("report.docx", tier="flash")`；不传 PDF 专用页范围。PDF/图片的高质量解析可使用 `tier="standard"` 或 `tier="advanced"`，需要准备对应运行环境和模型。
 
 异步入口接受同样的解析选项：

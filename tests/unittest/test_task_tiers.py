@@ -288,6 +288,8 @@ def test_mixed_task_tiers_across_deployments(
         )
         async with _deployment(tmp_path, deployment, capabilities) as (client, app, apps, submissions):
             inputs = _mixed_inputs()
+            inputs.append(("chapter.tex", rb"\section{Methods}"))
+            inputs.append(("slides.key", (Path(__file__).parents[1] / "fixtures/native_documents/sample.key").read_bytes()))
             response = await client.post("/v1/tasks", json=_request_body(inputs, options))
             assert response.status_code == 202, response.text
             task = response.json()
@@ -295,23 +297,25 @@ def test_mixed_task_tiers_across_deployments(
             result = await _complete(client, task, inputs)
             assert result["status"] == "completed", result
             assert "tier" not in result
-            assert dict(calls) == {".pdf": expected, ".png": expected, ".html": "flash", ".docx": "flash"}
-            assert [item["parse"]["tier"] for item in result["files"]] == [expected, "flash", "flash", expected]
+            native_suffixes = {".html", ".docx", ".tex", ".key"}
+            assert dict(calls) == {".pdf": expected, ".png": expected, **dict.fromkeys(native_suffixes, "flash")}
+            actual = [item["parse"]["tier"] for item in result["files"]]
+            assert actual == [expected, "flash", "flash", expected, "flash", "flash"]
             for index, item in enumerate(result["files"]):
                 archive = await _archive(client, item)
                 middle = json.loads(archive["middle_json.json"])
                 assert middle["extensions"]["mineru"]["tier"] == item["parse"]["tier"]
                 if index in {1, 2}:
                     assert (b"Mixed task HTML" if index == 1 else b"Mixed task DOCX") in archive["markdown.md"]
-            assert len(submissions) == {"api": 0, "router": 4, "cascade": 8}[deployment]
+            assert len(submissions) == {"api": 0, "router": 6, "cascade": 12}[deployment]
             for host, body in submissions:
-                native = Path(body["files"][0]["file_name"]).suffix in {".html", ".docx"}
+                native = Path(body["files"][0]["file_name"]).suffix in native_suffixes
                 assert body.get("tier") == (None if native else expected)
                 assert host == "inner" or host in ({"native", "quality"} if native else {"quality"})
             for service in apps:
                 if hasattr(service.state, "execution_store"):
                     for execution in service.state.execution_store._executions.values():
-                        native = Path(execution.request.file_name).suffix in {".html", ".docx"}
+                        native = Path(execution.request.file_name).suffix in native_suffixes
                         assert execution.request.tier == ("flash" if native else expected)
 
     asyncio.run(scenario())
@@ -413,9 +417,12 @@ def test_native_only_task_ignores_unavailable_explicit_tier(tmp_path: Path, depl
     """纯原生文档携带未开放的 advanced 时仍按 flash 完成，并保存归一化选项。"""
 
     async def scenario() -> None:
-        """使用真实 HTML 和 DOCX 验证单一 flash 部署的参数作用域。"""
+        """真实原生文档在没有公开 Flash 的部署中也能完成解析。"""
         async with _deployment(tmp_path, deployment, {"native": ("standard",)}) as (client, app, _apps, submissions):
             inputs = _mixed_inputs()[1:3]
+            samples = Path(__file__).parents[1] / "fixtures/native_documents"
+            inputs.extend((p.name, p.read_bytes()) for p in sorted(samples.glob("sample.*")))
+            inputs.append(("paper.latex", rb"\section{Methods} $x^2$"))
             response = await client.post("/v1/tasks", json=_request_body(inputs, {"tier": "advanced"}))
             assert response.status_code == 202, response.text
             task = response.json()
@@ -424,6 +431,12 @@ def test_native_only_task_ignores_unavailable_explicit_tier(tmp_path: Path, depl
             assert result["status"] == "completed", result
             assert all(item["parse"]["tier"] == "flash" for item in result["files"])
             assert all("tier" not in body for _host, body in submissions)
+            for item in result["files"][2:]:
+                archive = await _archive(client, item)
+                metadata = json.loads(archive["middle_json.json"])["metadata"]
+                ext = Path(item["file_name"]).suffix.lstrip(".")
+                assert metadata["file_suffix"] == ("tex" if ext == "latex" else ext)
+                assert archive["markdown.md"].strip()
 
     asyncio.run(scenario())
 
@@ -480,5 +493,21 @@ def test_flash_only_server_parses_real_pdf_without_tier(tmp_path: Path, deployme
             archive = await _archive(client, item)
             assert b"Mixed task PDF" in archive["markdown.md"]
             assert json.loads(archive["middle_json.json"])["extensions"]["mineru"]["tier"] == "flash"
+
+    asyncio.run(scenario())
+
+
+def test_router_rejects_non_keynote_before_forwarding(tmp_path: Path) -> None:
+    """Router 校验已上传文件，密钥字节不应被转发给下游 worker。"""
+
+    async def scenario() -> None:
+        """提交模拟的密钥文件头并确认没有下游建单。"""
+        async with _deployment(tmp_path, "router", {"native": ("standard",)}) as (client, _app, _apps, submissions):
+            inputs = [("server.key", b"-----BEGIN PRIVATE KEY-----")]
+            response = await client.post("/v1/tasks", json=_request_body(inputs, {}))
+            assert response.status_code == 202
+            result = await _complete(client, response.json(), inputs)
+            assert result["files"][0]["error"]["code"] == "file_type_unsupported"
+            assert not submissions
 
     asyncio.run(scenario())

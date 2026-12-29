@@ -12,22 +12,25 @@ hide:
 ![MinerU](../images/MinerU-logo-light.png#only-light){ .mineru-hero__logo width=1056 height=306 }
 ![MinerU](../images/MinerU-logo-dark.png#only-dark){ .mineru-hero__logo width=1056 height=306 }
 
-# 将复杂 PDF、图片与办公文档，精准转化为 AI-Ready Markdown 与结构化数据 { #mineru .mineru-hero__title }
+# 将复杂的 PDF/OFD、图片与办公文档精准转化为 AI-Ready Markdown 与结构化数据 { #mineru .mineru-hero__title }
 
 <p class="mineru-hero__subtitle">支持浏览器原文双向对照核对、本地批量解析、Python SDK / HTTP 服务集成，以及面向 Agent 的文档库检索与精准续读。</p>
 
 <div class="mineru-hero__formats">
   <span class="mineru-hero__formats-label">支持格式</span>
-  <span class="mineru-format-chip mineru-format-chip--primary">PDF</span>
+  <span class="mineru-format-chip mineru-format-chip--primary">PDF/OFD</span>
   <span class="mineru-format-chip mineru-format-chip--primary">图片</span>
   <span class="mineru-format-chip">Word (DOC/DOCX)</span>
-  <span class="mineru-format-chip">PPT (PPT/PPTX)</span>
+  <span class="mineru-format-chip">PowerPoint (PPT/PPTX)</span>
   <span class="mineru-format-chip">Excel (XLS/XLSX)</span>
-  <span class="mineru-format-chip">HTML / MHTML</span>
-  <span class="mineru-format-chip">EPUB</span>
-  <span class="mineru-format-chip">OFD</span>
-  <span class="mineru-format-chip">RTF / ODF</span>
+  <span class="mineru-format-chip">WPS Office (WPS/ET/DPS)</span>
+  <span class="mineru-format-chip">OpenDocument (ODT/ODS/ODP)</span>
+  <span class="mineru-format-chip">Apple iWork</span>
+  <span class="mineru-format-chip">RTF</span>
   <span class="mineru-format-chip">CSV / TSV</span>
+  <span class="mineru-format-chip">LaTeX</span>
+  <span class="mineru-format-chip">EPUB</span>
+  <span class="mineru-format-chip">网页文档</span>
 </div>
 
 <p class="mineru-hero__actions" markdown>
@@ -96,9 +99,9 @@ hide:
 
 -   :material-file-multiple-outline:{ .lg .middle } **多格式原生解析**
 
-    DocVortex 在本地原生解析 DOC/DOCX、PPT/PPTX、XLS/XLSX、RTF、ODT/ODS/ODP、EPUB、OFD、HTML/MHTML、CSV/TSV。
+    通过 DocVortex 在本地直接解析 Microsoft Office、WPS Office、OpenDocument、Apple iWork、LaTeX、EPUB 和网页文档等，无需先转为 PDF。
 
-    :octicons-arrow-right-24: [用 Flash 转换文件](quick_start/index.md)
+    :octicons-arrow-right-24: [查看支持的格式](usage/tiers.md#supported-formats) · [用 Flash 转换文件](quick_start/index.md)
 
 -   :material-file-export-outline:{ .lg .middle } **结构化与多格式导出**
 

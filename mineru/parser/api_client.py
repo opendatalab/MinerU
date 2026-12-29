@@ -35,6 +35,7 @@ import httpx
 from docvortex.assets import validate_image_payload, validate_image_sidecar_path
 from pydantic import ValidationError
 
+from ..filetypes import validate_keynote_file
 from ..task_types import TaskStatus, task_status_url
 from ..tasks.contracts import TaskFileIdentity
 from ..types import PageInfo, Tier, validate_tier
@@ -178,6 +179,8 @@ class MinerUApiParser(DocumentParser):
         """固定本次源文件身份，任何部署都使用相同的清单和默认结果包。"""
         if not path.is_file():
             raise FileNotFoundError(path)
+        if path.suffix.lower() == ".key":
+            validate_keynote_file(path)
         payload: dict[str, Any] = {
             "files": [
                 {
@@ -1048,6 +1051,7 @@ _IMAGE_DATA_URI_SUBTYPES: dict[str, str] = {
     "gif": "gif",
     "webp": "webp",
     "bmp": "bmp",
+    "tif": "tiff",
     "tiff": "tiff",
     "svg": "svg+xml",
 }
@@ -1060,7 +1064,7 @@ def _encode_image_data_uri(image_bytes: bytes, image_path: str) -> str:
     if subtype is None:
         raise _V1APIError("invalid_image_sidecar", f"Unsupported image sidecar extension: {image_path}")
     try:
-        validate_image_payload(image_bytes, ext)
+        validate_image_payload(image_bytes, "tiff" if ext == "tif" else ext)
     except ValueError as exc:
         raise _V1APIError("invalid_image_sidecar", f"Invalid image sidecar {image_path}: {exc}") from exc
     return f"data:image/{subtype};base64,{base64.b64encode(image_bytes).decode('ascii')}"

@@ -12,6 +12,7 @@ from mineru.filetypes import (
     FILE_TYPE_BY_EXTENSION,
     FLASH_ONLY_PARSE_EXTENSIONS,
     HTML_EXTENSIONS,
+    IMAGE_EXTENSIONS,
     INGESTIBLE_EXTENSIONS,
     MIME_TYPE_BY_EXTENSION,
     ODF_EXTENSIONS,
@@ -115,6 +116,18 @@ def test_only_pdf_supports_page_range_parsing() -> None:
     assert is_page_range_parse_extension("sample.pdf")
     assert not is_page_range_parse_extension("sample.png")
     assert not is_page_range_parse_extension("sample.epub")
+
+
+def test_tif_and_tiff_share_image_capabilities(tmp_path: Path) -> None:
+    """两种 TIFF 后缀均可由 Kit 发现，并使用同样的图片类型、档位和 MIME。"""
+    for ext in ("tif", "tiff"):
+        source = tmp_path / f"scan.{ext.upper()}"
+        Image.new("RGB", (8, 8), "white").save(source)
+        assert ext in IMAGE_EXTENSIONS and ext in INGESTIBLE_EXTENSIONS
+        assert FILE_TYPE_BY_EXTENSION[ext] == "image"
+        assert is_tiered_parse_extension(source)
+        assert mime_type_for_extension(source) == "image/tiff"
+    assert {path.suffix for path in expand_input_paths([str(tmp_path)])} == {".TIF", ".TIFF"}
 
 
 def test_image_parser_rejects_explicit_page_range(tmp_path: Path) -> None:
@@ -226,12 +239,11 @@ def test_ofd_is_an_independent_fixed_layout_flash_type() -> None:
 
 def test_additional_text_extensions_are_ingestible_but_not_parseable() -> None:
     """新增文本扩展进入 doclib ingest/扫描，但不进入结构化解析集合。"""
-    for ext in ("mdx", "latex", "adoc", "asciidoc"):
+    for ext in ("mdx", "adoc", "asciidoc"):
         assert ext in TEXT_EXTENSIONS
         assert ext in INGESTIBLE_EXTENSIONS
         assert ext not in PARSEABLE_EXTENSIONS
     assert FILE_TYPE_BY_EXTENSION["mdx"] == "markdown"
-    assert FILE_TYPE_BY_EXTENSION["latex"] == "tex"
     assert FILE_TYPE_BY_EXTENSION["adoc"] == "asciidoc"
     assert FILE_TYPE_BY_EXTENSION["asciidoc"] == "asciidoc"
 

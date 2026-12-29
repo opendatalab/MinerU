@@ -10,7 +10,7 @@ from typing import TypeVar
 
 import aiosqlite
 
-from ...config import SQLiteConfig
+from ...config import SQLiteConfig, ensure_mineru_home_for_path
 from ...errors import ServerBusyError
 from ..config_defaults import CONFIG_DEFAULTS
 
@@ -62,7 +62,10 @@ class DatabaseManager:
 
     async def initialize(self) -> None:
         """Create tables, apply migrations, seed default data.  Idempotent."""
-        os.makedirs(os.path.dirname(self.db_path), exist_ok=True)
+        db_dir = os.path.dirname(self.db_path)
+        if db_dir:
+            ensure_mineru_home_for_path(db_dir)
+            os.makedirs(db_dir, exist_ok=True)
         conn = await self._connect()
         try:
             # WAL 是数据库持久设置，仅在初始化时切换，避免运行期连接重复争抢模式锁。
@@ -72,6 +75,10 @@ class DatabaseManager:
             await conn.execute("BEGIN IMMEDIATE")
             for sql in _CREATE_TABLES_SQL:
                 await conn.execute(sql)
+
+            # 首个版本尚未登记说明是新建数据库，默认排除规则只在此时写入。
+            cursor = await conn.execute("SELECT 1 FROM _migrations WHERE version=1")
+            is_new_database = await cursor.fetchone() is None
 
             # ── migrations ──────────────────────────────────────────
             for version in range(1, SCHEMA_VERSION + 1):
@@ -89,14 +96,14 @@ class DatabaseManager:
             for key, value in CONFIG_DEFAULTS.items():
                 await conn.execute("DELETE FROM config WHERE key=? AND value=?", (key, value))
 
-            now = _now_ms()
-            for name, pattern in DEFAULT_EXCLUDE_RULES:
-                await conn.execute(
-                    "INSERT INTO exclude_rules (name, pattern, priority, created_at, updated_at) "
-                    "SELECT ?, ?, 0, ?, ? "
-                    "WHERE NOT EXISTS (SELECT 1 FROM exclude_rules WHERE pattern=?)",
-                    (name, pattern, now, now, pattern),
-                )
+            # 已有数据库保留用户对默认规则的删除，重启时不重新写入。
+            if is_new_database:
+                now = _now_ms()
+                for name, pattern in DEFAULT_EXCLUDE_RULES:
+                    await conn.execute(
+                        "INSERT INTO exclude_rules (name, pattern, priority, created_at, updated_at) VALUES (?, ?, 0, ?, ?)",
+                        (name, pattern, now, now),
+                    )
 
             await conn.commit()
         except Exception:

@@ -11,10 +11,7 @@ from .types import QUALITY_TIERS, Tier, validate_tier
 
 # Legacy Office binary formats and RTF are natively parsed by DocVortex native Office converters.
 # Unsupported document/e-book/archive-like formats:
-# "key",
 # "mobi",
-# "numbers",
-# "pages",
 # Unsupported mail formats:
 # "eml",
 # "mbox",
@@ -28,7 +25,7 @@ from .types import QUALITY_TIERS, Tier, validate_tier
 
 PDF_EXTENSIONS: frozenset[str] = frozenset({"pdf"})
 
-IMAGE_EXTENSIONS: frozenset[str] = frozenset({"png", "jpg", "jpeg", "webp", "gif", "bmp", "tiff", "jp2"})
+IMAGE_EXTENSIONS: frozenset[str] = frozenset({"png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff", "jp2"})
 
 ODF_EXTENSIONS: frozenset[str] = frozenset({"odt", "ods", "odp"})
 
@@ -36,15 +33,21 @@ EPUB_EXTENSIONS: frozenset[str] = frozenset({"epub"})
 
 OFD_EXTENSIONS: frozenset[str] = frozenset({"ofd"})
 
-OFFICE_EXTENSIONS: frozenset[str] = frozenset({"doc", "docx", "ppt", "pptx", "xls", "xlsx", "rtf"}) | ODF_EXTENSIONS
+WPS_EXTENSIONS: frozenset[str] = frozenset({"wps", "et", "dps"})
+OFFICE_EXTENSIONS: frozenset[str] = (
+    frozenset({"doc", "docx", "ppt", "pptx", "xls", "xlsx", "rtf"}) | ODF_EXTENSIONS | WPS_EXTENSIONS
+)
 
 HTML_EXTENSIONS: frozenset[str] = frozenset({"html", "htm", "shtml"})
 MHTML_EXTENSIONS: frozenset[str] = frozenset({"mhtml", "mht"})
 
 CSV_EXTENSIONS: frozenset[str] = frozenset({"csv", "tsv"})
 
+IWORK_EXTENSIONS: frozenset[str] = frozenset({"pages", "numbers", "key"})
+TEX_EXTENSIONS: frozenset[str] = frozenset({"tex", "latex"})
+
 TEXT_EXTENSIONS: frozenset[str] = frozenset(
-    {"txt", "text", "ftxt", "md", "markdown", "mdx", "rst", "tex", "latex", "adoc", "asciidoc"}
+    {"txt", "text", "ftxt", "md", "markdown", "mdx", "rst", "adoc", "asciidoc"}
 )
 
 TIERED_PARSE_EXTENSIONS: frozenset[str] = PDF_EXTENSIONS | IMAGE_EXTENSIONS
@@ -53,6 +56,7 @@ PAGE_RANGE_PARSE_EXTENSIONS: frozenset[str] = PDF_EXTENSIONS
 
 FLASH_ONLY_PARSE_EXTENSIONS: frozenset[str] = (
     OFFICE_EXTENSIONS | HTML_EXTENSIONS | MHTML_EXTENSIONS | CSV_EXTENSIONS | EPUB_EXTENSIONS | OFD_EXTENSIONS
+    | IWORK_EXTENSIONS | TEX_EXTENSIONS
 )
 
 PARSEABLE_EXTENSIONS: frozenset[str] = TIERED_PARSE_EXTENSIONS | FLASH_ONLY_PARSE_EXTENSIONS
@@ -66,7 +70,7 @@ DISCOVERABLE_EXTENSIONS: frozenset[str] = INGESTIBLE_EXTENSIONS - IMAGE_EXTENSIO
 FILE_TYPE_BY_EXTENSION: dict[str, str] = {
     **dict.fromkeys(PDF_EXTENSIONS, "pdf"),
     **dict.fromkeys(IMAGE_EXTENSIONS, "image"),
-    **{ext: ext for ext in OFFICE_EXTENSIONS},
+    **{ext: ext for ext in OFFICE_EXTENSIONS | IWORK_EXTENSIONS},
     **dict.fromkeys(HTML_EXTENSIONS, "html"),
     **dict.fromkeys(MHTML_EXTENSIONS, "mhtml"),
     "csv": "csv",
@@ -80,8 +84,7 @@ FILE_TYPE_BY_EXTENSION: dict[str, str] = {
     "markdown": "markdown",
     "mdx": "markdown",
     "rst": "rst",
-    "tex": "tex",
-    "latex": "tex",
+    **dict.fromkeys(TEX_EXTENSIONS, "tex"),
     "adoc": "asciidoc",
     "asciidoc": "asciidoc",
 }
@@ -90,12 +93,16 @@ TEXT_FILE_TYPES: frozenset[str] = frozenset(FILE_TYPE_BY_EXTENSION[ext] for ext 
 
 MIME_TYPE_BY_EXTENSION: dict[str, str] = {
     "pdf": "application/pdf",
+    "pages": "application/vnd.apple.pages",
+    "numbers": "application/vnd.apple.numbers",
+    "key": "application/vnd.apple.keynote",
     "doc": "application/msword",
     "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     "ppt": "application/vnd.ms-powerpoint",
     "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
     "xls": "application/vnd.ms-excel",
     "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    **{ext: f"application/wps-office.{ext}" for ext in WPS_EXTENSIONS},
     "rtf": "application/rtf",
     "odt": "application/vnd.oasis.opendocument.text",
     "ods": "application/vnd.oasis.opendocument.spreadsheet",
@@ -117,6 +124,7 @@ MIME_TYPE_BY_EXTENSION: dict[str, str] = {
     "webp": "image/webp",
     "gif": "image/gif",
     "bmp": "image/bmp",
+    "tif": "image/tiff",
     "tiff": "image/tiff",
     "txt": "text/plain",
     "text": "text/plain",
@@ -203,3 +211,25 @@ def batch_effective_parse_tier(tier: Tier, path_or_ext: str | Path) -> Tier:
 def is_office_temp_lock_file(path: str | Path) -> bool:
     file_path = Path(path)
     return file_path.name.startswith("~$") and file_path.suffix.lower().lstrip(".") in OFFICE_EXTENSIONS
+
+
+def has_iwork_suffix(path: str | Path) -> bool:
+    """识别 iWork 候选路径，目录包应整体跳过，单文件仍需验证内容。"""
+    return Path(path).suffix.lower().lstrip(".") in IWORK_EXTENSIONS
+
+
+def is_iwork_package_member(path: str | Path) -> bool:
+    """自动发现和历史补扫时跳过目录包内部文件，显式点名的单文件仍可访问。"""
+    return any(has_iwork_suffix(parent) for parent in Path(path).parents)
+
+
+def validate_keynote_file(path: str | Path) -> None:
+    """在入库或转发 .key 前验证 Keynote 容器身份，避免误收同后缀的密钥。"""
+    from docvortex.document.detection import guess_suffix_by_path
+
+    from .errors import InvalidRequestError
+    from .integrations.docvortex import translate_document_errors
+
+    with translate_document_errors(native_input=True):
+        if guess_suffix_by_path(path) != "key":
+            raise InvalidRequestError("file_type_unsupported", "Expected a single-file Keynote document.", "input")

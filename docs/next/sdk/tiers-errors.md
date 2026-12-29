@@ -5,7 +5,7 @@
 
 ## 默认值按入口区分
 
-| 入口 | PDF／图片 | 原生 Office、HTML/MHTML、CSV/TSV、EPUB、OFD |
+| 入口 | PDF／图片 | [原生文档](https://opendatalab.github.io/MinerU/zh/usage/tiers/#supported-formats)（含 OFD、Microsoft Office、WPS Office、OpenDocument 和 Apple iWork） |
 |---|---|---|
 | Python `parse()` / `MinerUParser` | 默认 standard；tier 必须是合法四档值 | 原生实现记录 flash/txt，合法质量档位不切换原生实现 |
 | `mineru-kit parse` 本地单文件 | 未指定为 standard | 未指定为 flash；显式质量档位报错 |

@@ -85,7 +85,7 @@ let contextGate = null;
 const server = {upload_context: () => contextGate || Promise.resolve(context)};
 const props = {set value(value) { values.push(value); }};
 vm.runInNewContext(`(${script})`, {window, document, crypto, setTimeout, clearTimeout, File, FormData, DOMException,
-    XMLHttpRequest: UploadRequest})({element, props, server, accepted: [".pdf", ".png"], imageExtensions: ["png"]});
+    XMLHttpRequest: UploadRequest})({element, props, server, accepted: [".pdf", ".png", ".key"], imageExtensions: ["png"]});
 // 等待传输地址和文件桥接的异步边界，不依赖模拟上传速度。
 const tick = () => new Promise(resolve => setTimeout(resolve, 10));
 // 从原生文件选择入口提交文件。
@@ -243,6 +243,14 @@ const clear = () => nodes.remove.events.click({preventDefault() {}});
     assert.equal(nodes.stem.textContent, "third-example");
     assert.equal(nodes.finished.hidden, false);
 
+    // 同后缀密钥必须留在浏览器，普通 Keynote 包仍走原有上传通道。
+    const beforeKey = requests.length;
+    await choose(new File(["-----BEGIN PRIVATE KEY-----"], "private.KEY"));
+    assert.equal(requests.length, beforeKey);
+    assert.equal(nodes.status.textContent, "keynote_only");
+    await choose(new File(["PK\x03\x04"], "talk.key"));
+    assert.equal(requests.length, beforeKey + 1);
+    assert.equal(nodes["file-icon"].attributes["data-file-kind"], "slides");
     await choose(new File(["closing"], "closing.pdf"));
     const closing = requests.at(-1);
     windowHandlers.pagehide();

@@ -106,7 +106,8 @@ latexmk -xelatex main.tex
 LaTeX 固定使用共享 planner 的 DEFAULT 连续语义：隐藏页面辅助块、合并跨页续段、续列表和续表，
 不保留空源页或源页面硬分页，`page_footnote` 继续输出。标题、正文和页面脚注 anchor 使用稳定安全的
 document-wide target；Index 与 fragment 链接只跳转到真实目标。普通文字、样式、代码、metadata、
-链接和路径均执行 TeX 转义；MiddleJson 中不含外层定界符的行内/行间 LaTeX 公式按原始内容输出。
+链接和路径均执行 TeX 转义。行内和行间公式直接使用 MiddleJson 中的当前内容。对于 TeX 输入，
+解析阶段只保存转换结果，导出时忽略旧扩展中的原式记录。
 
 解析生成的切图统一使用有损 WebP（`quality=90`、`method=0`）。Tasks 和 WebUI 导出 LaTeX 包时，
 会把这些 WebP 转成 PNG 并更新 TeX 引用。同一任务同时请求 `default` 和 `latex` 时，

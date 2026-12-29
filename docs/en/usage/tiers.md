@@ -13,13 +13,38 @@ When upgrading to 4.5, [download the small models for your backend](model_source
 
 Flash TXT reads a native layout confidence score per page from DocVortex. MinerU runs PP-DocLayoutV4 when the score is below 1 and strictly below `flash.layout_confidence_threshold`. The default is `0.90`. Set `MINERU_FLASH_LAYOUT_CONFIDENCE_THRESHOLD` in the parsing process to override it with a value from 0 to 1. Selected pages use PP regions, types, and reading order filled with native PDF content. Pages with failed inference keep their native layout. Documents with no selected pages and DocVortex versions without confidence scores use native layout throughout.
 
-PDF and images support all four tiers. Office, OpenDocument, RTF, EPUB, OFD, HTML/MHTML, and CSV/TSV use local Flash and whole-document parsing. Pass `tier="flash"` explicitly for these formats in the local Python SDK. MHTML web archives (`.mhtml`, `.mht`) are parsed as whole documents. Plain text is not parsed, but can be indexed and read by the document library.
+## Supported input formats {#supported-formats}
 
-For a saved web page archive:
+PDFs and images support all four tiers. Only PDFs support page ranges. OFD and other native documents use local Flash for whole-document parsing. For those formats, pass `tier="flash"` explicitly in the local Python SDK. The document library can index and read plain text directly without parsing it.
+
+| Document family | File extensions |
+| --- | --- |
+| PDF/OFD | `.pdf`, `.ofd` |
+| Images | `.jpg`, `.jpeg`, `.png`, `.webp`, `.gif`, `.bmp`, `.tif`, `.tiff`, `.jp2` |
+| Word & rich text | `.doc`, `.docx`, `.rtf` |
+| Presentations | `.ppt`, `.pptx` |
+| Spreadsheets | `.xls`, `.xlsx`, `.csv`, `.tsv` |
+| [WPS Office](#native-document-inputs) | `.wps`, `.et`, `.dps` |
+| OpenDocument | `.odt`, `.ods`, `.odp` |
+| [Apple iWork](#native-document-inputs) | `.pages`, `.numbers`, `.key` |
+| [LaTeX source](#native-document-inputs) | `.tex`, `.latex` |
+| E-books | `.epub` |
+| Web documents | `.html`, `.htm`, `.shtml`, `.mhtml`, `.mht` |
+
+Web documents include HTML pages and MHTML web archives. To parse a saved web archive, run the following command.
 
 ```bash
 mineru-kit parse saved-page.mhtml -o saved-page.md --tier flash
 ```
+
+## Native document inputs
+
+- **WPS Office** inputs include modern Writer (`.wps`), Spreadsheets (`.et`), and Presentation (`.dps`) files. Run `mineru-kit parse budget.et -o budget.md --tier flash` without first saving the file as an Excel workbook. Use unencrypted files compatible with Microsoft Office. Early proprietary formats are unsupported. Some WPS-specific objects may be omitted or appear as preview images. Flash selects the reader based on file content. The original extension is stored in `extensions.source_file_suffix`, while `metadata.file_suffix` reports `doc/docx`, `xls/xlsx`, or `ppt/pptx`, respectively.
+- **Apple iWork** accepts modern, unencrypted single files (`.pages`, `.numbers`, `.key`). Save directory packages as single files in iWork first. Pages uses logical pages. Numbers reads stored values and creates a page per visible sheet. Keynote skips hidden slides and retains presenter notes.
+- **LaTeX** accepts a single UTF-8 source file (`.tex` or `.latex`) up to 8 MiB as one logical page. Flash reads sections, math, and simple tables and expands supported math macros without running TeX or loading external files. Formulas and complex structures that cannot be converted reliably may remain as source text. JSON stores only the resulting formulas. LaTeX export uses them directly without restoring removed labels or previous equation environments.
+- **Word comments** appear as superscript links such as `[C1]` in DOC and DOCX text. Follow a link to the comment and replies at the end of that logical page. Anchored paragraphs and headings support return links. DOCX exports use linked notes that cannot be edited as Word comments.
+
+**Check presenter notes and comments before sharing.** Exports include comment text and authors, even for resolved comments. Doclib keeps existing caches. Run `mineru parse report.docx --force` to refresh Word comments and the search index. Existing TeX indexes update on the next successful parse.
 
 ## Default selection
 

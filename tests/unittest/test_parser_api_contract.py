@@ -1,6 +1,7 @@
 from docvortex.schema import Producer
 from mineru.integrations.docvortex import build_metadata
 import asyncio
+import base64
 import importlib
 import inspect
 import json
@@ -16,6 +17,7 @@ import httpx
 import pytest
 from click.testing import CliRunner
 from fastapi.testclient import TestClient
+from PIL import Image
 from pydantic import ValidationError
 from pypdf import PdfWriter
 from test_tasks_sdk import bind_transport, parse, task_snapshot, zip_output
@@ -597,6 +599,19 @@ def test_api_client_constructor_exposes_request_ocr_without_legacy_options() -> 
     assert parameters["ocr_mode"].default is None
     assert "method" not in parameters
     assert "image_analysis" not in parameters
+
+
+def test_api_client_encodes_tif_sidecar(tmp_path: Path) -> None:
+    """短后缀的真实 TIFF 附图应通过内容校验并使用标准 MIME。"""
+    path = tmp_path / "scan.TIF"
+    Image.new("RGB", (8, 8), "white").save(path)
+    payload = path.read_bytes()
+    with patch.object(api_client, "validate_image_payload", wraps=api_client.validate_image_payload) as validate:
+        uri = api_client._encode_image_data_uri(payload, path.name)
+    validate.assert_called_once_with(payload, "tiff")
+    assert uri == "data:image/tiff;base64," + base64.b64encode(payload).decode("ascii")
+    with pytest.raises(api_client._V1APIError, match="Invalid image sidecar"):
+        api_client._encode_image_data_uri(b"invalid", path.name)
 
 
 def test_api_client_accepts_middle_json_current_pages() -> None:

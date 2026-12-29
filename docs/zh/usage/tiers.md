@@ -13,13 +13,38 @@
 
 Flash TXT 读取 DocVortex 提供的逐页版面伪置信度。MinerU 在分数小于 1 且严格小于 `flash.layout_confidence_threshold` 时调用 PP-DocLayoutV4。默认阈值为 `0.90`，可通过解析进程的 `MINERU_FLASH_LAYOUT_CONFIDENCE_THRESHOLD` 覆盖，取值范围为 0–1。命中页采用 PP 的区域、类型和阅读顺序，再回填 PDF 原生内容。推理失败的页保留原生结果。整份文档无命中页，或安装的 DocVortex 未提供分数时，均使用原生版面。
 
-PDF 和图片可选四档。Office、OpenDocument、RTF、EPUB、OFD、HTML/MHTML、CSV/TSV 固定走本地 Flash，整本解析；Python 本地 SDK 调用这些格式时显式传 `tier="flash"`。MHTML 网页归档支持 `.mhtml`、`.mht`，按整份文档解析。纯文本不进入解析，但可由文档库索引和读取。
+## 支持的输入格式 {#supported-formats}
 
-解析保存的网页归档：
+PDF 和图片可选四档，只有 PDF 支持指定页范围。OFD 和其他原生文档固定使用本地 Flash 解析整份文档，在本地 Python SDK 中请显式传入 `tier="flash"`。文档库可直接索引和读取纯文本，无需解析。
+
+| 文档类型 | 文件扩展名 |
+| --- | --- |
+| PDF/OFD | `.pdf`、`.ofd` |
+| 图片 | `.jpg`、`.jpeg`、`.png`、`.webp`、`.gif`、`.bmp`、`.tif`、`.tiff`、`.jp2` |
+| Word 与富文本 | `.doc`、`.docx`、`.rtf` |
+| 演示文稿 | `.ppt`、`.pptx` |
+| 电子表格 | `.xls`、`.xlsx`、`.csv`、`.tsv` |
+| [WPS Office](#native-document-inputs) | `.wps`、`.et`、`.dps` |
+| OpenDocument | `.odt`、`.ods`、`.odp` |
+| [Apple iWork](#native-document-inputs) | `.pages`、`.numbers`、`.key` |
+| [LaTeX 源文件](#native-document-inputs) | `.tex`、`.latex` |
+| 电子书 | `.epub` |
+| 网页文档 | `.html`、`.htm`、`.shtml`、`.mhtml`、`.mht` |
+
+网页文档包括 HTML 网页和 MHTML 网页归档。用以下命令解析保存的网页归档。
 
 ```bash
 mineru-kit parse saved-page.mhtml -o saved-page.md --tier flash
 ```
+
+## 原生文档的输入范围 {#native-document-inputs}
+
+- **WPS Office** 支持现代 WPS 文字（`.wps`）、表格（`.et`）和演示（`.dps`）文件。可直接运行 `mineru-kit parse 预算.et -o 预算.md --tier flash`，无需另存为 Excel 文件。文件须未加密且与 Microsoft Office 兼容。早期私有格式不受支持，部分 WPS 专有对象可能省略或仅保留预览图。Flash 按内容选择解析器，`extensions.source_file_suffix` 保留原始后缀，`metadata.file_suffix` 分别为 `doc/docx`、`xls/xlsx`、`ppt/pptx`。
+- **Apple iWork** 支持未加密的现代单文件文档（`.pages`、`.numbers`、`.key`）。目录包请先在 iWork 中另存为单文件。Pages 按逻辑内容分页，Numbers 按可见工作表分页并读取已保存的值，Keynote 跳过隐藏幻灯片并保留演讲者备注。
+- **LaTeX** 支持不超过 8 MiB 的 UTF-8 单文件源码（`.tex`、`.latex`），每份文件生成一个逻辑页。Flash 读取章节、公式和简单表格，展开支持的数学宏，不运行 TeX 或加载外部文件。无法可靠转换的公式或复杂结构会保留源码。JSON 只保存转换结果，导出 LaTeX 时直接使用当前公式，不还原已移除的标签或改写前的公式环境。
+- **Word 批注** 在 DOC/DOCX 正文中显示为 `[C1]` 等上标链接，点击可查看本页末尾的批注和回复。有锚点的段落和标题支持回跳。导出的 DOCX 将批注保留为链接脚注，无法作为 Word 批注继续编辑。
+
+**分享前请检查演讲者备注和批注。** 导出结果默认包含批注正文、作者姓名和已解决的批注。文档库沿用历史缓存。用 `mineru parse report.docx --force` 更新 Word 批注和搜索索引。已有 TeX 索引在下次成功解析时更新。
 
 ## 默认选择
 

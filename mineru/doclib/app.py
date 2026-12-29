@@ -19,7 +19,16 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from loguru import logger as loguru_logger
 
-from ..config import Config, ConfigSource, LogConfig, LogLevel, _mineru_home, get_config_source, load_doclib_server_config
+from ..config import (
+    Config,
+    ConfigSource,
+    LogConfig,
+    LogLevel,
+    _mineru_home,
+    ensure_mineru_home_for_path,
+    get_config_source,
+    load_doclib_server_config,
+)
 from ..errors import MineruError, error_response, http_status_for
 from ..utils.async_utils import drain_future
 from ..utils.logger import configure_global_log_level
@@ -80,10 +89,14 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         from .telemetry import TelemetryService, TelemetryStore
 
         data_dir = os.path.expanduser(cfg.doclib.data_dir)
+        ensure_mineru_home_for_path(data_dir)
         os.makedirs(data_dir, exist_ok=True)
 
         db_path = os.path.expanduser(cfg.doclib.sqlite.path)
-        os.makedirs(os.path.dirname(db_path), exist_ok=True)
+        db_dir = os.path.dirname(db_path)
+        if db_dir:
+            ensure_mineru_home_for_path(db_dir)
+            os.makedirs(db_dir, exist_ok=True)
         state.db = DatabaseManager(db_path, cfg.doclib.sqlite)
         await state.db.initialize()
         await _assert_required_schema(state.db)
@@ -96,7 +109,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         state.telemetry_svc = TelemetryService(TelemetryStore(state.db))
         await state.telemetry_svc.initialize()
         state.ingest_svc = IngestService(
-            state.db, state.fts, state.config_svc, health=state.health, telemetry_svc=state.telemetry_svc
+            state.db, state.fts, state.config_svc, health=state.health, data_dir=data_dir, telemetry_svc=state.telemetry_svc
         )
         state.parse_queue_svc = ParseQueueService(
             state.db,
@@ -762,6 +775,7 @@ def _setup_logging(log_cfg: LogConfig, *, global_level: LogLevel) -> None:
 def _ensure_log_dir(path: str) -> None:
     log_dir = os.path.dirname(path)
     if log_dir:
+        ensure_mineru_home_for_path(log_dir)
         os.makedirs(log_dir, exist_ok=True)
 
 

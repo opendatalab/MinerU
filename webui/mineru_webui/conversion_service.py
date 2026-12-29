@@ -17,10 +17,12 @@ from mineru.filetypes import (
     FLASH_ONLY_PARSE_EXTENSIONS,
     HTML_EXTENSIONS,
     IMAGE_EXTENSIONS,
+    IWORK_EXTENSIONS,
     MHTML_EXTENSIONS,
     OFFICE_EXTENSIONS,
     PARSEABLE_EXTENSIONS,
     PDF_EXTENSIONS,
+    TEX_EXTENSIONS,
 )
 from mineru.parser.base import ParseResult
 from mineru.types import Tier
@@ -220,6 +222,9 @@ class ConversionService:
                 ocr_mode="ocr" if validated.suffix in PDF_EXTENSIONS and inputs.force_ocr else "auto",
                 status_callback=emit,
             )
+            if prepared and validated.suffix in IMAGE_EXTENSIONS:
+                # 图片上传后实际提交的是分页 PDF，导出时还原用户所选图片的扩展名。
+                result.middle_json.extensions["source_file_suffix"] = validated.suffix
             if prepared and validated.suffix in PDF_EXTENSIONS and prepared.parse_path != prepared.source_path:
                 result.middle_json.metadata.document = await run_sync_output(prepared.read_pdf_properties)
             # 先消费本轮已发出的解析通知，保持阶段和解析耗时的顺序。
@@ -265,8 +270,8 @@ class ConversionService:
 
 
 def _prepare_preview(suffix: str, artifacts: RunArtifacts) -> PreviewPlan:
-    """仅描述结果预览数据，保留已有 Office、OFD、EPUB 和网页源预览。"""
-    if suffix in OFFICE_EXTENSIONS | HTML_EXTENSIONS | MHTML_EXTENSIONS | {"ofd", "epub"}:
+    """保留上传时挂载的原文阅读器，避免转换后丢失浏览位置。"""
+    if suffix in OFFICE_EXTENSIONS | HTML_EXTENSIONS | MHTML_EXTENSIONS | IWORK_EXTENSIONS | TEX_EXTENSIONS | {"ofd", "epub"}:
         return PreviewPlan(preserve_source=True)
     preview_path: Path | None = artifacts.paginated_pdf_path
     if not preview_path.is_file():

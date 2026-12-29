@@ -210,6 +210,7 @@ def test_table_seal_cleanup_is_limited_to_recognition_copies(guard: str) -> None
     vlm, held = tables._split_vlm_input_blocks([blocks])
     with Image.fromarray(page) as image:
         state = SimpleNamespace(
+            images_list=[{"img_pil": image}],
             images_pil_list=[image],
             np_images=[page],
             vl_style_layout_blocks=[blocks],
@@ -1273,6 +1274,7 @@ def test_aio_doc_analyze_runs_sync_entrypoint_in_thread_and_forwards_arguments(
         "source_context": None,
         "vlm_config": None,
         "source_properties": None,
+        "source_file_suffix": None,
     }
     assert observed["thread_id"] != caller_thread_id
 

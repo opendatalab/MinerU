@@ -9,6 +9,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Literal
 
+import pytest
+
 from mineru_webui.conversion import (
     ConversionCancelled,
     ConversionFailure,
@@ -51,9 +53,10 @@ class _ParseClient:
         return result
 
 
-def test_service_returns_materialized_output_without_retaining_parse_result(tmp_path: Path) -> None:
-    """直接转换 CSV，验证实际档位、具名结果和会话缓存均不保留解析树。"""
-    source = tmp_path / "source.csv"
+@pytest.mark.parametrize("suffix", ["csv", "key", "numbers", "pages", "tex", "latex"])
+def test_service_returns_materialized_output_without_retaining_parse_result(tmp_path: Path, suffix: str) -> None:
+    """模拟服务返回，验证原生档位、源预览占位和会话缓存均不保留解析树。"""
+    source = tmp_path / f"source.{suffix}"
     source.write_text("name,value\na,1\n", encoding="utf-8")
     client = _ParseClient()
     run = ConversionRun("direct-conversion")
@@ -78,7 +81,8 @@ def test_service_returns_materialized_output_without_retaining_parse_result(tmp_
         assert output.artifacts.middle_json_path.is_file()
         assert output.artifacts.structured_content_path.read_text(encoding="utf-8") == output.structured_json
         assert output.html
-        assert output.preview.show_ready_placeholder and not output.preview.preserve_source
+        assert output.preview.show_ready_placeholder == (suffix == "csv")
+        assert output.preview.preserve_source == (suffix != "csv")
         assert output.preview.pdf_path is None and output.preview.image_path is None
         assert run.artifacts == output.artifacts.as_state()
         assert run.task is None and run.state.message == STATUS_COMPLETED

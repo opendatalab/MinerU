@@ -530,6 +530,9 @@ def test_public_image_range_uses_prepared_pdf(tmp_path: Path, legacy: bool, monk
             call = client.parse_file.await_args
             assert call.args == (path,) and call.kwargs["page_range"] == expected and call.kwargs["ocr_mode"] == "auto"
             assert host.calls[-1] == ("persist", source.resolve(), tmp_path, expected)
+            saved = json.loads(Path(outputs[6]["middle_json_path"]).read_text(encoding="utf-8"))
+            assert saved["metadata"]["file_suffix"] == "pdf"
+            assert saved["extensions"]["source_file_suffix"] == "png"
             assert (("metadata", str(path)) in host.calls) == legacy
 
     try:

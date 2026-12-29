@@ -21,7 +21,7 @@ Open the address printed in the terminal.
 
 ## Upload and select pages {#upload}
 
-1. Choose or drop a file in the upload area, or use **Paste** for a file or image on your clipboard. You can start reading a local PDF as soon as you select it.
+1. Choose or drop a [supported file](tiers.md#supported-formats) in the upload area, or use **Paste** for a file or image on your clipboard. You can start reading a local PDF as soon as you select it.
 2. For a PDF or image, choose one of the service's available tiers. Native office documents, web pages, and other native formats use Flash and are parsed in full.
 3. To parse consecutive PDF pages, drag the two ends of the page range. Page numbers start at 1 and include both endpoints. All pages are selected initially, up to any `--max-pages` limit set by the deployment. Turning a preview page only changes what you see.
 4. Click **Convert**. MinerU automatically decides whether a PDF needs OCR. To ignore the text layer and recognize the pages again, turn on **Force OCR** before conversion.
@@ -35,7 +35,16 @@ Open the address printed in the terminal.
 
 ## Compare results with the source {#source-tracing}
 
-Preview DOC/DOCX, PPT/PPTX, XLS/XLSX, ODT, ODS, ODP and RTF files, and switch sheets in workbooks. The WebUI includes the Office reader and the assets for Markdown equations, code highlighting and flowcharts. These previews work without a CDN. Complex layouts and symbols in legacy Office files may differ from the original.
+After uploading a single-file iWork document or LaTeX source, preview it on the left. Select **Convert** to compare it with the parsed result on the right.
+
+- **Pages** uses Quick Look when the WebUI server runs on macOS. You can browse and zoom the full document. Pagination, tables and images may differ from the original. Other platforms and failed previews fall back to the embedded first page. You can convert the original even if no preview is available.
+- **Numbers** lets you switch sheets. Tables from the same sheet may appear on separate tabs.
+- **Keynote** uses Quick Look to generate a PDF you can browse and zoom when the WebUI server runs on macOS. On other platforms or if the PDF preview fails, the browser opens the slide viewer, which may show hidden slides. Conversion always reads the original `.key` file and skips hidden slides.
+- **LaTeX** shows the `.tex` or `.latex` source and automatically wraps long lines. Larger files open without highlighting or line numbers. The preview never compiles TeX or loads referenced files.
+
+Before sharing, check for Keynote presenter notes and Word comments, including authors and resolved comments.
+
+Preview DOC/DOCX, PPT/PPTX, XLS/XLSX, [modern WPS Office](tiers.md#native-document-inputs) (WPS/ET/DPS), ODT, ODS, ODP and RTF files, and switch sheets in workbooks. The WebUI includes the Office reader and the assets for Markdown equations, code highlighting and flowcharts. These previews work without a CDN. Complex layouts and symbols in legacy Office files may differ from the original. You can still submit a workbook for parsing if a large sheet exceeds the browser preview limit.
 
 Open the **Markdown** tab to review the formatted result. Use **Contents** to jump to a heading. For PDFs and images, click a region in the source to highlight its parsed content. Click a paragraph, heading, formula, or figure with a source location to return to that region. For a paragraph or table merged across pages, use **Source page** to switch between its source pages.
 

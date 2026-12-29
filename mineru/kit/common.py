@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 from typing import Literal, TypeAlias
 
 from ..errors import InvalidRequestError
-from ..filetypes import PARSEABLE_EXTENSIONS
+from ..filetypes import PARSEABLE_EXTENSIONS, has_iwork_suffix
 from ..parser.base import ParseResult
 from ..parser.writer import FileBasedDataWriter
 from ..types import Tier
@@ -31,7 +31,7 @@ def expand_input_paths(inputs: list[str]) -> list[Path]:
     paths = [Path(raw).expanduser() for raw in inputs]
     expanded: list[Path] = []
     for path in paths:
-        if path.is_dir():
+        if path.is_dir() and not has_iwork_suffix(path):
             for child in sorted(path.iterdir()):
                 if child.suffix.lower() not in PARSEABLE_SUFFIXES:
                     continue

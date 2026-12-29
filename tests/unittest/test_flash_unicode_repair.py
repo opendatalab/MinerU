@@ -8,6 +8,7 @@ from unittest.mock import MagicMock, Mock
 import numpy as np
 import pytest
 from _span_test_utils import inline_text, visible_content
+from docvortex.analyzers.pdf import PDFTextLine
 from docvortex.document.pdf import PDFDocument
 from PIL import Image
 from reportlab.pdfgen.canvas import Canvas
@@ -106,6 +107,65 @@ def test_borrowed_image_padding_and_orientation(angle: int, monkeypatch: pytest.
         assert image.getpixel((0, 0)) == (0, 1, 2)
     model.ocr.assert_called_once()
     render.assert_not_called()
+
+
+@pytest.mark.parametrize("borrowed", [False, True], ids=["docvortex", "borrowed-page"])
+@pytest.mark.parametrize(("recognized", "expected"), [("ABC", {}), ("مرحبا", {5: "مرحبا"})])
+def test_repair_without_preserved_text_protects_arabic(
+    borrowed: bool, recognized: str, expected: dict[int, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """候选未提供完好文字时，两个入口均按整行检查文字系统。"""
+    model, mark = Mock(), Mock()
+    model.ocr.return_value = [[(recognized, 0.99)]]
+    monkeypatch.setattr(repair, "_load_ocr_model", lambda: ("cpu", model))
+    monkeypatch.setattr(repair, "mark_unsupported_ocr", mark)
+    document = MagicMock()
+    document.__getitem__.return_value.size = (8, 8)
+    pixels = np.arange(8 * 8 * 3, dtype=np.uint8).reshape(8, 8, 3)
+    with Image.fromarray(pixels) as image, repair.FlashUnicodeLineRepairer(document) as fix:
+        if borrowed:
+            candidate = repair.FlashUnicodeLineCandidate(5, 0, (0, 0, 6, 4), 0, "مرحباX")
+            assert fix.repair_page_candidates([candidate], image, 1, image.size) == expected
+        else:
+            legacy = _candidate(5)
+            legacy.text = "مرحباX"
+            render = Mock(return_value=[{"img_pil": image, "scale": 1}])
+            monkeypatch.setattr(repair, "load_images_from_pdf_bytes_range", render)
+            assert fix([legacy]) == expected
+    model.ocr.assert_called_once()
+    mark.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("original", "recognized", "expected", "marked"),
+    [("مرحباX", "ABC", "مرحباX", True), ("Section ب", "Section V", "Section V", False), ("ب", "V", "V", False)],
+)
+def test_pp_repair_protects_only_intact_scripts(
+    original: str, recognized: str, expected: str, marked: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PP 行片段排除末尾坏字，避免错误映射出的阿拉伯字母误阻止修复。"""
+    box = (0, 0, 6, 4)
+    region = flash_layout_fill._LayoutRegion({"type": "text"}, box, False, [])
+    chars = tuple({"char_idx": i + 10, "char": ch} for i, ch in enumerate(original))
+    line = PDFTextLine(box, 0, original, chars, 0)
+    errors = frozenset({chars[-1]["char_idx"]})
+    model, mark = Mock(), Mock()
+    model.ocr.return_value = [[(recognized, 0.99)]]
+    monkeypatch.setattr(repair, "_load_ocr_model", lambda: ("cpu", model))
+    monkeypatch.setattr(repair, "mark_unsupported_ocr", mark)
+    pixels = np.arange(8 * 8 * 3, dtype=np.uint8).reshape(8, 8, 3)
+    with Image.fromarray(pixels) as image, repair.FlashUnicodeLineRepairer(MagicMock()) as fix:
+
+        def repair_page(candidates: Sequence[repair.FlashUnicodeLineCandidate]) -> dict[int, str]:
+            """检查 PP 交给识别器的原文与未损坏部分。"""
+            (candidate,) = candidates
+            assert candidate.text == original and candidate.preserved_text == original[:-1]
+            return fix.repair_page_candidates(candidates, image, 1, image.size)
+
+        [(_, result)] = flash_layout_fill._repair_region_lines([(region, line)], errors, 0, repair_page, [region], [], [])
+    assert result.text == expected
+    model.ocr.assert_called_once()
+    assert mark.call_count == int(marked)
 
 
 @pytest.mark.parametrize("dirty", [None, False, True])

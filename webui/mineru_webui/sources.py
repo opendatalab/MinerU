@@ -17,6 +17,7 @@ from mineru.parser.pagination import prepare_image_for_mineru, prepare_pdf_for_m
 from mineru.utils.atomic_file import atomic_output_path
 
 from .conversion import await_task_completion, run_sync_output
+from .quicklook_preview import build_quicklook_preview, use_quicklook_preview
 
 if TYPE_CHECKING:
     from .document_io import GradioDocumentIO
@@ -89,13 +90,18 @@ def prepare_source(path: Path, *, source_id: str, output_root: Path) -> Prepared
         suffix = path.suffix.lower().lstrip(".")
         preview = None
         output_page_count = None
-        if suffix in IMAGE_EXTENSIONS or suffix in PDF_EXTENSIONS:
+        parse_path = source
+        if use_quicklook_preview(suffix):
+            # 快速查看的 PDF 随上传租期回收，转换始终读取原始 iWork 文件。
+            preview = build_quicklook_preview(source)
+        elif suffix in IMAGE_EXTENSIONS or suffix in PDF_EXTENSIONS:
             if suffix in IMAGE_EXTENSIONS:
                 prepared = prepare_image_for_mineru(source.read_bytes())
                 preview = root / f"{path.stem}.pdf"
             else:
                 prepared = prepare_pdf_for_mineru(source.read_bytes())
                 preview = root / f"{path.stem}.paginated.pdf" if prepared.paginated else source
+            parse_path = preview
             output_page_count = prepared.output_page_count if prepared.output_page_count > 0 else None
             if preview != source:
                 with atomic_output_path(preview) as temporary:
@@ -103,7 +109,7 @@ def prepare_source(path: Path, *, source_id: str, output_root: Path) -> Prepared
             if prepared.paginated and prepared.plan_json is not None:
                 with atomic_output_path(root / f"{path.stem}.pagination.json") as temporary:
                     temporary.write_text(prepared.plan_json, encoding="utf-8")
-        return PreparedSource(source_id, root, path, source, preview or source, preview, suffix, output_page_count)
+        return PreparedSource(source_id, root, path, source, parse_path, preview, suffix, output_page_count)
     except BaseException:
         shutil.rmtree(root, ignore_errors=True)
         raise

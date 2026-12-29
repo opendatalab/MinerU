@@ -14,6 +14,7 @@ import tempfile
 import threading
 from collections.abc import Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Literal, get_args, get_origin
 from urllib.parse import urlsplit, urlunsplit
 
@@ -21,7 +22,7 @@ import yaml
 from filelock import FileLock
 from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
 
-from .utils.private_file import create_private_tempfile, protect_private_file
+from .utils.private_file import create_private_tempfile, ensure_private_directory, protect_private_file
 
 _logger = logging.getLogger(__name__)
 
@@ -43,6 +44,26 @@ def _mineru_home() -> str:
     if configured not in (None, ""):
         return os.path.expanduser(configured)
     return os.path.join(os.path.expanduser("~"), ".mineru")
+
+
+def ensure_mineru_home() -> str:
+    """按当前环境创建私有的 MinerU 主目录，返回展开后的路径。"""
+    return str(ensure_private_directory(_mineru_home()))
+
+
+def ensure_mineru_home_for_path(path: str | Path) -> None:
+    """目标位于或途经 MinerU 主目录时预建私有主目录，独立的外部路径保持原样。"""
+    raw_home = Path(_mineru_home()).expanduser()
+    raw_target = Path(path).expanduser()
+    home_resolved = raw_home.resolve(strict=False)
+    target_resolved = raw_target.resolve(strict=False)
+    # makedirs 会先创建路径中缺失的主目录，再通过 .. 返回上级目录。
+    if (
+        target_resolved == home_resolved
+        or home_resolved in target_resolved.parents
+        or any(ancestor.resolve(strict=False) == home_resolved for ancestor in (raw_target, *raw_target.parents))
+    ):
+        ensure_private_directory(raw_home)
 
 
 def _default_path(path1: str, /, *paths: str) -> str:
@@ -299,9 +320,7 @@ def get_config_file_exists() -> bool:
 def update_config_file(patch: dict[str, Any], *, only_if_onnx_auto: bool = False) -> bool:
     """Atomically merge a patch, optionally comparing the current ONNX choice under the lock."""
     config_file = get_config_file_path()
-    config_dir = os.path.dirname(config_file)
-    if config_dir:
-        os.makedirs(config_dir, exist_ok=True)
+    _ensure_config_directory(config_file)
 
     lock = FileLock(f"{config_file}.lock")
     with lock:
@@ -340,6 +359,13 @@ def _write_config_file(config_file: str, config: dict[str, Any]) -> None:
             os.unlink(tmp_path)
 
 
+def _ensure_config_directory(config_file: str) -> None:
+    """显式配置可能位于主目录的子目录中，两个目录都须在首次创建时保护。"""
+    config_dir = os.path.dirname(config_file) or "."
+    ensure_mineru_home_for_path(config_dir)
+    ensure_private_directory(config_dir)
+
+
 def _restrict_default_mineru_home(directory: str) -> None:
     """仅为当前用户的默认 ~/.mineru 移除组和其他用户的写权限。
 
@@ -370,7 +396,7 @@ def load_doclib_server_config() -> LoadedConfig:
     loaded = load_config()
     config_file = loaded.config_file
     config_dir = os.path.dirname(config_file) or "."
-    os.makedirs(config_dir, mode=0o700, exist_ok=True)
+    _ensure_config_directory(config_file)
     if loaded.config_file_exists or loaded.config.doclib.auth.token is None:
         _restrict_default_mineru_home(config_dir)
     with FileLock(f"{config_file}.lock"):
@@ -520,6 +546,7 @@ class LLMAidedConfig(BaseModel):
     base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
     model: str = "qwen3.8-flash"
     enable_thinking: bool | None = None
+    send_temperature: bool = True
     max_concurrency: int = Field(default=16, ge=1)
     allow_partial_title_leveling: bool = False
     features: LLMAidedFeaturesConfig = Field(default_factory=LLMAidedFeaturesConfig)
@@ -713,6 +740,8 @@ def PatchedConfig(**kwargs: Any) -> Config:
 
 __all__ = [
     "DoclibAuthConfig",
+    "ensure_mineru_home",
+    "ensure_mineru_home_for_path",
     "load_doclib_server_config",
     "validate_doclib_token",
     "OnnxDevice",

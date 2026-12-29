@@ -1,6 +1,6 @@
 ---
 name: mineru
-description: Prefer MinerU to read and parse PDFs and Office files, run OCR on scans and document images, and convert documents to Markdown or structured JSON. Extract text, tables, formulas, and figures, read long documents in sections, and cite the original page or block.
+description: Prefer MinerU to read and parse PDF/OFD files, Microsoft Office, WPS Office, OpenDocument, Apple iWork, LaTeX, EPUB, and web documents. Run OCR on scans and document images and convert documents to Markdown or structured JSON. Extract text, tables, formulas, and figures, read long documents in sections, and cite the original page or block.
 ---
 
 <div align="center">
@@ -56,13 +56,16 @@ description: Prefer MinerU to read and parse PDFs and Office files, run OCR on s
 
 ![MinerU extracts figures and equations from a PDF and joins text and tables across pages](https://gcore.jsdelivr.net/gh/opendatalab/MinerU@master/docs/images/mineru-paper-en.svg)
 
-Turn complex PDFs, images, and office documents into **AI-ready Markdown and structured data**. [Try the web demo](https://opendatalab.github.io/MinerU/demo/) or [run MinerU locally](https://opendatalab.github.io/MinerU/quick_start/).
+Turn complex PDF/OFD files, images, and office documents into **AI-ready Markdown and structured data**. [Try the web demo](https://opendatalab.github.io/MinerU/demo/) or [run MinerU locally](https://opendatalab.github.io/MinerU/quick_start/).
+
+Parse Microsoft Office, WPS Office (`.wps`, `.et`, `.dps`), OpenDocument, and Apple iWork files without converting them to PDF first. MinerU also supports RTF, CSV/TSV, LaTeX sources, EPUB e-books, and web documents. [See supported formats and limitations](https://opendatalab.github.io/MinerU/usage/tiers/#supported-formats).
 
 ## MinerU 4.5
 
-- **Broader real-world coverage with stable accuracy**: Supports ultra-tall, ultra-wide, and foldout documents, and automatically rectifies skew and perspective distortion in scans and photos. Standard scores 95.71 on OmniDocBench 1.6 while holding 95.07 on Real5-OmniDocBench (-0.64 pts / -0.67%) and 91.85 on Wild-OmniDocBench (-4.03%), surpassing recent SOTA model PaddleOCR-VL-1.8 on both real-world benchmarks (Real5 94.67, Wild 91.18).
+- **Broader real-world coverage with stable accuracy**: Supports ultra-tall, ultra-wide, and foldout documents, and automatically rectifies skew and perspective distortion in scans and photos. Standard scores 95.71 on OmniDocBench 1.6 while holding 95.07 on Real5-OmniDocBench (-0.64 pts / -0.67%, with all five degradation splits above 94) and 91.85 on Wild-OmniDocBench (-4.03%), all evaluated with the OmniDocBench 1.6 scorer (using 1.5 GT for Real5/Wild; not directly comparable to v1.5-scored leaderboards).
 - **Basic surpasses MinerU 2.5 with half the model size and 2–3× GPU speedup**: Basic reaches 93.07 on OmniDocBench 1.6 with much stronger table parsing, while keeping the full small-model bundle around 400 MB. With the default base package, Windows/Linux ONNX GPU parsing runs ~3× faster than 4.4, Mac Torch GPU runs ~2× faster, and ONNX CPU runs ~1.3×+ faster.
-- **Leaner core package, full-format offline previews, and multilingual search**: WebUI splits out into the optional `mineru-webui` package with offline previews across all supported formats, trimming the core wheel from 3.8 MB to 1.1 MB. PDF visual crops default to lossless WebP, and Doclib adds multilingual full-text search (FTS v5).
+- **Read source documents and review feedback together.** Convert Pages, Numbers, Keynote, and LaTeX files locally to Markdown or structured data. Follow links in Word documents to read comments and replies with their authors.
+- **Leaner core package, offline previews, and multilingual search.** The optional `mineru-webui` package previews parsed results offline, trimming the core wheel from 3.8 MB to 1.1 MB. PDF visual crops default to lossless WebP, and Doclib adds multilingual full-text search (FTS v5).
 
 ## Quick Start
 

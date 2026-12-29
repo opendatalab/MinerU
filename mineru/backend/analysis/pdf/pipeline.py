@@ -22,6 +22,7 @@ from ....model.runtime.memory import clean_memory, trim_process_heap
 from ....model.vlm.client import get_vlm_predictor
 from ..contracts import AnalysisResult, AnalyzeEffort, ParseMode, ResolvedParseMode
 from .normalization import _normalize_pdf_model_list
+from .text.diagnostics import document_text_diagnostics, warn_text_loss
 from .window import aio_process_pdf_windows, process_pdf_windows
 
 if TYPE_CHECKING:
@@ -93,7 +94,7 @@ def analyze_pdf(
     vlm_config: VlmConfig | None = None,
 ) -> AnalysisResult:
     """使用共享资源生命周期与同步窗口编排生产 PDF 模型结果。"""
-    with runtime_document_scope():
+    with runtime_document_scope(), document_text_diagnostics():
         state = _PDFAnalysis()
         try:
             with stage_timer("pdf.prepare"):
@@ -126,7 +127,7 @@ async def aio_analyze_pdf(
     vlm_config: VlmConfig | None = None,
 ) -> AnalysisResult:
     """原生异步调度 VLM；同步准备、回填与清理使用取消安全的线程边界。"""
-    with runtime_document_scope():
+    with runtime_document_scope(), document_text_diagnostics():
         state = _PDFAnalysis()
         try:
             await run_sync(_prepare_analysis, state, file_bytes, effort, parse_mode, vlm_config)
@@ -166,6 +167,7 @@ def _build_pdf_analysis_result(
     # 规范化会删除 angle 并过滤无效块，先按对象保存裁图方向，再按最终索引登记。
     angles = {id(block): block.get("angle", 0) for page in model_list for block in page}
     _normalize_pdf_model_list(model_list)
+    warn_text_loss(state.document, model_list, state.parse_mode)
     # 过滤空块后才有稳定的页内索引。定位依据不进入公开的 ModelJson。
     inline_images = {
         (page_pos, index): block.pop(INLINE_IMAGE_GROUP)

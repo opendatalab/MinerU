@@ -420,7 +420,9 @@ class PPFormulaNetPlusMONNX:
             )
 
             for formula_item, bbox in crop_targets:
-                bbox_img = crop_formula_image(image, bbox, formula_item["label"])
+                bbox_img = formula_item.pop("_recognition_crop", None)
+                if bbox_img is None:
+                    bbox_img = crop_formula_image(image, bbox, formula_item["label"])
                 all_crops.append(bbox_img)
                 crop_to_formula.append(formula_item)
 

@@ -45,11 +45,12 @@ def get_ocr_result_list(
     bgr_image: np.ndarray,
     *,
     vertical_clockwise: bool = False,
+    mapped_boxes: np.ndarray | None = None,
 ) -> list[dict[str, Any]]:
     """过滤 OCR 输出并将坐标回投到原始页面。"""
     paste_x, paste_y, xmin, ymin, _xmax, _ymax, _new_width, _new_height = useful_list
     ocr_result_list = []
-    for box_ocr_res in ocr_res:
+    for index, box_ocr_res in enumerate(ocr_res):
         img_crop = None
         need_ocr_rec = False
         if len(box_ocr_res) == 2:
@@ -72,6 +73,12 @@ def get_ocr_result_list(
                 bgr_image, np.array(poly, dtype=np.float32), vertical_clockwise=vertical_clockwise
             )
             if img_crop is None:
+                continue
+        # 识别始终使用检测时的像素；只有输出行框回到原矩形，再按既有方式换算页坐标。
+        if mapped_boxes is not None:
+            poly = mapped_boxes[index].tolist()
+            p1, p2, p3, p4 = poly
+            if p3[0] - p1[0] < OcrConfidence.min_width:
                 continue
         if calculate_is_angle(poly):
             x_center = sum(point[0] for point in poly) / 4

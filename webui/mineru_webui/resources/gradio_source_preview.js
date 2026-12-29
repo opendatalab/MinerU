@@ -151,24 +151,37 @@
     }
     const receipt = JSON.parse(args[0]);
     if (receipt.id !== window[key]) return skip();
-    if (receipt.kind !== "epub") return markSourceFrame(receipt.html, receipt.id);
+    const native = receipt.kind === "native";
+    if (!native && receipt.kind !== "epub") return markSourceFrame(receipt.html, receipt.id);
 
-    // EPUB viewer 本身是静态资源，书籍和 viewer 都必须来自当前 Gradio origin。
-    const viewer = args[1];
+    // 浏览器阅读器和源文件都必须来自当前 Gradio 站点。
+    const viewer = native ? args[2] : args[1];
     try {
         const viewerUrl = fileUrl(viewer);
-        const book = fileUrl(window[fileKey], viewerUrl);
+        const source = fileUrl(window[fileKey], viewerUrl);
+        const url = new URL(viewerUrl);
+        if (native) {
+            url.search = new URLSearchParams({file: source, document: receipt.id});
+            // 被快速查看隐藏的 Keynote 阅读器在回退时才加载，Pages 首页图不进入 URL。
+            const loading = /\.key$/i.test(window[fileKey].path) ? 'loading="lazy" ' : "";
+            return `<iframe class="mineru-native-frame" title="${escapeHtml(text("source_preview", "Source preview"))}" ` +
+                `${loading}data-cover="${escapeHtml(receipt.cover || "")}" src="${escapeHtml(url.href)}" ` +
+                'sandbox="allow-scripts allow-same-origin" allowfullscreen referrerpolicy="no-referrer"></iframe>';
+        }
         const params = new URLSearchParams({
-            book,
+            book: source,
             messages: JSON.stringify(Object.fromEntries(["epub_preview_failed", "epub_loading", "epub_previous", "epub_next", "epub_spine", "epub_contents"]
                 .map((name) => [name, text(name, "")]))),
         });
-        const url = new URL(viewerUrl);
         url.search = params.toString();
         url.searchParams.set("document", String(receipt.id));
         return `<iframe class="mineru-epub-frame" title="${escapeHtml(text("preview", "Document preview"))}" ` +
             `src="${escapeHtml(url.href)}" sandbox="allow-scripts allow-same-origin"></iframe>`;
     } catch (_error) {
+        if (native) {
+            return `<div role="alert" data-mineru-i18n-key="office_error_office">` +
+                `${escapeHtml(text("office_error_office", "Could not preview this document."))}</div>`;
+        }
         return `<div role="alert">${escapeHtml(text("epub_preview_failed", "Could not load EPUB preview."))}</div>`;
     }
 }

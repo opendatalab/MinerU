@@ -1838,7 +1838,7 @@ def test_request_parse_rejects_remote_for_non_pdf_image_inputs(
     asyncio.run(_run())
 
 
-@pytest.mark.parametrize("ext", ["txt", "md", "markdown", "rst", "tex"])
+@pytest.mark.parametrize("ext", ["txt", "md", "markdown", "rst", "adoc"])
 @pytest.mark.parametrize(
     ("tier", "force", "remote"),
     [
@@ -3970,7 +3970,7 @@ def test_doclib_server_accepts_short_id_for_sha256_doc_inputs(tmp_path: Path) ->
     asyncio.run(_run())
 
 
-@pytest.mark.parametrize("ext", ["txt", "md", "markdown", "rst", "tex"])
+@pytest.mark.parametrize("ext", ["txt", "md", "markdown", "rst", "adoc"])
 def test_doclib_server_reports_text_invalidation_not_required(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -4054,7 +4054,7 @@ def test_doc_content_invalid_after_cursor_returns_invalid_locator(tmp_path: Path
     asyncio.run(_run())
 
 
-@pytest.mark.parametrize("ext", ["txt", "md", "markdown", "rst", "tex"])
+@pytest.mark.parametrize("ext", ["txt", "md", "markdown", "rst", "adoc"])
 def test_read_text_locator_reports_parse_not_required(tmp_path: Path, ext: str) -> None:
     async def _run() -> None:
         db = DatabaseManager(str(tmp_path / "doclib.sqlite"))

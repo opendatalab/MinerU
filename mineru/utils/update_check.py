@@ -258,9 +258,12 @@ def _check(mode: SourceMode, stopped: threading.Event) -> None:
     """在后台持有非阻塞跨进程锁，执行缓存读取、退避、刷新和提示。"""
     from filelock import FileLock
 
+    from .private_file import ensure_private_directory
+
     home = Path(os.environ.get("MINERU_HOME") or "~/.mineru").expanduser()
     path = home / "cache" / "update-check.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
+    ensure_private_directory(home)
+    path.parent.mkdir(exist_ok=True)
     with FileLock(str(path.with_suffix(".lock")), timeout=0):
         if stopped.is_set():
             return

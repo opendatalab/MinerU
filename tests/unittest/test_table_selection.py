@@ -48,6 +48,88 @@ def test_line_gate_uses_grid_and_rejects_an_empty_background() -> None:
     page[::60] = 0
     page[:, ::60] = 0
     assert first_choice(LineMap.prepare(page, np.empty((0, 4, 2))), 18)[0] == "UNet"
+    assert first_choice(LineMap.prepare(page), None, joint=True)[0] == "UNet"
+
+
+@pytest.mark.parametrize("prepare", [False, True])
+@pytest.mark.parametrize(
+    "joint,horizontal,vertical,review",
+    [(False, 0, 100, True), (True, 29, 100, False), (True, 30, 24, False), (True, 30, 25, True)],
+)
+def test_joint_lynx_review_requires_both_directions(
+    monkeypatch: pytest.MonkeyPatch, prepare: bool, joint: bool, horizontal: int, vertical: int, review: bool
+) -> None:
+    """即使 LynxTSR 发生穿线，联合矫正页也要有足够的横竖线响应才允许复核。"""
+    rgb = np.full((100, 100, 3), 255, np.uint8)
+    lines = LineMap.prepare(rgb)
+    lines.horizontal[50, :horizontal] = True
+    lines.vertical[:vertical, 50] = True
+    monkeypatch.setattr(LineMap, "prepare", Mock(return_value=lines))
+    box = np.array([[[0, 0], [100, 0], [100, 100], [0, 100]]])
+    lynx, wired = Mock(), Mock()
+    lynx.detect.return_value = SimpleNamespace(boxes=box)
+    lynx.render.return_value = "L"
+    wired.detect.return_value = (box, box)
+    wired.render.return_value = "U"
+    ctx = SimpleNamespace(lynx_table_model=lynx, wired_table_model=wired)
+    monkeypatch.setattr(selection, "evidence", Mock(side_effect=[Evidence(1, 0, 0, 0, 0.6), Evidence(1, 0, 0, 0)]))
+    prepared = selection.prepare_table_structure(ctx, rgb, joint=joint) if prepare else None
+    result = recognize_table(ctx, rgb, [[box[0], "A", 1.0]], frozenset(), prepared=prepared, joint=joint)
+    assert wired.detect.call_count == int(review)
+    assert result == ("U" if review else "L")
+
+
+def test_joint_grid_check_respects_ocr_density() -> None:
+    """缺少侧边框时先等 OCR 数量，只拦截原本直达 UNet 的不完整网格。"""
+    rgb = np.full((120, 180, 3), 255, np.uint8)
+    rgb[:, 70] = 0
+    rgb[[30, 90]] = 0
+    lines = LineMap.prepare(rgb)
+    assert first_choice(lines, None, joint=True)[0] is None
+    assert first_choice(lines, 2)[0] == "UNet"
+    assert first_choice(lines, 2, joint=True) == ("LynxTSR", None)
+    assert first_choice(lines, 3, joint=True) == first_choice(lines, 3)
+
+
+@pytest.mark.parametrize("prepare", [False, True])
+@pytest.mark.parametrize(
+    "joint,transpose,split,text_rows,expected",
+    [
+        (True, False, 386, [50, 250], "L"),
+        (True, True, 386, [50, 250], "L"),
+        (False, False, 386, [50, 250], "U"),  # 未做联合矫正
+        (True, False, 320, [50, 250], "U"),  # 文字之外仍有内部长线
+        (True, True, 386, [50, 388], "U"),  # 边缘线外还有文字
+        (True, False, 386, [50, 90, 250], "U"),  # 原格中有多段文字
+        (True, False, 386, [194, 250], "U"),  # 原结构在 200 处切字，UNet 在 210 处分格
+    ],
+)
+def test_joint_lynx_review_checks_border_lines(
+    prepare: bool, joint: bool, transpose: bool, split: int, text_rows: list[int], expected: str
+) -> None:
+    """外框前的零星墨迹会触发穿线复核，只有逐格对应且缺少内部分隔线时才保留原结构。"""
+    rgb = np.full((400, 400, 3), 255, np.uint8)
+    rgb[200, :140] = rgb[:140, 200] = 0
+    rgb[397, 24] = rgb[split] = 0
+
+    def box(top: int, bottom: int, width: int = 400) -> np.ndarray:
+        """横向和纵向用例使用相同的格子和文字位置。"""
+        points = np.array([[0, top], [width, top], [width, bottom], [0, bottom]])
+        return points[:, ::-1] if transpose else points
+
+    if transpose:
+        rgb = rgb.transpose(1, 0, 2).copy()
+    lynx, wired = Mock(), Mock()
+    lynx.detect.return_value = SimpleNamespace(boxes=np.array([box(0, 200), box(200, 400)]))
+    wired.detect.return_value = (np.array([box(0, 210), box(210, split), box(split, 400)]), None)
+    lynx.render.return_value, wired.render.return_value = "L", "U"
+    ctx = SimpleNamespace(lynx_table_model=lynx, wired_table_model=wired)
+    tokens = [[box(y, y + 10, 16), "A", 1.0] for y in text_rows]
+    prepared = selection.prepare_table_structure(ctx, rgb, joint=joint) if prepare else None
+    assert recognize_table(ctx, rgb, tokens, frozenset(), prepared=prepared, joint=joint) == expected
+    lynx.detect.assert_called_once()
+    wired.detect.assert_called_once()
+    assert lynx.render.call_count + wired.render.call_count == 1
 
 
 def test_padded_frame_does_not_veto_lynx_grid() -> None:
