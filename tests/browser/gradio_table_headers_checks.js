@@ -1,8 +1,24 @@
-// 用 playwright-cli run-code --filename 执行，先在 WebUI 转换含长表、短表或宽表的文档。
+// 用 playwright-cli run-code --filename 执行。demo1.pdf 的五张原表应分别冻结 1、2、2、2、2 行。
 async (page) => {
     const iframe = page.locator("iframe.mineru-rendered-html-frame");
     await iframe.scrollIntoViewIfNeeded();
     const frame = await (await iframe.elementHandle()).contentFrame();
+    // 用预览脚本验证完整行边界。第二行另起的合并格应延伸到第三行，不能多取正文。
+    const sample = await page.context().newPage();
+    try {
+        const script = await frame.locator("script[data-mineru-table-headers]").textContent();
+        const first = '<tr><td rowspan="2">Site</td><td colspan="2">Percentile</td></tr>';
+        const second = '<tr><td>10</td><td>20</td></tr>';
+        const chain = '<tr><td rowspan="2">A</td><td>B</td></tr><tr><td>C</td><td>D</td></tr>';
+        const body = '<tr><td>Data</td><td>1</td><td>2</td></tr>';
+        await sample.setContent(`<article class="docvortex-document">
+            <table>${first}${second}${body}</table><table>${first}${chain}${body}</table>
+            <table>${first}${chain}</table></article><script>${script}</script>`);
+        const counts = await sample.locator("table").evaluateAll(tables => tables.map(t => t.tHead?.rows.length || 0));
+        if (counts.join() !== "2,3,0") throw new Error(`Unexpected visual header rows: ${counts}`);
+    } finally {
+        await sample.close();
+    }
     // 在结果视口中连续往返滚动。每帧滚动后立即读坐标，避免等 scroll 回调修正后才检查。
     return frame.evaluate(async () => {
         // 让连续两次滚动分属不同的动画帧。
@@ -18,7 +34,10 @@ async (page) => {
             await tick();
             for (const table of document.querySelectorAll(".docvortex-document table:not(table table)")) {
                 const source = table.tHead || table.rows[0];
-                if (!source || (!table.tHead && [...source.cells].some(cell => cell.rowSpan !== 1))) continue;
+                if (!source?.offsetHeight || table.closest("details:not([open])")) continue;
+                const headerRows = table.tHead?.rows.length || 1;
+                // 跨行首格未单独成组时，整张表只有一个视觉行，没有可滚动的正文。
+                if (!table.tHead && [...source.cells].some(cell => cell.rowSpan !== 1)) continue;
                 const header = table.parentElement.querySelector(":scope > .mineru-header-copy") || source;
                 const rect = table.getBoundingClientRect();
                 const range = rect.height - header.offsetHeight;
@@ -44,7 +63,7 @@ async (page) => {
                     throw new Error("Frozen header no longer follows the columns");
                 }
                 results.push({
-                    rows: table.rows.length, short: rect.height <= innerHeight - top, drift, scrollLeft: table.scrollLeft,
+                    rows: table.rows.length, headerRows, short: rect.height <= innerHeight - top, drift, scrollLeft: table.scrollLeft,
                 });
                 table.scrollLeft = previous;
                 scrollTo(0, start + rect.height);
