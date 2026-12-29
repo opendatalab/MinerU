@@ -40,8 +40,7 @@ from .native import (
     MAX_NATIVE_TEXT_CHARS_PER_PAGE,
     POST_OCR_ANGLE_KEY,
     POST_OCR_FALLBACK_CONTENT_KEY,
-    POST_OCR_REASON_KEY,
-    POST_OCR_REASON_LOW_DENSITY,
+    POST_OCR_PRESERVED_TEXT_KEY,
     SpanBlockMatcher,
     __replace_ligatures,
     __replace_unicode,
@@ -428,12 +427,14 @@ def _apply_window_post_ocr(
 
     for span, ocr_res in zip(need_ocr_spans, ocr_res_list):
         ocr_text, ocr_score = ocr_res
-        scripts = unsupported_scripts(span.metadata.get(POST_OCR_FALLBACK_CONTENT_KEY, ""))
+        preserved_text = span.metadata.get(
+            POST_OCR_PRESERVED_TEXT_KEY,
+            span.metadata.get(POST_OCR_FALLBACK_CONTENT_KEY, ""),
+        )
+        scripts = unsupported_scripts(preserved_text)
         if scripts:
             mark_unsupported_ocr()
-            if span.metadata.get(POST_OCR_REASON_KEY) == POST_OCR_REASON_LOW_DENSITY and not scripts.issubset(
-                unsupported_scripts(ocr_text)
-            ):
+            if not scripts.issubset(unsupported_scripts(ocr_text)):
                 _restore_post_ocr_fallback(span)
                 continue
         if ocr_score > OcrConfidence.min_confidence and (

@@ -63,6 +63,7 @@ class FlashUnicodeLineCandidate:
     bbox: BBox
     angle: int
     text: str
+    preserved_text: str | None = None
 
 
 def _load_ocr_model() -> tuple[str, PPOCRv6ONNX | PytorchPaddleOCR]:
@@ -76,7 +77,7 @@ def _load_ocr_model() -> tuple[str, PPOCRv6ONNX | PytorchPaddleOCR]:
 
 def _crop_candidates(
     candidates: Sequence[_UnicodeErrorLineCandidate], page_image: Image.Image, scale: float, page_size: tuple[float, float]
-) -> list[tuple[int, np.ndarray]]:
+) -> list[tuple[int, np.ndarray, frozenset[str]]]:
     """在视觉页内给字形留出笔画边距，按 DocVortex 回正角度裁出可辨识行。"""
     crops = []
     for candidate in candidates:
@@ -96,9 +97,11 @@ def _crop_candidates(
         if calculate_contrast(bgr, img_mode="bgr") < 0.17:
             continue
         upright = rotate_image_to_upright(bgr, angle) if angle else bgr
-        if unsupported_scripts(candidate.text):
+        preserved = getattr(candidate, "preserved_text", None)
+        scripts = frozenset(unsupported_scripts(candidate.text if preserved is None else preserved))
+        if scripts:
             mark_unsupported_ocr()
-        crops.append((candidate.candidate_id, np.ascontiguousarray(upright)))
+        crops.append((candidate.candidate_id, np.ascontiguousarray(upright), scripts))
     return crops
 
 
@@ -143,19 +146,21 @@ class FlashUnicodeLineRepairer:
         self._device, self._ocr_model = device, model
         return True
 
-    def _recognize(self, crops: list[tuple[int, np.ndarray]]) -> dict[int, str]:
-        """批量识别单页裁图，仅返回能与候选一一对应的高分非空文本。"""
+    def _recognize(self, crops: list[tuple[int, np.ndarray, frozenset[str]]]) -> dict[int, str]:
+        """批量识别单页裁图，仅接受高分、非空且保留原有文字系统的结果。"""
         if not crops:
             return {}
         from ....model.runtime.hybrid import run_ocr_inference
 
         assert self._device is not None and self._ocr_model is not None
         with local_model_stage(self._device):
-            results = run_ocr_inference(self._ocr_model.ocr, [img for _, img in crops], det=False, tqdm_enable=False)[0]
+            results = run_ocr_inference(self._ocr_model.ocr, [img for _, img, _ in crops], det=False, tqdm_enable=False)[0]
         return {
             index: cleaned
-            for (index, _), (text, score) in zip(crops, results, strict=True)
-            if score > OcrConfidence.min_confidence and (cleaned := " ".join(str(text or "").splitlines()).strip())
+            for (index, _, scripts), (text, score) in zip(crops, results, strict=True)
+            if score > OcrConfidence.min_confidence
+            and (cleaned := " ".join(str(text or "").splitlines()).strip())
+            and (not scripts or scripts.issubset(unsupported_scripts(cleaned)))
         }
 
     def __call__(self, candidates: Sequence[_UnicodeErrorLineCandidate]) -> dict[int, str]:

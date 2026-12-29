@@ -31,6 +31,7 @@ PRIVATE_USE_TEXT_RATIO_THRESHOLD = 0.05
 PRIVATE_USE_TEXT_RUN_THRESHOLD = 2
 POST_OCR_FALLBACK_CONTENT_KEY = "_post_ocr_fallback_content"
 POST_OCR_FALLBACK_SCORE_KEY = "_post_ocr_fallback_score"
+POST_OCR_PRESERVED_TEXT_KEY = "_post_ocr_preserved_text"
 POST_OCR_REASON_KEY = "_post_ocr_reason"
 POST_OCR_ANGLE_KEY = "_post_ocr_angle"
 POST_OCR_REASON_LOW_DENSITY = "low_density_text"
@@ -222,7 +223,13 @@ def txt_spans_extract(
             if len(span.content) == 0:
                 spans.remove(span)
             elif unicode_map_errors and _should_post_ocr_map_errors(assigned_chars, unicode_map_errors):
-                _save_post_ocr_fallback(span, POST_OCR_REASON_UNICODE_MAP_ERROR, _dominant_standard_angle(assigned_chars))
+                preserved_text = "".join(c["char"] for c in assigned_chars if c["char_idx"] not in unicode_map_errors)
+                _save_post_ocr_fallback(
+                    span,
+                    POST_OCR_REASON_UNICODE_MAP_ERROR,
+                    _dominant_standard_angle(assigned_chars),
+                    preserved_text=preserved_text,
+                )
                 vertical_ocr_spans.append(span)
 
     """水平的span框先用char填充，再用ocr填充空的span框"""
@@ -882,6 +889,7 @@ def fill_char_in_spans(
     need_ocr_spans = []
     for span_index, span in enumerate(spans):
         should_post_ocr_map_error = False
+        preserved_text = None
         angle = None
         if native_contents is None:
             private_use_signal = _get_private_use_text_signal(span.metadata["chars"])
@@ -890,6 +898,9 @@ def fill_char_in_spans(
                 should_post_ocr_map_error = _should_post_ocr_map_errors(span.metadata["chars"], unicode_map_errors)
                 if should_post_ocr_map_error:
                     angle = _dominant_standard_angle(span.metadata["chars"])
+                    preserved_text = "".join(
+                        c["char"] for c in span.metadata["chars"] if c["char_idx"] not in unicode_map_errors
+                    )
             chars_to_content(span, tight_bboxes=tight_bboxes, origins=origins, detect_scripts=detect_scripts)
         else:
             text, pua_count, text_count, pua_run = native_contents[span_index]
@@ -907,7 +918,7 @@ def fill_char_in_spans(
         # 有的span中虽然没有字但有一两个空的占位符，用宽高和content长度过滤
         if (should_post_ocr_private_use or should_post_ocr_map_error) and span.content:
             reason = POST_OCR_REASON_PRIVATE_USE_TEXT if should_post_ocr_private_use else POST_OCR_REASON_UNICODE_MAP_ERROR
-            _save_post_ocr_fallback(span, reason, angle)
+            _save_post_ocr_fallback(span, reason, angle, preserved_text=preserved_text)
             need_ocr_spans.append(span)
         elif len(span.content) * span.metadata["height"] < span.metadata["width"] * 0.5:
             if span.content.strip():
@@ -1036,11 +1047,15 @@ def _should_post_ocr_map_errors(chars: list[Char], errors: frozenset[int]) -> bo
     return any(char["char_idx"] in errors and char["char"].strip() for char in chars)
 
 
-def _save_post_ocr_fallback(span: _AnalyzeSpan, reason: str, angle: int | None) -> None:
-    """保留识别前的原文、分数及有证据的字形方向。"""
+def _save_post_ocr_fallback(
+    span: _AnalyzeSpan, reason: str, angle: int | None, *, preserved_text: str | None = None
+) -> None:
+    """保留原文、分数与方向，另存排除映射错误后的文字供识别结果校验。"""
     span.metadata[POST_OCR_FALLBACK_CONTENT_KEY] = span.content
     span.metadata[POST_OCR_FALLBACK_SCORE_KEY] = span.score
     span.metadata[POST_OCR_REASON_KEY] = reason
+    if preserved_text is not None:
+        span.metadata[POST_OCR_PRESERVED_TEXT_KEY] = preserved_text
     if angle is not None:
         span.metadata[POST_OCR_ANGLE_KEY] = angle
 
@@ -1049,6 +1064,7 @@ def _clear_post_ocr_fallback(span: _AnalyzeSpan) -> None:
     """清理后置 OCR 内部兜底字段，避免进入最终 middle-json 输出。"""
     span.metadata.pop(POST_OCR_FALLBACK_CONTENT_KEY, None)
     span.metadata.pop(POST_OCR_FALLBACK_SCORE_KEY, None)
+    span.metadata.pop(POST_OCR_PRESERVED_TEXT_KEY, None)
     span.metadata.pop(POST_OCR_REASON_KEY, None)
     span.metadata.pop(POST_OCR_ANGLE_KEY, None)
 

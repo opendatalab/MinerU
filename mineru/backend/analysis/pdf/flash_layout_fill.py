@@ -237,7 +237,8 @@ def _repair_region_lines(
             if (target_style.start, target_style.end) != (0, len(style.text)):
                 continue
             candidate_styles[index] = matches[0]
-        candidates.append(FlashUnicodeLineCandidate(index, page_index, line.bbox, line.angle, line.text))
+        preserved_text = "".join(char["char"] for char in line.chars if char["char_idx"] not in errors)
+        candidates.append(FlashUnicodeLineCandidate(index, page_index, line.bbox, line.angle, line.text, preserved_text))
     if candidates:
         for index, text in repair_page(candidates).items():
             region, line = owned[index]

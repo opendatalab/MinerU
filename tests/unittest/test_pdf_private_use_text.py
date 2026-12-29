@@ -6,7 +6,7 @@ from dataclasses import asdict
 from io import BytesIO
 from pathlib import Path
 import pickle
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, Mock
 
 import numpy as np
 import pytest
@@ -163,6 +163,33 @@ def test_pipeline_replaces_residual_pua_after_ocr(monkeypatch: pytest.MonkeyPatc
     assert "093" not in span.content
     assert native.POST_OCR_FALLBACK_CONTENT_KEY not in span.metadata
     assert context.ocr_model.ocr.call_count == (0 if mode in {"no_ocr", "low_contrast"} else 1)
+
+
+@pytest.mark.parametrize(("recognized", "expected", "score"), [("ABC", "مرحبا   ", 0.73), ("مرحبا بك", "مرحبا بك", 0.99)])
+def test_private_use_post_ocr_preserves_arabic(
+    recognized: str, expected: str, score: float, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """连续私用字触发识别时保留阿拉伯文，恢复原文后再逐字清理私用区。"""
+    original = "مرحبا \ue000\ue001"
+    chars = [{"char_idx": i, "char": ch, "bbox": (i * 5, 0, i * 5 + 5, 10)} for i, ch in enumerate(original)]
+    box = (0, 0, len(chars) * 5, 10)
+    span = _AnalyzeSpan(ContentType.TEXT, box, score=0.73, metadata={"chars": [], "height": 10, "width": box[2]})
+    assert native.fill_char_in_spans([span], chars, 10, detect_scripts=False) == [span]
+    assert span.metadata[native.POST_OCR_REASON_KEY] == native.POST_OCR_REASON_PRIVATE_USE_TEXT
+    assert native.POST_OCR_PRESERVED_TEXT_KEY not in span.metadata
+    span.image = np.zeros((10, box[2], 3), dtype=np.uint8)
+    span.content, span.score = "", 1.0
+    lines = {0: [_AnalyzeLine(box, [span])]}
+    mark = Mock()
+    monkeypatch.setattr(content, "mark_unsupported_ocr", mark)
+    ctx = MagicMock()
+    ctx.ocr_model.ocr.return_value = [[(recognized, 0.99)]]
+    content._apply_window_post_ocr(ctx, [lines])
+    mark.assert_called_once()
+    assert (span.content, span.score) == (original if recognized == "ABC" else recognized, score)
+    assert span.metadata == {}
+    content._replace_residual_private_use_text(lines)
+    assert span.content == expected
 
 
 def test_replacement_preserves_non_pua_and_existing_whitespace() -> None:

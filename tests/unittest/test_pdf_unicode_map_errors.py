@@ -220,6 +220,39 @@ def test_map_error_post_ocr_preserves_native_backup(
     assert ctx.ocr_model.ocr.call_count == int(contrast >= 0.17)
 
 
+@pytest.mark.parametrize(
+    ("original", "recognized", "accepted", "marked"),
+    [
+        ("مرحباX", "ABC", False, True),
+        ("مرحباX", "مرحبا", True, True),
+        ("مرحبا ЯX", "مرحبا", False, True),
+        ("Hello ب", "Hello A", True, False),
+        ("Hi \ue000\ue001ب", "Hi ABC", True, False),
+        ("ب", "A", True, False),
+    ],
+)
+def test_map_error_protects_only_intact_scripts(
+    original: str, recognized: str, accepted: bool, marked: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """仅末字映射错误时保护其余文字系统，坏字本身不触发告警或阻止修复。"""
+    chars = [cast(Char, {"char_idx": i + 10, "char": ch, "bbox": (i * 5, 0, i * 5 + 5, 10)}) for i, ch in enumerate(original)]
+    box = (0, 0, len(chars) * 5, 10)
+    span = _AnalyzeSpan(ContentType.TEXT, box, score=0.73, metadata={"chars": [], "height": 10, "width": box[2]})
+    errors = frozenset({chars[-1]["char_idx"]})
+    assert native.fill_char_in_spans([span], chars, 10, detect_scripts=False, unicode_map_errors=errors) == [span]
+    assert span.metadata[native.POST_OCR_PRESERVED_TEXT_KEY] == original[:-1]
+    span.image = np.zeros((10, box[2], 3), dtype=np.uint8)
+    span.content, span.score = "", 1.0
+    mark = Mock()
+    monkeypatch.setattr(content, "mark_unsupported_ocr", mark)
+    ctx = MagicMock()
+    ctx.ocr_model.ocr.return_value = [[(recognized, 0.99)]]
+    content._apply_window_post_ocr(ctx, [{0: [_AnalyzeLine(box, [span])]}])
+    assert (span.content, span.score) == ((recognized, 0.99) if accepted else (original, 0.73))
+    assert span.image is None and span.metadata == {}
+    assert mark.call_count == int(marked)
+
+
 def test_sample_section_reference_routes_only_its_single_error_line() -> None:
     """用样本第一页的相邻行覆盖单个罗马数字映射错误及同栏干净正文。"""
     sample = Path(__file__).resolve().parents[3] / "docvortex/demo/pdfs/mixed_elements_pages_07_10.pdf"
@@ -280,6 +313,7 @@ def test_rotated_pdf_map_error_reaches_ocr_upright(glyph_angle: int, page_rotati
             unicode_map_errors=frozenset({chars[0]["char_idx"]}),
         )
         assert span.metadata[native.POST_OCR_FALLBACK_CONTENT_KEY] == "Test Line"
+        assert span.metadata[native.POST_OCR_PRESERVED_TEXT_KEY] == "est Line"
         assert span.metadata[native.POST_OCR_REASON_KEY] == native.POST_OCR_REASON_UNICODE_MAP_ERROR
         assert span.metadata[native.POST_OCR_ANGLE_KEY] == angle
         ctx = MagicMock()
@@ -289,3 +323,4 @@ def test_rotated_pdf_map_error_reaches_ocr_upright(glyph_angle: int, page_rotati
             expected = np.rot90(np.asarray(crop)[:, :, ::-1], angle // 90)
             np.testing.assert_array_equal(ctx.ocr_model.ocr.call_args.args[0][0], expected)
         assert span.score == 0.99 and native.POST_OCR_ANGLE_KEY not in span.metadata
+        assert native.POST_OCR_PRESERVED_TEXT_KEY not in span.metadata
