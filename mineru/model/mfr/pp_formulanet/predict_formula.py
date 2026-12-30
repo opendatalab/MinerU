@@ -264,11 +264,6 @@ class FormulaRecognizer(BaseOCRV20):
             batch_imgs = self.pre_tfs["LatexImageFormat"](imgs=batch_imgs)
             return self.pre_tfs["ToBatch"](imgs=batch_imgs)[0]
 
-        test_transform = self.pre_tfs.get("UniMERNetTestTransform")
-        if isinstance(test_transform, UniMERNetTestTransform):
-            # 提前物化灰度查找表，避免预取线程首次访问 cached_property 产生竞态。
-            _ = test_transform._gray_values
-
         prefetch = torch.device(self.device).type in {"cuda", "mps"} and len(batch_groups) >= 2
         raw_preds: list[np.ndarray] = []
         with torch.inference_mode(), tqdm(total=len(sorted_images), desc="MFR Predict") as pbar:

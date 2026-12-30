@@ -2,9 +2,9 @@
 """复用 Transformers 的官方 PP-DocLayoutV4，保留 MinerU 的预处理和版面后处理。"""
 
 import argparse
-import contextvars
+from collections.abc import Callable
 from contextlib import closing
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
 import json
 import sys
 from pathlib import Path
@@ -426,6 +426,29 @@ class PPDocLayoutV4LayoutModel(PPDocLayoutV4PostProcessor):
         arrays, warp = PPDocLayoutV4LayoutModel._extract_detection_arrays(outputs, target_sizes)
         return PPDocLayoutV4LayoutModel._decode_detection_arrays(arrays, warp)
 
+    def _has_custom_postprocess(self) -> bool:
+        """检测实例或子类是否覆写后处理入口（主要供单测 monkeypatch 兼容）。"""
+        return "_post_process_object_detection" in self.__dict__ or (
+            type(self)._post_process_object_detection is not PPDocLayoutV4LayoutModel._post_process_object_detection
+        )
+
+    def _forward_and_decode(
+        self,
+        run_forward: Callable[[], Any],
+        target_sizes: Sequence[Tuple[int, int]],
+        *,
+        custom_postprocess: bool,
+    ) -> list[dict[str, np.ndarray]]:
+        """仅在设备前向与数组回读阶段持有 layout 锁，在锁外完成主机端阅读顺序解码。"""
+        if custom_postprocess:
+            with basic_model_lock("layout"):
+                outputs = run_forward()
+                return self._post_process_object_detection(outputs, target_sizes)
+        with basic_model_lock("layout"):
+            outputs = run_forward()
+            arrays, warp = self._extract_detection_arrays(outputs, target_sizes)
+        return self._decode_detection_arrays(arrays, warp)
+
     def predict(
         self,
         image: Union[np.ndarray, Image.Image],
@@ -476,7 +499,7 @@ class PPDocLayoutV4LayoutModel(PPDocLayoutV4PostProcessor):
         ane_encoder = self._ane_encoder
         use_filter = self.use_paddlex_filter_boxes if use_paddlex_filter_boxes is None else use_paddlex_filter_boxes
         chunks = [images[start : start + batch_size] for start in range(0, len(images), batch_size)]
-        caller_ctx = contextvars.copy_context()
+        caller_ctx = copy_context()
 
         def _prepare_and_encode(
             batch_images: List[Union[np.ndarray, Image.Image]],
@@ -497,32 +520,18 @@ class PPDocLayoutV4LayoutModel(PPDocLayoutV4PostProcessor):
         ) -> tuple[tuple[np.ndarray, np.ndarray, np.ndarray], list[tuple[int, int]]]:
             return caller_ctx.copy().run(_prepare_and_encode, batch_images)
 
-        custom_postprocess = "_post_process_object_detection" in self.__dict__ or (
-            type(self)._post_process_object_detection is not PPDocLayoutV4LayoutModel._post_process_object_detection
-        )
+        custom_postprocess = self._has_custom_postprocess()
         results: List[LayoutPagePrediction] = []
         with torch.inference_mode(), tqdm(total=len(images), desc="Layout Predict") as pbar:
             with closing(prepare_batches(chunks, _prepare_in_context, prefetch=len(chunks) >= 2)) as prepared:
                 for enc_outputs, target_sizes in prepared:
-                    if custom_postprocess:
-                        with basic_model_lock("layout"):
-                            outputs = run_layout_decoder_tail(
-                                self.model,
-                                enc_outputs,
-                                self.device,
-                                include_warp=include_warp,
-                            )
-                            predictions = self._post_process_object_detection(outputs, target_sizes)
-                    else:
-                        with basic_model_lock("layout"):
-                            outputs = run_layout_decoder_tail(
-                                self.model,
-                                enc_outputs,
-                                self.device,
-                                include_warp=include_warp,
-                            )
-                            arrays, warp = self._extract_detection_arrays(outputs, target_sizes)
-                        predictions = self._decode_detection_arrays(arrays, warp)
+                    predictions = self._forward_and_decode(
+                        lambda enc=enc_outputs: run_layout_decoder_tail(
+                            self.model, enc, self.device, include_warp=include_warp
+                        ),
+                        target_sizes,
+                        custom_postprocess=custom_postprocess,
+                    )
                     for prediction, image_size in zip(predictions, target_sizes, strict=True):
                         results.append(
                             self._build_page_prediction(prediction, image_size, use_paddlex_filter_boxes=use_filter)
@@ -565,22 +574,18 @@ class PPDocLayoutV4LayoutModel(PPDocLayoutV4PostProcessor):
                 target_sizes.append(target_size)
             return torch.stack(pixel_values_list, dim=0), target_sizes
 
-        custom_postprocess = "_post_process_object_detection" in self.__dict__ or (
-            type(self)._post_process_object_detection is not PPDocLayoutV4LayoutModel._post_process_object_detection
-        )
+        custom_postprocess = self._has_custom_postprocess()
         results: List[LayoutPagePrediction] = []
         with torch.inference_mode(), tqdm(total=len(images), desc="Layout Predict") as pbar:
             with closing(prepare_batches(groups, prepare, prefetch=prefetch)) as prepared:
                 for batch_tensor, target_sizes in prepared:
-                    if custom_postprocess:
-                        with basic_model_lock("layout"):
-                            outputs = self.model(pixel_values=batch_tensor.to(self.device, non_blocking=prefetch))
-                            predictions = self._post_process_object_detection(outputs, target_sizes)
-                    else:
-                        with basic_model_lock("layout"):
-                            outputs = self.model(pixel_values=batch_tensor.to(self.device, non_blocking=prefetch))
-                            arrays, warp = self._extract_detection_arrays(outputs, target_sizes)
-                        predictions = self._decode_detection_arrays(arrays, warp)
+                    predictions = self._forward_and_decode(
+                        lambda tensor=batch_tensor: self.model(
+                            pixel_values=tensor.to(self.device, non_blocking=prefetch)
+                        ),
+                        target_sizes,
+                        custom_postprocess=custom_postprocess,
+                    )
                     for prediction, image_size in zip(predictions, target_sizes, strict=True):
                         results.append(
                             self._build_page_prediction(prediction, image_size, use_paddlex_filter_boxes=use_filter)
