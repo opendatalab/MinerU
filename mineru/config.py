@@ -584,6 +584,9 @@ class VlmConfig(BaseModel):
     model: str = ""
     http_timeout: int = Field(default=600, ge=1)
     max_concurrency: int = Field(default=100, ge=1)
+    llama_n_parallel: int | None = Field(default=None, ge=1)
+    llama_n_ctx_seq: int | None = Field(default=None, ge=1)
+    llama_n_threads: int | None = Field(default=None, ge=1)
 
     @field_validator("api_key", "model")
     @classmethod
@@ -625,6 +628,16 @@ class VlmConfig(BaseModel):
         """拒绝布尔数值，同时允许配置环境变量提供整数文本。"""
         if isinstance(value, bool):
             raise ValueError("VLM timeout and concurrency must be positive integers")
+        return value
+
+    @field_validator("llama_n_parallel", "llama_n_ctx_seq", "llama_n_threads", mode="before")
+    @classmethod
+    def _validate_optional_llama_int(cls, value: Any) -> Any:
+        """拒绝布尔值，并允许空环境变量字符串回落到引擎默认策略。"""
+        if isinstance(value, bool):
+            raise ValueError("VLM llama.cpp parameters must be positive integers")
+        if isinstance(value, str) and not value.strip():
+            return None
         return value
 
     def validate_environment(self) -> None:

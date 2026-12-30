@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from ...config import VlmConfig, get_config
 
@@ -31,11 +31,20 @@ def get_vlm_predictor(vlm_config: VlmConfig | None = None) -> tuple[VlmPredictor
     from .selector import get_vlm_engine
 
     engine = get_vlm_engine(settings.engine, is_async=True)
+    engine_kwargs: dict[str, Any] = {}
+    if engine == "llama-cpp-engine":
+        if settings.llama_n_parallel is not None:
+            engine_kwargs["n_parallel"] = settings.llama_n_parallel
+        if settings.llama_n_ctx_seq is not None:
+            engine_kwargs["n_ctx_seq"] = settings.llama_n_ctx_seq
+        if settings.llama_n_threads is not None:
+            engine_kwargs["n_threads"] = settings.llama_n_threads
     return ModelSingleton().get_model(
         backend=engine,
         model_path=None,
         server_url=None,
         max_concurrency=settings.max_concurrency,
+        **engine_kwargs,
     ), engine
 
 

@@ -76,12 +76,54 @@ def test_vlm_rejects_invalid_url(value: str) -> None:
         VlmConfig(server_url=value)
 
 
-@pytest.mark.parametrize("field", ["http_timeout", "max_concurrency"])
+@pytest.mark.parametrize("field", ["http_timeout", "max_concurrency", "llama_n_parallel", "llama_n_ctx_seq", "llama_n_threads"])
 @pytest.mark.parametrize("value", [0, -1, True, 1.5])
 def test_vlm_rejects_invalid_limits(field: str, value: object) -> None:
-    """连接超时和推理并发只接受正整数。"""
+    """连接超时、推理并发与 llama.cpp 整数参数只接受正整数。"""
     with pytest.raises(ValidationError):
         VlmConfig.model_validate({field: value})
+
+
+def test_vlm_llama_tuning_config_and_forwarding(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """验证 llama.cpp 参数的 YAML/环境变量解析、空值回退与客户端转发边界。"""
+    from mineru.model.vlm import client as vlm_client, runtime, selector
+
+    config_file = tmp_path / "llama_vlm.yaml"
+    config_file.write_text(
+        "model:\n  vlm:\n    engine: llama-cpp\n    llama_n_parallel: 6\n"
+        "    llama_n_ctx_seq: 4096\n    llama_n_threads: 5\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("MINERU_CONFIG", str(config_file))
+    monkeypatch.setenv("MINERU_MODEL_VLM_LLAMA_N_PARALLEL", "8")
+    monkeypatch.setenv("MINERU_MODEL_VLM_LLAMA_N_THREADS", "")
+    loaded = _load_effective_config()
+    assert loaded.config.model.vlm.llama_n_parallel == 8
+    assert loaded.config.model.vlm.llama_n_ctx_seq == 4096
+    assert loaded.config.model.vlm.llama_n_threads is None
+    assert loaded.sources[("model", "vlm", "llama_n_parallel")] == "env"
+    assert loaded.sources[("model", "vlm", "llama_n_ctx_seq")] == "file"
+
+    calls: list[dict[str, Any]] = []
+
+    def fake_get_model(self: Any, **kwargs: Any) -> object:
+        calls.append(kwargs)
+        return object()
+
+    monkeypatch.setattr(runtime.ModelSingleton, "get_model", fake_get_model)
+    monkeypatch.setattr(selector, "get_vlm_engine", lambda requested, is_async=True: f"{requested}-engine")
+
+    vlm_client.get_vlm_predictor(VlmConfig(engine="llama-cpp", llama_n_parallel=8, llama_n_ctx_seq=4096, llama_n_threads=6))
+    assert calls[-1]["backend"] == "llama-cpp-engine"
+    assert calls[-1]["n_parallel"] == 8
+    assert calls[-1]["n_ctx_seq"] == 4096
+    assert calls[-1]["n_threads"] == 6
+
+    # 非 llama 引擎与未设置默认都不注入 llama 专属参数。
+    vlm_client.get_vlm_predictor(VlmConfig(engine="llama-cpp"))
+    assert not any(key in calls[-1] for key in ("n_parallel", "n_ctx_seq", "n_threads"))
+    vlm_client.get_vlm_predictor(VlmConfig(engine="mlx", llama_n_parallel=8))
+    assert not any(key in calls[-1] for key in ("n_parallel", "n_ctx_seq", "n_threads"))
 
 
 @pytest.mark.parametrize(("env_name", "field"), [("MINERU_VL_API_KEY", "api_key"), ("MINERU_VL_MODEL_NAME", "model")])

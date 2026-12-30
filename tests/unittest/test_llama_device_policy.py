@@ -237,3 +237,42 @@ def test_real_model_factory_applies_plan_at_engine_construction(
     assert serialize == ("1" if calibrated_gpu and not forced else None)
     assert backend == (None if use_gpu else "cpu")
     assert policy.SERIALIZE_ENV not in os.environ and "MINERU_LLAMA_CPP_BACKEND" not in os.environ
+
+
+def test_darwin_defaults_apply_gpu_threads_and_preserve_explicit_overrides(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """macOS Metal 默认注入 GPU 线程数，显式参数优先，显式纯 CPU（n_gpu_layers=0）不注入。"""
+    from mineru.model.vlm import runtime
+
+    monkeypatch.setattr(policy.sys, "platform", "darwin")
+    selection = policy.resolve_llama_device()
+    assert selection == policy.LlamaSelection(reason="platform_native")
+    assert policy.default_llama_threads(selection) == policy.DEFAULT_GPU_THREADS
+
+    captured: list[dict[str, object]] = []
+
+    def construct(*args: object, **kwargs: object) -> SimpleNamespace:
+        captured.append(dict(kwargs))
+        return SimpleNamespace(close=lambda: None)
+
+    monkeypatch.setitem(sys.modules, "mineru_llama_cpp", SimpleNamespace(Engine=construct))
+    monkeypatch.setattr(
+        runtime, "vlm_model_repo", lambda name: SimpleNamespace(paths={"main": "main.gguf", "mmproj": "mmproj.gguf"})
+    )
+    monkeypatch.setattr(
+        runtime, "MinerUClient", lambda **kwargs: SimpleNamespace(client=SimpleNamespace(health_probe_mode="none"))
+    )
+
+    runtime.ModelSingleton()._create_model("llama-cpp-engine", str(tmp_path), None)
+    assert captured[-1] == {"n_threads": policy.DEFAULT_GPU_THREADS}
+
+    # 显式参数优先于默认策略。
+    runtime.ModelSingleton()._create_model(
+        "llama-cpp-engine", str(tmp_path), None, n_parallel=6, n_ctx_seq=4096, n_threads=5
+    )
+    assert captured[-1] == {"n_parallel": 6, "n_ctx_seq": 4096, "n_threads": 5}
+
+    # 显式纯 CPU（n_gpu_layers=0）不注入 GPU 线程数默认。
+    runtime.ModelSingleton()._create_model("llama-cpp-engine", str(tmp_path), None, n_gpu_layers=0)
+    assert captured[-1] == {"n_gpu_layers": 0}

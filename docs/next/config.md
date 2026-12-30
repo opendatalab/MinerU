@@ -90,7 +90,10 @@ model:
 
 环境变量包括 `MINERU_MODEL_VLM_SERVER_URL`、`MINERU_MODEL_VLM_API_KEY`、
 `MINERU_MODEL_VLM_MODEL`、`MINERU_MODEL_VLM_HTTP_TIMEOUT` 和
-`MINERU_MODEL_VLM_MAX_CONCURRENCY`。API 启动时的优先级为：显式启动参数 > 环境变量 >
+`MINERU_MODEL_VLM_MAX_CONCURRENCY`。本地 `llama-cpp` 进程内引擎还支持可选正整数参数
+`llama_n_parallel`、`llama_n_ctx_seq`、`llama_n_threads`（对应环境变量
+`MINERU_MODEL_VLM_LLAMA_N_PARALLEL`、`MINERU_MODEL_VLM_LLAMA_N_CTX_SEQ`、
+`MINERU_MODEL_VLM_LLAMA_N_THREADS`；留空回落默认策略）。API 启动时的优先级为：显式启动参数 > 环境变量 >
 YAML > 默认值。启动参数及示例见 [api-server](cli/mineru-kit-api-server.md)。
 
 Python 的 `create_app()`、`MinerUParser`、`parse()` / `parse_async()` 以及底层分析入口

@@ -287,9 +287,10 @@ class ModelSingleton:
             selection = resolve_llama_device(n_gpu_layers=engine_kwargs.get("n_gpu_layers"))
             if selection.device == "cpu":
                 engine_kwargs["n_gpu_layers"] = 0
-            default_threads = default_llama_threads(selection)
-            if default_threads is not None:
-                engine_kwargs.setdefault("n_threads", default_threads)
+            if engine_kwargs.get("n_gpu_layers") != 0:
+                default_threads = default_llama_threads(selection)
+                if default_threads is not None:
+                    engine_kwargs.setdefault("n_threads", default_threads)
             try:
                 from mineru_llama_cpp import Engine
             except ImportError:

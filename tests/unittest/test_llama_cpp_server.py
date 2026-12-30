@@ -125,9 +125,11 @@ def _run_main(
     return executed[0], captured.out, model_dir
 
 
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
 def test_main_appends_engine_aligned_defaults(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str], platform: str
 ) -> None:
+    monkeypatch.setattr(sys, "platform", platform)
     argv, out, model_dir = _run_main(monkeypatch, tmp_path, capsys, [])
 
     assert argv[argv.index("--port") + 1] == llama_cpp_server.DEFAULT_PORT
@@ -136,13 +138,99 @@ def test_main_appends_engine_aligned_defaults(
     assert argv[argv.index("-m") + 1] == str(model_dir / "main.gguf")
     assert argv[argv.index("--mmproj") + 1] == str(model_dir / "mmproj.gguf")
     assert argv[argv.index("--alias") + 1] == "mineru-test-model"
-    assert argv[argv.index("--parallel") + 1] == str(llama_cpp_server.DEFAULT_N_PARALLEL)
     assert argv[argv.index("--n-gpu-layers") + 1] == str(llama_cpp_server.DEFAULT_N_GPU_LAYERS)
-    assert "--no-kv-unified" in argv
     assert argv[argv.index("--cache-ram") + 1] == "0"
-    # 训练上下文 40960 × 默认并发 4，且来自 key 顺序颠倒的 GGUF。
-    assert argv[argv.index("--ctx-size") + 1] == "163840"
+    if platform == "darwin":
+        parallel = int(argv[argv.index("--parallel") + 1])
+        per_slot = int(argv[argv.index("--kv-unified-per-slot") + 1])
+        assert parallel == llama_cpp_server.DEFAULT_DARWIN_N_PARALLEL
+        assert per_slot == 40960
+        assert "--kv-unified" in argv
+        assert "--no-kv-unified" not in argv
+        # 不应将共享池压低至小于 parallel × per_slot；省略 --ctx-size 由 server 自动按乘积分配。
+        if "--ctx-size" in argv:
+            assert int(argv[argv.index("--ctx-size") + 1]) >= parallel * per_slot
+        else:
+            assert "--ctx-size" not in argv
+    else:
+        assert argv[argv.index("--parallel") + 1] == str(llama_cpp_server.DEFAULT_N_PARALLEL)
+        assert "--no-kv-unified" in argv
+        assert "--kv-unified" not in argv
+        assert "--kv-unified-per-slot" not in argv
+        # 训练上下文 40960 × 4 硬分区池容量，且来自 key 顺序颠倒的 GGUF。
+        assert argv[argv.index("--ctx-size") + 1] == "163840"
     assert "start llama.cpp server:" in out
+
+
+def test_main_darwin_unreadable_gguf_context_keeps_conservative_parallel(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """macOS 下无法读取 GGUF 训练上下文且未显式指定 per-slot 时不盲目放开 12 槽，避免超卖。"""
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(llama_cpp_server, "_read_gguf_context_length", lambda path: 0)
+    argv, _, _ = _run_main(monkeypatch, tmp_path, capsys, [])
+    assert argv[argv.index("--parallel") + 1] == str(llama_cpp_server.DEFAULT_N_PARALLEL)
+    assert "--kv-unified" in argv
+    assert "--kv-unified-per-slot" not in argv
+    assert "--ctx-size" not in argv
+
+
+def test_main_darwin_explicit_ctx_keeps_conservative_parallel(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """macOS 下用户显式指定 --ctx-size 且未给 --parallel 时回退保守 4 槽，避免小池被 12 槽超卖。"""
+    monkeypatch.setattr(sys, "platform", "darwin")
+    argv, _, _ = _run_main(monkeypatch, tmp_path, capsys, ["--ctx-size", "32768"])
+    assert argv[argv.index("--parallel") + 1] == str(llama_cpp_server.DEFAULT_N_PARALLEL)
+    assert "--kv-unified" in argv
+    assert "--kv-unified-per-slot" not in argv
+
+
+def test_main_darwin_respects_no_kv_unified_and_cpu_fallback(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """macOS 显式禁用 unified KV 或指定纯 CPU 时回退到硬分区 4 槽默认，不注入 per-slot 上限。"""
+    monkeypatch.setattr(sys, "platform", "darwin")
+    dir_no_kvu = tmp_path / "no_kvu"
+    dir_cpu = tmp_path / "cpu"
+    dir_no_kvu.mkdir()
+    dir_cpu.mkdir()
+    argv_no_kvu, _, _ = _run_main(monkeypatch, dir_no_kvu, capsys, ["--no-kv-unified"])
+    assert argv_no_kvu[argv_no_kvu.index("--parallel") + 1] == str(llama_cpp_server.DEFAULT_N_PARALLEL)
+    assert "--kv-unified" not in argv_no_kvu
+    assert "--kv-unified-per-slot" not in argv_no_kvu
+    assert argv_no_kvu[argv_no_kvu.index("--ctx-size") + 1] == "163840"
+
+    argv_cpu, _, _ = _run_main(monkeypatch, dir_cpu, capsys, ["-ngl", "0"])
+    assert argv_cpu[argv_cpu.index("--parallel") + 1] == str(llama_cpp_server.DEFAULT_N_PARALLEL)
+    assert "--no-kv-unified" in argv_cpu
+    assert "--kv-unified-per-slot" not in argv_cpu
+    assert "--threads" not in argv_cpu
+
+
+@pytest.mark.parametrize(
+    ("extra_args", "env_name", "env_val"),
+    [
+        (["--kv-unified-per-slot", "16384"], None, None),
+        ([], "LLAMA_ARG_KV_UNIFIED_PER_SLOT", "16384"),
+    ],
+    ids=["cli", "env"],
+)
+def test_main_darwin_respects_explicit_kv_per_slot(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    extra_args: list[str],
+    env_name: str | None,
+    env_val: str | None,
+) -> None:
+    """macOS 下用户显式指定 --kv-unified-per-slot 或对应环境变量时不重复注入。"""
+    monkeypatch.setattr(sys, "platform", "darwin")
+    if env_name is not None and env_val is not None:
+        monkeypatch.setenv(env_name, env_val)
+    argv, _, _ = _run_main(monkeypatch, tmp_path, capsys, extra_args)
+    assert argv.count("--kv-unified-per-slot") == (1 if extra_args else 0)
+    assert "--kv-unified" in argv
 
 
 @pytest.mark.parametrize(
@@ -486,23 +574,31 @@ def test_main_env_ngl_suppresses_default_and_drives_mmproj_offload(
     assert ("--no-mmproj-offload" in argv) is expect_no_mmproj_offload
 
 
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
 @pytest.mark.parametrize(
-    ("env_name", "suppressed_flag"),
+    ("env_name", "suppressed_flags"),
     [
-        ("LLAMA_ARG_PORT", "--port"),
-        ("LLAMA_ARG_KV_UNIFIED", "--no-kv-unified"),
-        ("LLAMA_ARG_CACHE_RAM", "--cache-ram"),
+        ("LLAMA_ARG_PORT", ("--port",)),
+        ("LLAMA_ARG_KV_UNIFIED", ("--no-kv-unified", "--kv-unified")),
+        ("LLAMA_ARG_CACHE_RAM", ("--cache-ram",)),
     ],
     ids=["port", "kv-unified", "cache-ram"],
 )
 def test_main_env_setting_suppresses_matching_default(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str], env_name: str, suppressed_flag: str
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    platform: str,
+    env_name: str,
+    suppressed_flags: tuple[str, ...],
 ) -> None:
     """env 已配置的项不再追加默认值（CLI 追加会以更高优先级压掉环境配置）。"""
+    monkeypatch.setattr(sys, "platform", platform)
     monkeypatch.setenv(env_name, "1")
     argv, _, _ = _run_main(monkeypatch, tmp_path, capsys, [])
 
-    assert suppressed_flag not in argv
+    for flag in suppressed_flags:
+        assert flag not in argv
 
 
 def test_main_env_alias_suppresses_registry_alias(
@@ -580,17 +676,20 @@ def test_main_respects_user_alias_and_keeps_default_model_pair(
     assert str(model_dir / "main.gguf") in argv
 
 
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
 @pytest.mark.parametrize(
     "kv_args",
     [["-kvu"], ["--kv-unified"], ["-no-kvu"], ["--no-kv-unified"]],
     ids=["short", "long", "no-short", "no-long"],
 )
 def test_main_respects_user_kv_unified_choice(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str], kv_args: list[str]
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str], platform: str, kv_args: list[str]
 ) -> None:
+    monkeypatch.setattr(sys, "platform", platform)
     argv, _, _ = _run_main(monkeypatch, tmp_path, capsys, kv_args)
 
     assert argv.count("--no-kv-unified") == (1 if "--no-kv-unified" in kv_args else 0)
+    assert argv.count("--kv-unified") == (1 if "--kv-unified" in kv_args else 0)
 
 
 def test_main_redacts_secrets_in_startup_banner(

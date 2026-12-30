@@ -43,9 +43,12 @@ class LlamaSelection:
 
 
 def default_llama_threads(selection: LlamaSelection) -> int | None:
-    """GPU 减少 CPU 线程开销；CPU 和未决原生路由保留 llama.cpp 的自动计算。"""
+    """GPU 减少 CPU 线程开销；macOS 原生 Metal 同步规避多能效级下探测过少线程。"""
     if selection.device == "gpu" or selection.reason == "explicit_gpu":
         return DEFAULT_GPU_THREADS
+    if selection.reason == "platform_native" and sys.platform == "darwin":
+        if os.environ.get("MINERU_LLAMA_CPP_BACKEND") != "cpu":
+            return DEFAULT_GPU_THREADS
     return None
 
 
