@@ -20,7 +20,7 @@ from docvortex.assets import rotate_image_to_upright as _rotate_visual_block_ima
 from docvortex.document.pdf import PDFPage, PDFPageTextGeometry, PDFPageVectorGeometry, get_lines_from_chars
 from docvortex.geometry import bbox_center as _table_bbox_center
 from docvortex.geometry import bbox_to_quad as _medium_bbox_to_quad
-from docvortex.geometry import calculate_overlap_area_in_bbox1_area_ratio
+from docvortex.geometry import calculate_overlap_area_2_minbox_area_ratio, calculate_overlap_area_in_bbox1_area_ratio
 from docvortex.geometry import normalize_quarter_turn_angle as _normalize_visual_block_angle
 from docvortex.geometry import rotate_bbox as _rotate_medium_table_bbox
 from loguru import logger
@@ -35,6 +35,7 @@ from .constants import (
     TABLE_TEXT_ORIENTATION_MIN_DOMINANCE_RATIO,
     TABLE_TEXT_ORIENTATION_MIN_VALID_LINES,
 )
+from .layout import _layout_item_to_content_block
 from .model_inputs import (
     _basic_inline_math_parts,
     _bbox_to_pixel_bbox,
@@ -219,6 +220,65 @@ def _remove_native_table_formula_items(
     return removed_block_count, removed_layout_count
 
 
+def _has_repeated_column_overlaps(items: list[dict[str, Any]]) -> bool:
+    """至少两行出现窄高行名与宽扁标题交叠，单行重复检测不足以推断表格。"""
+    first = None
+    for left, wide in zip(items, items[1:]):
+        if left["label"] != "paragraph_title" or wide["label"] != "paragraph_title":
+            continue
+        a, b = left["bbox"], wide["bbox"]
+        if not (
+            b[2] - b[0] > 2 * (a[2] - a[0])
+            and a[3] - a[1] > 1.5 * (b[3] - b[1])
+            and calculate_overlap_area_2_minbox_area_ratio(a, b) > 0.4
+        ):
+            continue
+        if first is None:
+            first = a
+        elif first[3] <= a[1] and max(first[0], a[0]) < min(first[2], a[2]):
+            return True
+    return False
+
+
+def _native_table_probes(
+    page_blocks: list[dict[str, Any]], layout_res: list[dict[str, Any]], page_size: tuple[int, int]
+) -> list[dict[str, Any]]:
+    """在图题和图注之间试探漏检的表格，只生成原生恢复候选，不改动原版面。"""
+    probes = []
+    for start, caption in enumerate(layout_res):
+        if caption.get("label") != "figure_title":
+            continue
+        end = start + 1
+        while end < len(layout_res) and layout_res[end].get("label") in {"text", "paragraph_title"}:
+            end += 1
+        if end == len(layout_res) or layout_res[end].get("label") != "vision_footnote":
+            continue
+        items = layout_res[start + 1 : end]
+        if not _has_repeated_column_overlaps(items):
+            continue
+        # 首行和末行也可能漏检，纵向边界取图题与图注，不能只包住已有文字框。
+        boxes = [item["bbox"] for item in items]
+        bounds = (min(b[0] for b in boxes), caption["bbox"][3], max(b[2] for b in boxes), layout_res[end]["bbox"][1])
+        if any(calculate_overlap_area_in_bbox1_area_ratio(b, bounds) <= 0.95 for b in boxes):
+            continue
+        # 阅读顺序可能跨栏，避免侵入区间外的表格、公式或其他正文。
+        if any(
+            _table_bbox_intersection(item["bbox"], bounds) is not None
+            for i, item in enumerate(layout_res)
+            if i < start or i > end
+        ):
+            continue
+        table = _layout_item_to_content_block({"label": "table", "bbox": bounds}, page_size)
+        anchor = _layout_item_to_content_block(caption, page_size)
+        if table is None or anchor is None or anchor not in page_blocks:
+            continue
+        # 行内公式等检测项不会生成正文块，不能直接沿用 layout 的下标。
+        probes.append(
+            {"table_block": table, "table_bbox": bounds, "complex_reasons": set(), "insert_at": page_blocks.index(anchor) + 1}
+        )
+    return probes
+
+
 def _apply_native_txt_table_priority(
     model_list: list[list[dict[str, Any]]],
     images_layout_res: list[list[dict[str, Any]]],
@@ -262,6 +322,9 @@ def _apply_native_txt_table_priority(
                 }
             )
 
+        probes = _native_table_probes(page_blocks, layout_res, page_size)
+        total += len(probes)
+        table_entries.extend(probes)
         if not table_entries:
             continue
 
@@ -344,6 +407,14 @@ def _apply_native_txt_table_priority(
                     f"Hybrid native table rejected and kept model fallback: page_idx={page_idx}, bbox={table_block.get('bbox')}"
                 )
                 continue
+            if "insert_at" in table_entry:
+                # 推断框没有模型表格兜底，只接受文字覆盖与结构评分均满分的多行多列表格。
+                from docvortex.content.table import build_table_state_from_html
+
+                state = build_table_state_from_html(result.html) if result.confidence == 1.0 else None
+                if state is None or len(state.rows) < 2 or state.total_cols < 2:
+                    rejected += 1
+                    continue
             table_block["content"] = result.html
             accepted_entries.append(table_entry)
             accepted += 1
@@ -352,6 +423,11 @@ def _apply_native_txt_table_priority(
                 f"page_idx={page_idx}, bbox={table_block.get('bbox')}, "
                 f"source={result.source}, confidence={result.confidence:.3f}"
             )
+
+        # 倒序插入已确认的表格，失败的试探框始终不会进入模型识别。
+        for entry in reversed(accepted_entries):
+            if "insert_at" in entry:
+                page_blocks.insert(entry["insert_at"], entry["table_block"])
 
         page_removed_formula_blocks, page_removed_formula_layout_items = _remove_native_table_formula_items(
             page_blocks,

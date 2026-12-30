@@ -297,6 +297,49 @@ def test_nested_filter_preserves_partial_overlap_cross_labels_and_formula_class_
     assert PPDocLayoutV4PostProcessor._filter_nested_text_boxes(boxes) == boxes
 
 
+@pytest.mark.parametrize("label", ["footnote", "text"])
+def test_merge_partial_last_line_in_reading_order(processor: type[PPDocLayoutV4PostProcessor], label: str) -> None:
+    """复现 demo1 仅覆盖邮箱行 65.7% 的脚注，正文也用相同约束，保留下一段和原输入。"""
+    block = _layout_box(label, (122, 1840, 1515, 1925), index=1)
+    tail = _layout_box(label, (155, 1902, 725, 1937), index=2, score=0.54)
+    following = _layout_box(label, (122, 1950, 850, 2010), index=3)
+    boxes = [tail, following, block]
+    original = deepcopy(boxes)
+    assert processor._apply_layout_post_process(boxes) == [
+        dict(block, bbox=[122, 1840, 1515, 1937]),
+        dict(following, index=2),
+    ]
+    assert processor._apply_layout_post_process(boxes, use_paddlex_filter_boxes=False) == [block, tail, following]
+    assert boxes == original
+
+
+def test_text_tail_keeps_independent_lines_and_semantic_boundaries() -> None:
+    """跨栏、交叠不足、扩张过大、独立标题和非相邻框均不可套用末行规则。"""
+    first = _layout_box("text", (0, 0, 100, 100), index=1)
+    tail = _layout_box("text", (10, 85, 80, 110), index=2)
+    title = _layout_box("paragraph_title", (10, 85, 80, 110), index=2)
+    for boxes in (
+        [first, dict(tail, bbox=[10, 85, 101, 110])],
+        [first, dict(tail, bbox=[10, 90, 80, 110])],
+        [first, dict(tail, bbox=[10, 60, 80, 126])],
+        [first, title],
+        [dict(title, bbox=first["bbox"], index=1), title],
+        [first, _layout_box("text", (150, 0, 250, 100), index=2), dict(tail, index=3)],
+    ):
+        assert PPDocLayoutV4PostProcessor._apply_layout_post_process(boxes) == boxes
+
+
+def test_text_tail_merge_does_not_chain() -> None:
+    """合框新增的范围不能继续吸收第三行。"""
+    first = _layout_box("text", (0, 0, 100, 100), index=1)
+    tail = _layout_box("text", (0, 80, 40, 115), index=2)
+    third = _layout_box("text", (50, 100, 90, 125), index=3)
+    assert PPDocLayoutV4PostProcessor._apply_layout_post_process([first, tail, third]) == [
+        dict(first, bbox=[0, 0, 100, 115]),
+        dict(third, index=2),
+    ]
+
+
 def test_footnote_absorbs_only_its_nested_text(processor: type[PPDocLayoutV4PostProcessor]) -> None:
     """脚注仅吸收自身覆盖的重复文本，不删除脚注外的完整文本。"""
     boxes = [

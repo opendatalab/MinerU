@@ -776,6 +776,31 @@ class PPDocLayoutV4PostProcessor:
         return filtered_boxes
 
     @classmethod
+    def _merge_text_tails(cls, boxes: List[Dict]) -> List[Dict]:
+        """按最终阅读顺序吸收跨过同类正文或脚注下沿的重复末行，合并结果不再参与判断。"""
+        merged = []
+        pos = 0
+        while pos < len(boxes):
+            block = boxes[pos]
+            merged.append(block)
+            pos += 1
+            if pos == len(boxes) or block["label"] not in {"text", "footnote"}:
+                continue
+            tail = boxes[pos]
+            if tail["label"] != block["label"] or any(
+                cls._is_formula_box(box) or cls._is_formula_number_box(box) for box in (block, tail)
+            ):
+                continue
+            a, b = block["bbox"], tail["bbox"]
+            if not (a[0] <= b[0] < b[2] <= a[2] and a[1] < b[1] < a[3] < b[3]):
+                continue
+            # 横向完全包含时，外接框面积增幅等于高度增幅。
+            if b[3] - a[3] <= 0.25 * (a[3] - a[1]) and cls._calculate_overlap_ratio(a, b) > 0.5:
+                merged[-1] = {**block, "bbox": cls._union_bbox(a, b)}
+                pos += 1
+        return merged
+
+    @classmethod
     def _apply_layout_post_process(
         cls,
         boxes: List[Dict],
@@ -828,6 +853,7 @@ class PPDocLayoutV4PostProcessor:
             cls._group_split_figure_row(processed_boxes, pair)
         if use_paddlex_filter_boxes:
             cls._order_nested_image_text(processed_boxes)
+            processed_boxes = cls._merge_text_tails(processed_boxes)
         return cls._renumber_indices(processed_boxes)
 
     # ------------------------------------------------------------------

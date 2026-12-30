@@ -3,9 +3,10 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Literal
+from typing import Any, Literal
 from unittest.mock import MagicMock
 
 import numpy as np
@@ -347,6 +348,82 @@ def test_hybrid_native_table_priority_keeps_none_and_exception_fallbacks(
     assert recover.call_count == 2
     assert [call.kwargs["angle"] for call in recover.call_args_list] == [270, 90]
     page.get_chars_with_geometry.assert_called_once_with()
+
+
+def _missed_table_layout() -> list[dict[str, Any]]:
+    """模拟财报两行标题跨列的版面，图题与首个正文块之间留出漏掉的表头。"""
+    return [
+        {"label": "inline_formula", "bbox": [10, 5, 20, 10]},
+        {"label": "figure_title", "bbox": [10, 15, 50, 20]},
+        {"label": "text", "bbox": [10, 30, 190, 50]},
+        {"label": "paragraph_title", "bbox": [10, 60, 30, 80]},
+        {"label": "paragraph_title", "bbox": [11, 60, 130, 72]},
+        {"label": "text", "bbox": [35, 72, 190, 115]},
+        {"label": "paragraph_title", "bbox": [10, 120, 30, 140]},
+        {"label": "paragraph_title", "bbox": [11, 120, 130, 132]},
+        {"label": "text", "bbox": [35, 132, 190, 170]},
+        {"label": "vision_footnote", "bbox": [10, 180, 90, 190]},
+    ]
+
+
+@pytest.mark.parametrize("effort", ["medium", "high"])
+def test_native_table_probe_replaces_only_confirmed_body(
+    monkeypatch: pytest.MonkeyPatch, effort: Literal["medium", "high"]
+) -> None:
+    """只在成功后用表体替换区间内的文本，未生成块的公式不影响插入顺序。"""
+    layout = _missed_table_layout()
+    html = "<table><tr><td>名称</td><td>观点</td></tr><tr><td>A</td><td>B</td></tr></table>"
+    recover = MagicMock(return_value=SimpleNamespace(html=html, confidence=1.0, source="sparse_multiline"))
+    monkeypatch.setattr(pdf_tables, "recover_table_region", recover)
+    with Image.new("RGB", (200, 200)) as image:
+        blocks = pdf_layout._build_vl_style_layout_blocks([layout], [image])[0]
+        caption, note = blocks[0], blocks[-1]
+        summary = pdf_tables._apply_native_txt_table_priority(
+            [blocks], [layout], [_build_native_pdf_page()], [{"img_pil": image, "scale": 2.0}], effort=effort
+        )
+    assert recover.call_args.args[1] == pytest.approx([5, 10, 95, 90])
+    assert blocks == [caption, {"type": BlockType.TABLE, "bbox": [0.05, 0.1, 0.95, 0.9], "angle": 0, "content": html}, note]
+    assert layout == _missed_table_layout()
+    assert summary == pdf_tables._NativeTablePrioritySummary(total=1, accepted=1, removed_internal_text=7)
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        None,
+        pdf_tables.PDFTableRecoveryError("broken"),
+        SimpleNamespace(html="<table><tr><td>A</td><td>B</td></tr></table>", confidence=1.0),
+        SimpleNamespace(html="<table><tr><td>A</td></tr><tr><td>B</td></tr></table>", confidence=1.0),
+        SimpleNamespace(html="<table><tr><td>A</td><td>B</td></tr><tr><td>C</td><td>D</td></tr></table>", confidence=0.9),
+    ],
+)
+def test_native_table_probe_rejection_preserves_blocks(monkeypatch: pytest.MonkeyPatch, result: Any) -> None:
+    """拒绝、异常和结构证据不足时原块不变，临时表格也不向后传递。"""
+    layout = _missed_table_layout()
+    monkeypatch.setattr(pdf_tables, "recover_table_region", MagicMock(side_effect=[result]))
+    with Image.new("RGB", (200, 200)) as image:
+        blocks = pdf_layout._build_vl_style_layout_blocks([layout], [image])[0]
+        original = deepcopy(blocks)
+        summary = pdf_tables._apply_native_txt_table_priority(
+            [blocks], [layout], [_build_native_pdf_page()], [{"img_pil": image}], effort="medium"
+        )
+    assert summary.total == summary.rejected + summary.errors == 1
+    assert blocks == original
+    assert layout == _missed_table_layout()
+
+
+def test_native_table_probe_skips_ambiguous_layouts() -> None:
+    """单次交叠、缺失图注、已有表格或阅读顺序外的公式都不应触发原生探测。"""
+    layout = _missed_table_layout()
+    for items in (
+        layout[:6] + layout[-1:],
+        layout[:-1],
+        layout[:5] + [{"label": "table", "bbox": [35, 72, 190, 115]}] + layout[6:],
+        layout + [{"label": "inline_formula", "bbox": [25, 40, 45, 50]}],
+    ):
+        with Image.new("RGB", (200, 200)) as image:
+            blocks = pdf_layout._build_vl_style_layout_blocks([items], [image])[0]
+            assert pdf_tables._native_table_probes(blocks, items, image.size) == []
 
 
 def test_medium_table_tasks_skip_native_html_and_keep_model_fallback() -> None:
