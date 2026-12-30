@@ -9,6 +9,7 @@ from docvortex.image import minimum_rectangle
 from mineru.model.table.rec.lynxtsr.grid import build_cells
 from mineru.model.table.rec.lynxtsr.main import LynxStructure, LynxTSR
 from mineru.model.table.rec.unet_table.main import WiredTableRecognition
+from mineru.model.table.rec.unet_table.table_recover import TableRecover
 from mineru.model.table.rec.unet_table.utils import LoadImage
 from mineru.model.table.rec.unet_table.utils_table_line_rec import (
     _iter_connected_component_coords,
@@ -187,3 +188,30 @@ def test_unet_fill_blank_rec_keeps_bgr_channel_order_and_contrast() -> None:
     assert len(crops) == 2
     assert crops[0][15, 15].tolist() == [0, 0, 200]
     assert crops[1][15, 15].tolist() == [255, 160, 0]
+
+
+def _poly(rect):
+    """构造 [TL, BL, BR, TR] 四点框。"""
+    x0, y0, x1, y1 = rect
+    return np.array([[x0, y0], [x0, y1], [x1, y1], [x1, y0]], dtype=float)
+
+
+def test_table_recover_column_assign_with_unsorted_row_cells():
+    """同行单元格若按检测顺序而非从左到右排列，列起始下标仍应按 x 坐标正确分配。"""
+    # 两行两列，第 0 行检测顺序为 [右列, 左列]，模拟无框表检测顺序不一致。
+    polygons = np.stack(
+        [
+            _poly((100, 0, 200, 40)),  # idx 0: row0 col1 (detected first)
+            _poly((0, 0, 100, 40)),     # idx 1: row0 col0 (detected second)
+            _poly((0, 40, 100, 80)),    # idx 2: row1 col0
+            _poly((100, 40, 200, 80)),  # idx 3: row1 col1
+        ]
+    )
+    recover = TableRecover()
+    table_res, logic_points = recover(polygons, rows_thresh=10, col_thresh=15)
+    assert logic_points.shape == (4, 4)
+    # 按检测顺序：idx0(row0右列)应在列1，idx1(row0左列)应在列0
+    assert list(logic_points[0]) == [0, 0, 1, 1]
+    assert list(logic_points[1]) == [0, 0, 0, 0]
+    assert list(logic_points[2]) == [1, 1, 0, 0]
+    assert list(logic_points[3]) == [1, 1, 1, 1]

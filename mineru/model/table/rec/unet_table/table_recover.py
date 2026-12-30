@@ -148,7 +148,8 @@ class TableRecover:
         merge_thresh = 10
         for cur_row, col_list in rows.items():
             one_col_result, one_row_result = {}, {}
-            for one_col in col_list:
+            sorted_col_list = sorted(col_list, key=lambda idx: polygons[idx][0, 0])
+            for one_col in sorted_col_list:
                 box = polygons[one_col]
                 box_width = self.compute_L2(box[3, :], box[0, :])
 
