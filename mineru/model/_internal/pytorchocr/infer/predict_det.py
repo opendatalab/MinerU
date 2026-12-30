@@ -1,6 +1,8 @@
 # Copyright (c) Opendatalab. All rights reserved.
+from collections import deque
 import sys
 from contextlib import closing
+from typing import Any
 
 import numpy as np
 import time
@@ -123,30 +125,86 @@ class TextDetector(BaseOCRV20):
         super(TextDetector, self).__init__(network_config, **kwargs)
         self.load_pytorch_weights(self.weights_path)
         self.net.eval()
+        use_mps_det_fp16 = False
         if str(self.device).partition(":")[0] == "mps" and network_config.get("Head", {}).get("mode") == "ppocrv6":
             # Torch 2.14 前最近邻上采样等算子仍按形状建图，混合尺寸首轮保留 CPU 路径。
             if Version(torch.__version__) < Version("2.14"):
                 self.device = "cpu"
             else:
-                from ..modeling.det_mps import prepare_mps_detector
+                from ..modeling.det_mps import can_use_mps_det_fp16, prepare_mps_detector
 
                 # 严格加载原始权重后，在 CPU 上一次性融合并重排，再随网络迁移到 MPS。
                 prepare_mps_detector(self.net)
-        # Tiny/seal det 的 BatchNorm 统计值超出 fp16 范围，所有设备均固定 fp32；rec/cls 仍使用各自精度策略。
+                use_mps_det_fp16 = can_use_mps_det_fp16(self.net)
+        # 未融合 BN 的 tiny/seal det 统计值可能超出 fp16 范围，仅在完成 BN 融合且参数范围安全时启用 MPS FP16。
         self._apply_inference_precision(
             self.device,
-            precision_override="fp32",
+            precision_override=None if use_mps_det_fp16 else "fp32",
         )
+        self._mps_u8_norm_params: torch.Tensor | None = None
+        if (
+            self.ocr_inference_dtype == torch.float16
+            and str(self.device).partition(":")[0] == "mps"
+            and getattr(self.resize_op, "resize_type", None) == 0
+            and hasattr(self.normalize_op, "scale")
+            and hasattr(self.normalize_op, "mean")
+        ):
+            scale_vals = np.asarray(self.normalize_op.scale, dtype=np.float32).reshape(-1)
+            mean_vals = np.asarray(self.normalize_op.mean, dtype=np.float32).reshape(-1)
+            if scale_vals.size == 3 and mean_vals.size == 3:
+                self._mps_u8_norm_params = torch.tensor(
+                    [*scale_vals.tolist(), *mean_vals.tolist()],
+                    device=self.device,
+                    dtype=torch.float32,
+                )
         for module in self.net.modules():
             if hasattr(module, 'rep'):
                 module.rep()
 
     def _preprocess_det_image(self, img):
         """执行 OCR-det 单图预处理，并保留后处理需要的原始尺寸信息。"""
+        if (
+            self._mps_u8_norm_params is not None
+            and isinstance(img, np.ndarray)
+            and img.dtype == np.uint8
+            and img.ndim == 3
+            and img.shape[2] == 3
+            and img.shape[0] > 0
+            and img.shape[1] > 0
+        ):
+            # MPS FP16 路径：用 Torch uint8 双线性缩放，留待 GPU Metal 内核一次完成归一化与 CHW 转换。
+            src_h, src_w = img.shape[:2]
+            resize_h, resize_w = self.resize_op.output_size(src_h, src_w)
+            if resize_h == src_h and resize_w == src_w:
+                resized_u8 = np.ascontiguousarray(img)
+            else:
+                arr = np.ascontiguousarray(img)
+                if not arr.flags.writeable:
+                    arr = arr.copy()
+                tensor = torch.from_numpy(arr).permute(2, 0, 1).unsqueeze(0)
+                resized = torch.nn.functional.interpolate(
+                    tensor, size=(resize_h, resize_w), mode="bilinear", align_corners=False
+                )
+                resized_u8 = resized.squeeze(0).permute(1, 2, 0).numpy()
+            shape = np.array([src_h, src_w, resize_h / float(src_h), resize_w / float(src_w)])
+            return resized_u8, shape, img.shape
         data = self.resize_op({"image": img})
         if data is None or data["image"] is None:
             return None
         return self.normalize_op.to_chw(data["image"]), data["shape"], img.shape
+
+    def _run_det_forward(self, batch_tensor: np.ndarray, *, non_blocking: bool = False) -> Any:
+        """将预处理批次送入推理设备（MPS FP16 路径支持 uint8 直接在 GPU 归一化）并执行前向。"""
+        with torch.inference_mode():
+            if batch_tensor.dtype == np.uint8 and self._mps_u8_norm_params is not None:
+                from ..modeling.det_mps import normalize_hwc_u8_to_chw_f16
+
+                u8_gpu = torch.from_numpy(batch_tensor).to(self.device, non_blocking=non_blocking)
+                inp = normalize_hwc_u8_to_chw_f16(u8_gpu, self._mps_u8_norm_params)
+            else:
+                inp = torch.from_numpy(batch_tensor).to(self.device, non_blocking=non_blocking)
+                inp = self._to_inference_dtype(inp)
+            return self.net(inp)
 
     def _should_only_clip_det_res(self):
         if self.det_algorithm == "SAST" and getattr(self, "det_sast_polygon", False):
@@ -221,21 +279,15 @@ class TextDetector(BaseOCRV20):
                 _, img_processed, shape_list, _ = item
                 single_tensor = np.expand_dims(np.ascontiguousarray(img_processed), axis=0)
                 single_shape = np.expand_dims(shape_list, axis=0)
-                with basic_model_lock("det"), torch.inference_mode():
-                    inp = torch.from_numpy(single_tensor)
-                    inp = inp.to(self.device)
-                    inp = self._to_inference_dtype(inp)
-                    outputs = self.net(inp)
+                with basic_model_lock("det"):
+                    outputs = self._run_det_forward(single_tensor)
                     preds = self._build_det_preds(outputs)
                 dt_boxes = self._postprocess_det_batch(preds, single_shape, [item], recovered_boxes)[0]
                 batch_results.append((dt_boxes, 0))
             return batch_results, time.time() - starttime
 
-        with basic_model_lock("det"), torch.inference_mode():
-            inp = torch.from_numpy(batch_tensor)
-            inp = inp.to(self.device)
-            inp = self._to_inference_dtype(inp)
-            outputs = self.net(inp)
+        with basic_model_lock("det"):
+            outputs = self._run_det_forward(batch_tensor)
             preds = self._build_det_preds(outputs)
 
         dt_boxes_batch = self._postprocess_det_batch(preds, batch_shapes, batch_items, recovered_boxes)
@@ -312,16 +364,60 @@ class TextDetector(BaseOCRV20):
                     items.append((index, *data))
             return items
 
+        # 保留已派发桶的 batch_tensor 引用直至 drain_one 完成 .cpu() 同步，避免 MPS non_blocking 拷入期间释放宿主内存。
+        pending: deque[tuple[list[int], list[_DetItem], np.ndarray, np.ndarray, Any, float]] = deque()
+        max_in_flight = 3
+
+        def drain_one() -> None:
+            """回读最早派发的 GPU 输出并执行 DB 后处理，与后续桶的前向计算重叠。"""
+            p_indices, p_items, p_batch_tensor, p_shapes, p_outputs, p_start = pending.popleft()
+            with basic_model_lock("det"):
+                preds = self._build_det_preds(p_outputs)
+            del p_batch_tensor
+            dt_boxes_batch = self._postprocess_det_batch(preds, p_shapes, p_items, recovered_boxes)
+            batch_elapse = (time.time() - p_start) / len(p_items)
+            for item, dt_boxes in zip(p_items, dt_boxes_batch, strict=True):
+                batch_results[item[0]] = (dt_boxes, batch_elapse)
+            progress_bar.update(len(p_indices))
+
         try:
             groups = detection_batches(img_list, max_batch_size, self.resize_op.output_size)
             prefetch = str(self.device).partition(":")[0] in {"cuda", "mps"}
             with closing(prepare_batches(groups, prepare, prefetch=prefetch)) as prepared:
                 for indices, items in zip(groups, prepared, strict=True):
-                    results, _ = self._batch_process_preprocessed(items, recovered_boxes)
-                    for item, result in zip(items, results, strict=True):
-                        batch_results[item[0]] = result
-                    progress_bar.update(len(indices))
+                    if not prefetch or not items:
+                        while pending:
+                            drain_one()
+                        results, _ = self._batch_process_preprocessed(items, recovered_boxes)
+                        for item, result in zip(items, results, strict=True):
+                            batch_results[item[0]] = result
+                        progress_bar.update(len(indices))
+                        continue
+                    try:
+                        batch_tensor = np.ascontiguousarray(np.stack([item[1] for item in items], axis=0))
+                        batch_shapes = np.stack([item[2] for item in items], axis=0)
+                    except Exception:
+                        while pending:
+                            drain_one()
+                        results, _ = self._batch_process_preprocessed(items, recovered_boxes)
+                        for item, result in zip(items, results, strict=True):
+                            batch_results[item[0]] = result
+                        progress_bar.update(len(indices))
+                        continue
+                    start_time = time.time()
+                    with basic_model_lock("det"):
+                        outputs = self._run_det_forward(batch_tensor, non_blocking=True)
+                    pending.append((indices, items, batch_tensor, batch_shapes, outputs, start_time))
+                    if len(pending) >= max_in_flight:
+                        drain_one()
+                while pending:
+                    drain_one()
         finally:
+            if pending:
+                if str(self.device).partition(":")[0] == "mps" and torch.backends.mps.is_available():
+                    with basic_model_lock("det"):
+                        torch.mps.synchronize()
+                pending.clear()
             if should_close_progress:
                 progress_bar.close()
 

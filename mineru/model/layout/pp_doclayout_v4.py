@@ -3,6 +3,7 @@
 
 import argparse
 from contextlib import closing
+from contextvars import ContextVar
 import json
 import sys
 from pathlib import Path
@@ -11,6 +12,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import torch
+from torch import nn
 from PIL import Image
 from tqdm import tqdm
 from transformers import PPDocLayoutV4ForObjectDetection
@@ -30,6 +32,204 @@ from .pp_doclayout_v4_base import (
 from .reading_order import decode_layout
 
 _MPS_SAFETENSORS_INIT_LOCK = Lock()
+_SKIP_DEFORM_HEAD: ContextVar[bool] = ContextVar("mineru_layout_skip_deform_head", default=False)
+
+
+def _is_eval_batch_norm(module: nn.Module) -> bool:
+    """识别普通 BatchNorm2d 与 Transformers 的冻结 BatchNorm 变体。"""
+    if isinstance(module, nn.BatchNorm2d):
+        return True
+    return all(
+        isinstance(getattr(module, attr, None), torch.Tensor)
+        for attr in ("weight", "bias", "running_mean", "running_var")
+    ) and "BatchNorm" in type(module).__name__
+
+
+def _fuse_conv_and_bn(conv: nn.Conv2d, bn: nn.Module, default_eps: float = 1e-5) -> nn.Conv2d | None:
+    """在 FP32 中把卷积与推理态批归一化精确折算为带偏置卷积，数值异常时返回 None 保持原结构。"""
+    weight = conv.weight.detach().float()
+    bias = (
+        conv.bias.detach().float()
+        if conv.bias is not None
+        else torch.zeros(conv.out_channels, dtype=torch.float32, device=weight.device)
+    )
+    bn_weight = bn.weight.detach().float()
+    bn_bias = bn.bias.detach().float()
+    running_mean = bn.running_mean.detach().float()
+    running_var = bn.running_var.detach().float()
+    eps = float(getattr(bn, "eps", default_eps))
+    scale = bn_weight * torch.rsqrt(running_var + eps)
+    fused_weight = weight * scale.reshape(-1, 1, 1, 1)
+    fused_bias = (bias - running_mean) * scale + bn_bias
+    if not (torch.isfinite(fused_weight).all() and torch.isfinite(fused_bias).all()):
+        return None
+    fused = nn.Conv2d(
+        conv.in_channels,
+        conv.out_channels,
+        conv.kernel_size,
+        stride=conv.stride,
+        padding=conv.padding,
+        dilation=conv.dilation,
+        groups=conv.groups,
+        bias=True,
+        padding_mode=conv.padding_mode,
+    ).to(device=conv.weight.device, dtype=conv.weight.dtype)
+    with torch.no_grad():
+        fused.weight.copy_(fused_weight.to(conv.weight.dtype))
+        fused.bias.copy_(fused_bias.to(conv.weight.dtype))
+    return fused
+
+
+class _FusedRepVggBlock(nn.Module):
+    """将 RepVGG 的 3×3 与 1×1 并行分支等价折算为单层 3×3 卷积。"""
+
+    def __init__(self, conv3: nn.Conv2d, conv1: nn.Conv2d, activation: nn.Module) -> None:
+        super().__init__()
+        fused = nn.Conv2d(
+            conv3.in_channels,
+            conv3.out_channels,
+            kernel_size=conv3.kernel_size,
+            stride=conv3.stride,
+            padding=conv3.padding,
+            dilation=conv3.dilation,
+            groups=conv3.groups,
+            bias=True,
+            padding_mode=conv3.padding_mode,
+        ).to(device=conv3.weight.device, dtype=conv3.weight.dtype)
+        with torch.no_grad():
+            weight = conv3.weight.detach().float().clone()
+            weight[:, :, 1:2, 1:2].add_(conv1.weight.detach().float())
+            bias3 = (
+                conv3.bias.detach().float()
+                if conv3.bias is not None
+                else torch.zeros(conv3.out_channels, device=weight.device)
+            )
+            bias1 = (
+                conv1.bias.detach().float()
+                if conv1.bias is not None
+                else torch.zeros(conv1.out_channels, device=weight.device)
+            )
+            fused.weight.copy_(weight.to(conv3.weight.dtype))
+            fused.bias.copy_((bias3 + bias1).to(conv3.weight.dtype))
+        self.conv = fused
+        self.activation = activation
+
+    def forward(self, hidden_state: torch.Tensor) -> torch.Tensor:
+        """执行合并后的 3×3 卷积与原激活函数。"""
+        return self.activation(self.conv(hidden_state))
+
+
+class _OptionalDeformHead(nn.Module):
+    """在不需页面矫正参数的 TXT 路径中按上下文跳过几何头前向。"""
+
+    def __init__(self, head: nn.Module) -> None:
+        super().__init__()
+        self.head = head
+
+    def forward(self, features: torch.Tensor) -> torch.Tensor | None:
+        """TXT 批量预测跳过矫正头，带几何预测路径保持原始输出。"""
+        if _SKIP_DEFORM_HEAD.get():
+            return None
+        return self.head(features)
+
+
+def _cast_outputs_to_fp32(obj: Any) -> Any:
+    """将半精度子模块返回张量递归提升回 FP32，供后续 FP32 解码器与检测头使用。"""
+    if torch.is_tensor(obj):
+        return obj.float() if obj.is_floating_point() and obj.dtype != torch.float32 else obj
+    if isinstance(obj, tuple):
+        return tuple(_cast_outputs_to_fp32(item) for item in obj)
+    if isinstance(obj, list):
+        return [_cast_outputs_to_fp32(item) for item in obj]
+    if isinstance(obj, dict):
+        for key, value in list(obj.items()):
+            obj[key] = _cast_outputs_to_fp32(value)
+        return obj
+    return obj
+
+
+class _MpsFp16Submodule(nn.Module):
+    """仅在 MPS 上对指定子模块（主干与编码器）启用 FP16 自动混合精度，并在边界恢复 FP32。"""
+
+    def __init__(self, module: nn.Module) -> None:
+        super().__init__()
+        self.module = module
+
+    def forward(self, *args: Any, **kwargs: Any) -> Any:
+        """在 MPS 上以 FP16 执行卷积/编码前向，输出转回 FP32 以保持解码框坐标稳定。"""
+        with torch.autocast(device_type="mps", dtype=torch.float16):
+            outputs = self.module(*args, **kwargs)
+        return _cast_outputs_to_fp32(outputs)
+
+
+def _fuse_layout_model(model: nn.Module, *, enable_mps_fp16_encoder: bool = False) -> None:
+    """对评估态 PP-DocLayoutV4 执行精确 Conv+BN 融合、RepVGG 重参数化、可选几何头与 MPS 编码器半精度包装。"""
+    if not isinstance(model, nn.Module):
+        return
+    for module in model.modules():
+        conv = getattr(module, "convolution", None)
+        norm = getattr(module, "normalization", None)
+        if isinstance(conv, nn.Conv2d) and isinstance(norm, nn.Module) and _is_eval_batch_norm(norm):
+            fused_conv = _fuse_conv_and_bn(conv, norm)
+            if fused_conv is not None:
+                module.convolution = fused_conv
+                module.normalization = nn.Identity()
+            continue
+        conv = getattr(module, "conv", None)
+        norm = getattr(module, "norm", None)
+        if isinstance(conv, nn.Conv2d) and isinstance(norm, nn.Module) and _is_eval_batch_norm(norm):
+            fused_conv = _fuse_conv_and_bn(conv, norm)
+            if fused_conv is not None:
+                module.conv = fused_conv
+                module.norm = nn.Identity()
+            continue
+        if isinstance(module, nn.Sequential) and len(module) == 2:
+            if isinstance(module[0], nn.Conv2d) and _is_eval_batch_norm(module[1]):
+                fused_conv = _fuse_conv_and_bn(module[0], module[1])
+                if fused_conv is not None:
+                    module[0] = fused_conv
+                    module[1] = nn.Identity()
+
+    for name, module in list(model.named_modules()):
+        if type(module).__name__ != "PPDocLayoutV4RepVggBlock":
+            continue
+        conv1_layer = getattr(module, "conv1", None)
+        conv2_layer = getattr(module, "conv2", None)
+        c3 = getattr(conv1_layer, "conv", None)
+        c1 = getattr(conv2_layer, "conv", None)
+        n3 = getattr(conv1_layer, "norm", None)
+        n1 = getattr(conv2_layer, "norm", None)
+        a3 = getattr(conv1_layer, "activation", None)
+        a1 = getattr(conv2_layer, "activation", None)
+        activation = getattr(module, "activation", None)
+        if (
+            isinstance(c3, nn.Conv2d)
+            and isinstance(c1, nn.Conv2d)
+            and isinstance(n3, nn.Identity)
+            and isinstance(n1, nn.Identity)
+            and isinstance(a3, nn.Identity)
+            and isinstance(a1, nn.Identity)
+            and isinstance(activation, nn.Module)
+            and c3.kernel_size == (3, 3)
+            and c1.kernel_size == (1, 1)
+            and c3.stride == c1.stride == (1, 1)
+            and c3.padding == (1, 1)
+            and c1.padding == (0, 0)
+            and c3.groups == c1.groups
+            and c3.in_channels == c1.in_channels
+            and c3.out_channels == c1.out_channels
+        ):
+            model.set_submodule(name, _FusedRepVggBlock(c3, c1, activation))
+
+    inner = getattr(model, "model", None)
+    deform_head = getattr(inner, "deform_head", None)
+    if isinstance(deform_head, nn.Module) and not isinstance(deform_head, _OptionalDeformHead):
+        inner.deform_head = _OptionalDeformHead(deform_head)
+    if enable_mps_fp16_encoder and inner is not None:
+        for attr in ("backbone", "encoder"):
+            sub = getattr(inner, attr, None)
+            if isinstance(sub, nn.Module) and not isinstance(sub, _MpsFp16Submodule):
+                setattr(inner, attr, _MpsFp16Submodule(sub))
 
 
 def _warm_mps_safetensors(model_dir: str) -> None:
@@ -94,6 +294,7 @@ class PPDocLayoutV4LayoutModel(PPDocLayoutV4PostProcessor):
         self.config = self.model.config
         if [self.config.id2label[i] for i in range(len(self.config.id2label))] != list(PP_DOCLAYOUT_V4_LABELS):
             raise ValueError("Unexpected PP-DocLayoutV4 label mapping")
+        _fuse_layout_model(self.model, enable_mps_fp16_encoder=torch.device(self.device).type == "mps")
 
     def _preprocess_single_image(self, image: Union[np.ndarray, Image.Image]) -> Tuple[torch.Tensor, Tuple[int, int]]:
         """复用共享布局预处理，将 CHW 像素作为 Torch 张量返回。"""
@@ -105,8 +306,8 @@ class PPDocLayoutV4LayoutModel(PPDocLayoutV4PostProcessor):
         outputs: Any, target_sizes: Sequence[Tuple[int, int]]
     ) -> Tuple[List[np.ndarray], Optional[np.ndarray]]:
         """在设备端完成筛选与角点换算并回读到主机数组。"""
-        logits = outputs.logits
-        pred = outputs.pred_boxes
+        logits = outputs.logits.float()
+        pred = outputs.pred_boxes.float()
         batch, queries, classes = logits.shape
         if batch != len(target_sizes) or pred.shape != (batch, queries, 10):
             raise ValueError("PP-DocLayoutV4 output geometry does not match input")
@@ -116,12 +317,19 @@ class PPDocLayoutV4LayoutModel(PPDocLayoutV4PostProcessor):
         xy = pred[..., None, :2] + (pred[..., 2:].reshape(batch, queries, 4, 2) - 0.5)
         xy = xy.gather(1, ids[..., None, None].expand(-1, -1, 4, 2))
         xy = xy * xy.new_tensor([(width, height) for height, width in target_sizes])[:, None, None, :]
-        tensors = (labels, scores, xy, ids, outputs.relative_order_logits, outputs.successor_order_logits)
+        tensors = (
+            labels,
+            scores,
+            xy,
+            ids,
+            outputs.relative_order_logits.float(),
+            outputs.successor_order_logits.float(),
+        )
         arrays = [value.detach().cpu().numpy() for value in tensors]
         raw_warp = getattr(outputs, "warp_params", None)
         warp = None
         if raw_warp is not None:
-            warp = raw_warp.detach().cpu().numpy()
+            warp = raw_warp.detach().float().cpu().numpy()
             if warp.shape != (batch, 5):
                 raise ValueError("Invalid PP-DocLayoutV4 warp_params")
         return arrays, warp
@@ -164,8 +372,12 @@ class PPDocLayoutV4LayoutModel(PPDocLayoutV4PostProcessor):
         batch_size: int = 1,
         use_paddlex_filter_boxes: Optional[bool] = None,
     ) -> List[List[Dict]]:
-        """保持批量接口只返回后处理后的版面框。"""
-        return [page.boxes for page in self.batch_predict_with_geometry(images, batch_size, use_paddlex_filter_boxes)]
+        """保持批量接口只返回后处理后的版面框，跳过未使用的页面矫正头。"""
+        token = _SKIP_DEFORM_HEAD.set(True)
+        try:
+            return [page.boxes for page in self.batch_predict_with_geometry(images, batch_size, use_paddlex_filter_boxes)]
+        finally:
+            _SKIP_DEFORM_HEAD.reset(token)
 
     def batch_predict_with_geometry(
         self,
@@ -173,12 +385,14 @@ class PPDocLayoutV4LayoutModel(PPDocLayoutV4PostProcessor):
         batch_size: int = 1,
         use_paddlex_filter_boxes: Optional[bool] = None,
     ) -> List[LayoutPagePrediction]:
-        """按调用方批大小推理页面，预取下一批图像并在设备推理段外完成解码。"""
+        """按调用方批大小推理页面，预取下一批图像并在设备锁外完成解码。"""
         if len(images) == 0:
             return []
 
         batch_size = max(1, int(batch_size))
         use_filter = self.use_paddlex_filter_boxes if use_paddlex_filter_boxes is None else use_paddlex_filter_boxes
+        device_type = torch.device(self.device).type
+        prefetch = device_type in {"cuda", "mps"}
         groups = [images[start : start + batch_size] for start in range(0, len(images), batch_size)]
 
         def prepare(
@@ -196,18 +410,17 @@ class PPDocLayoutV4LayoutModel(PPDocLayoutV4PostProcessor):
         custom_postprocess = "_post_process_object_detection" in self.__dict__ or (
             type(self)._post_process_object_detection is not PPDocLayoutV4LayoutModel._post_process_object_detection
         )
-        prefetch = torch.device(self.device).type in {"cuda", "mps"}
         results: List[LayoutPagePrediction] = []
-        with torch.no_grad(), tqdm(total=len(images), desc="Layout Predict") as pbar:
+        with torch.inference_mode(), tqdm(total=len(images), desc="Layout Predict") as pbar:
             with closing(prepare_batches(groups, prepare, prefetch=prefetch)) as prepared:
                 for batch_tensor, target_sizes in prepared:
                     if custom_postprocess:
                         with basic_model_lock("layout"):
-                            outputs = self.model(pixel_values=batch_tensor.to(self.device))
+                            outputs = self.model(pixel_values=batch_tensor.to(self.device, non_blocking=prefetch))
                             predictions = self._post_process_object_detection(outputs, target_sizes)
                     else:
                         with basic_model_lock("layout"):
-                            outputs = self.model(pixel_values=batch_tensor.to(self.device))
+                            outputs = self.model(pixel_values=batch_tensor.to(self.device, non_blocking=prefetch))
                             arrays, warp = self._extract_detection_arrays(outputs, target_sizes)
                         predictions = self._decode_detection_arrays(arrays, warp)
                     for prediction, image_size in zip(predictions, target_sizes, strict=True):

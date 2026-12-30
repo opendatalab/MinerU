@@ -160,13 +160,29 @@ def _collect_ocr_det_crops(
             y1 = min(img_height, int(res["bbox"][3] * img_height))
             if x1 <= x0 or y1 <= y0:
                 continue
-            _set_temp_pixel_bbox(res, [x0, y0, x1, y1])
-            try:
-                new_image, useful_list = crop_img(res, np_image, crop_paste_x=50, crop_paste_y=50)
-            finally:
-                _restore_normalized_bbox(res)
+            if (
+                isinstance(np_image, np.ndarray)
+                and np_image.dtype == np.uint8
+                and np_image.ndim == 3
+                and np_image.shape[2] == 3
+            ):
+                # 一步分配带白边的 BGR 裁片，避免 crop_img 与 rgb_to_bgr 两次整图拷贝。
+                paste_x, paste_y = 50, 50
+                crop_w = x1 - x0
+                crop_h = y1 - y0
+                new_w = crop_w + paste_x * 2
+                new_h = crop_h + paste_y * 2
+                bgr_image = np.full((new_h, new_w, 3), 255, dtype=np_image.dtype)
+                bgr_image[paste_y : paste_y + crop_h, paste_x : paste_x + crop_w] = np_image[y0:y1, x0:x1, 2::-1]
+                useful_list = [paste_x, paste_y, x0, y0, x1, y1, new_w, new_h]
+            else:
+                _set_temp_pixel_bbox(res, [x0, y0, x1, y1])
+                try:
+                    new_image, useful_list = crop_img(res, np_image, crop_paste_x=50, crop_paste_y=50)
+                finally:
+                    _restore_normalized_bbox(res)
+                bgr_image = rgb_to_bgr(new_image)  # type: ignore
             adjusted_mfdetrec_res = get_adjusted_mfdetrec_res(page_mfd_res, useful_list)
-            bgr_image = rgb_to_bgr(new_image)  # type: ignore
             plan = block_crops[i].get((x0, y0, x1, y1)) if block_crops else None
             inverse = None
             if plan is not None:
@@ -174,7 +190,7 @@ def _collect_ocr_det_crops(
                     bgr_image, adjusted_mfdetrec_res, plan, useful_list[0]
                 )
             else:
-                bgr_image = mask_formula_regions_for_ocr_det(bgr_image, adjusted_mfdetrec_res)
+                bgr_image = mask_formula_regions_for_ocr_det(bgr_image, adjusted_mfdetrec_res, in_place=True)
             crops.append(
                 _OcrDetCrop(
                     bgr_image=bgr_image,

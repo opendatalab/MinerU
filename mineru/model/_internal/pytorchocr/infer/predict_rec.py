@@ -13,6 +13,8 @@ from tqdm import tqdm
 from ..base_ocr_v20 import BaseOCRV20
 from . import pytorchocr_utility as utility
 from ..modeling.backbones.rec_hgnet import ConvBNAct
+from ..modeling.backbones.rec_lcnetv4 import PPLCNetV4ConvLayer
+from ..modeling.necks.rnn import LightSVTRConvLayer
 from ..postprocess import build_post_process
 from ..postprocess.rec_postprocess import CTCLabelDecode
 
@@ -104,6 +106,18 @@ class TextRecognizer(BaseOCRV20):
                     torch.quantization.fuse_modules(module, ['conv', 'bn', 'act'], inplace=True)
                 else:
                     torch.quantization.fuse_modules(module, ['conv', 'bn'], inplace=True)
+            elif isinstance(module, (PPLCNetV4ConvLayer, LightSVTRConvLayer)) and isinstance(
+                module.normalization, torch.nn.BatchNorm2d
+            ):
+                fused = torch.nn.utils.fuse_conv_bn_eval(module.convolution, module.normalization)
+                if (
+                    torch.isfinite(fused.weight).all()
+                    and (fused.bias is None or torch.isfinite(fused.bias).all())
+                    and float(fused.weight.detach().abs().max().item()) <= 32768.0
+                    and (fused.bias is None or float(fused.bias.detach().abs().max().item()) <= 32768.0)
+                ):
+                    module.convolution = fused
+                    module.normalization = torch.nn.Identity()
         self._apply_inference_precision(self.device)
 
     def resize_norm_img(self, img: np.ndarray, max_wh_ratio: float) -> np.ndarray:

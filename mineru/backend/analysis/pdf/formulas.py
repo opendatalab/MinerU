@@ -9,11 +9,10 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 from docvortex.assets import image_size as _normalize_page_size
 from docvortex.content.text import build_tagged_formula_content
-from docvortex.geometry import bbox_to_quad as _medium_bbox_to_quad
 from docvortex.geometry import normalize_to_int_bbox
 from PIL import Image
 
-from ....model.ocr.image import get_rotate_crop_image_for_text_rec, rgb_to_bgr
+from ....model.ocr.image import rgb_to_bgr, rotate_vertical_crop_if_needed
 from ....model.runtime.execution import basic_model_lock
 from ....types import RAW_FORMULA_NUMBER, BlockType
 from .model_inputs import _bbox_to_pixel_bbox, _normalize_layout_bbox_to_unit, _normalize_medium_content
@@ -202,15 +201,10 @@ def _apply_medium_formula_number_ocr(
             if formula_number_bbox is None:
                 continue
 
+            # 仅对编号区域做裁图与 BGR 交换，避免对整页高分辨率图像执行不必要的拷贝。
             x0, y0, x1, y1 = formula_number_bbox
-            # 仅对编号区域做通道转换，避免无编号页面和整页像素的冗余拷贝。
-            bgr_crop = rgb_to_bgr(np_img[y0:y1, x0:x1])
-            formula_number_crops.append(
-                get_rotate_crop_image_for_text_rec(
-                    bgr_crop,
-                    _medium_bbox_to_quad((0, 0, x1 - x0, y1 - y0)).copy(),
-                )
-            )
+            patch = rgb_to_bgr(np_img[y0:y1, x0:x1])
+            formula_number_crops.append(rotate_vertical_crop_if_needed(patch, clockwise=False))
             need_rec_items.append(block_item)
 
     if not formula_number_crops:

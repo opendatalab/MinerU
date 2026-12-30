@@ -63,12 +63,14 @@ def preprocess_image(image: np.ndarray) -> np.ndarray:
 def mask_formula_regions_for_ocr_det(
     bgr_image: np.ndarray,
     mask_boxes: list[dict[str, Any]] | None,
+    *,
+    in_place: bool = False,
 ) -> np.ndarray:
     """将公式区域涂白后再做 OCR 检测，避免公式框干扰文本检测。"""
     if not mask_boxes:
         return bgr_image
 
-    masked_image = bgr_image.copy()
+    masked_image = bgr_image if in_place else bgr_image.copy()
     image_h, image_w = masked_image.shape[:2]
     for mask_box in mask_boxes:
         bbox = mask_box.get("bbox")
