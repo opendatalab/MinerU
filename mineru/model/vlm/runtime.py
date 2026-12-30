@@ -89,6 +89,12 @@ class ModelSingleton:
                 model_path = (
                     str(Path(model_path).expanduser().resolve()) if model_path else str(MINERU_2_5_PRO_2605_1_2B.ensure())
                 )
+            elif backend == "mlx-engine":
+                from .mlx_quantize import MLX_BATCH_SIZE_ENV, resolve_mlx_quantize_bits
+
+                options["mlx_quantize_bits"] = resolve_mlx_quantize_bits()
+                if not kwargs.get("batch_size"):
+                    options["mlx_batch_size_env"] = os.getenv(MLX_BATCH_SIZE_ENV, "").strip()
             fingerprint = hashlib.sha256(json.dumps(options, sort_keys=True, default=str).encode()).hexdigest()
             cache_key = (backend, model_path, server_url, fingerprint)
             factory = partial(self._create_model, backend, model_path, server_url, model_name=model_name, **kwargs)
@@ -321,7 +327,22 @@ class ModelSingleton:
                 raise EnvironmentError("mlx-engine backend is only supported on macOS 14.0+ with Apple Silicon.")
             from mineru_vl_utils.mlx_compat import load_mlx_model
 
-            model, processor = load_mlx_model(model_path)
+            from .mlx_quantize import resolve_mlx_batch_size, resolve_mlx_model_path
+
+            requested_batch_size = batch_size
+            resolved_model_path, quantized = resolve_mlx_model_path(model_path)
+            batch_size = resolve_mlx_batch_size(quantized=quantized, requested=requested_batch_size)
+            try:
+                model, processor = load_mlx_model(resolved_model_path)
+            except Exception as exc:
+                if not quantized or resolved_model_path == model_path:
+                    raise
+                logger.warning(
+                    "Failed to load derived quantized MLX model ({}); falling back to unquantized model.",
+                    exc,
+                )
+                batch_size = resolve_mlx_batch_size(quantized=False, requested=requested_batch_size)
+                model, processor = load_mlx_model(model_path)
         elif backend != "http-client":
             if os.getenv("OMP_NUM_THREADS") is None:
                 os.environ["OMP_NUM_THREADS"] = "1"

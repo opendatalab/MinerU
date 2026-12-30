@@ -37,8 +37,10 @@ def main(*, args: list[str], prog_name: str, standalone_mode: bool) -> None:
     options, forwarded = parser.parse_known_args(args)
 
     from mineru_vl_utils.mlx_compat import prepare_mlx_model_path
+    from ...model.vlm.mlx_quantize import resolve_mlx_model_path
 
     model = options.model or str(MINERU_2_5_PRO_2605_1_2B.ensure())
+    model, _ = resolve_mlx_model_path(model)
     with prepare_mlx_model_path(model) as prepared_path:
         _run_native(
             [
