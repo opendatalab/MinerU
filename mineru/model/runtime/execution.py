@@ -173,14 +173,15 @@ def basic_window_slot(decision: RuntimeDevice, stop: threading.Event, image_byte
 
 
 @contextmanager
-def basic_model_lock(group: Literal["layout", "formula", "table", "det", "rec", "seal"]) -> Iterator[None]:
+def basic_model_lock(group: Literal["layout", "ane_layout", "formula", "table", "det", "rec", "seal"]) -> Iterator[None]:
     """只在已获准的 Basic 窗口中保护实际共享的模型，原调度仍由外层阶段锁保护。"""
     state = _basic_slot.get()
     if state is None:
         yield
         return
-    # MPS 的不同模型也会写入同一 Metal 命令缓冲区，跨窗口必须串行编码。
-    key = "mps" if state.device == "mps" else group
+    # Core ML ANE 与 Metal GPU 物理隔离，保留独立锁键以实现 ANE/GPU 并发；
+    # PyTorch MPS 的不同模型共用同一 Metal 命令缓冲区，仍串行编码。
+    key = group if group == "ane_layout" else ("mps" if state.device == "mps" else group)
     with state.models.setdefault(key, threading.RLock()):
         yield
 

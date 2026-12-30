@@ -2,6 +2,7 @@
 """复用 Transformers 的官方 PP-DocLayoutV4，保留 MinerU 的预处理和版面后处理。"""
 
 import argparse
+import contextvars
 from contextlib import closing
 from contextvars import ContextVar
 import json
@@ -12,6 +13,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import torch
+from loguru import logger
 from torch import nn
 from PIL import Image
 from tqdm import tqdm
@@ -28,6 +30,13 @@ from .pp_doclayout_v4_base import (
     PPDocLayoutV4PostProcessor,
     load_preprocess_config,
     preprocess_layout_image,
+)
+from .pp_doclayout_v4_coreml import (
+    CoreMLLayoutEncoderRunner,
+    coreml_ane_layout_enabled,
+    prepare_layout_coreml_encoder,
+    run_layout_decoder_tail,
+    strip_unused_encoder_modules,
 )
 from .reading_order import decode_layout
 
@@ -162,35 +171,51 @@ class _MpsFp16Submodule(nn.Module):
         return _cast_outputs_to_fp32(outputs)
 
 
-def _fuse_layout_model(model: nn.Module, *, enable_mps_fp16_encoder: bool = False) -> None:
-    """对评估态 PP-DocLayoutV4 执行精确 Conv+BN 融合、RepVGG 重参数化、可选几何头与 MPS 编码器半精度包装。"""
-    if not isinstance(model, nn.Module):
-        return
-    for module in model.modules():
+def _fuse_layout_conv_and_repvgg(root: nn.Module, *, strict: bool = False) -> dict[str, int]:
+    """在 FP32 中原地融合 Conv+BN/FrozenBN 与 RepVGG 分支，供 PyTorch 与 Core ML 导出复用。"""
+    counts = {"frozen_bn": 0, "conv_norm_bn": 0, "proj_bn": 0, "repvgg": 0}
+    if not isinstance(root, nn.Module):
+        return counts
+    for module in root.modules():
         conv = getattr(module, "convolution", None)
         norm = getattr(module, "normalization", None)
         if isinstance(conv, nn.Conv2d) and isinstance(norm, nn.Module) and _is_eval_batch_norm(norm):
             fused_conv = _fuse_conv_and_bn(conv, norm)
-            if fused_conv is not None:
-                module.convolution = fused_conv
-                module.normalization = nn.Identity()
+            if fused_conv is None:
+                if strict:
+                    raise ValueError("Non-finite weights encountered while fusing PPDocLayoutV4 BatchNorm")
+                continue
+            module.convolution = fused_conv
+            module.normalization = nn.Identity()
+            if "Frozen" in type(norm).__name__:
+                counts["frozen_bn"] += 1
+            else:
+                counts["conv_norm_bn"] += 1
             continue
         conv = getattr(module, "conv", None)
         norm = getattr(module, "norm", None)
         if isinstance(conv, nn.Conv2d) and isinstance(norm, nn.Module) and _is_eval_batch_norm(norm):
             fused_conv = _fuse_conv_and_bn(conv, norm)
-            if fused_conv is not None:
-                module.conv = fused_conv
-                module.norm = nn.Identity()
+            if fused_conv is None:
+                if strict:
+                    raise ValueError("Non-finite weights encountered while fusing PPDocLayoutV4 BatchNorm")
+                continue
+            module.conv = fused_conv
+            module.norm = nn.Identity()
+            counts["conv_norm_bn"] += 1
             continue
         if isinstance(module, nn.Sequential) and len(module) == 2:
             if isinstance(module[0], nn.Conv2d) and _is_eval_batch_norm(module[1]):
                 fused_conv = _fuse_conv_and_bn(module[0], module[1])
-                if fused_conv is not None:
-                    module[0] = fused_conv
-                    module[1] = nn.Identity()
+                if fused_conv is None:
+                    if strict:
+                        raise ValueError("Non-finite weights encountered while fusing PPDocLayoutV4 Sequential BatchNorm")
+                    continue
+                module[0] = fused_conv
+                module[1] = nn.Identity()
+                counts["proj_bn"] += 1
 
-    for name, module in list(model.named_modules()):
+    for name, module in list(root.named_modules()):
         if type(module).__name__ != "PPDocLayoutV4RepVggBlock":
             continue
         conv1_layer = getattr(module, "conv1", None)
@@ -219,8 +244,16 @@ def _fuse_layout_model(model: nn.Module, *, enable_mps_fp16_encoder: bool = Fals
             and c3.in_channels == c1.in_channels
             and c3.out_channels == c1.out_channels
         ):
-            model.set_submodule(name, _FusedRepVggBlock(c3, c1, activation))
+            root.set_submodule(name, _FusedRepVggBlock(c3, c1, activation))
+            counts["repvgg"] += 1
+    return counts
 
+
+def _fuse_layout_model(model: nn.Module, *, enable_mps_fp16_encoder: bool = False) -> None:
+    """对评估态 PP-DocLayoutV4 执行精确 Conv+BN 融合、RepVGG 重参数化、可选几何头与 MPS 编码器半精度包装。"""
+    if not isinstance(model, nn.Module):
+        return
+    _fuse_layout_conv_and_repvgg(model, strict=False)
     inner = getattr(model, "model", None)
     deform_head = getattr(inner, "deform_head", None)
     if isinstance(deform_head, nn.Module) and not isinstance(deform_head, _OptionalDeformHead):
@@ -262,6 +295,7 @@ def _warm_mps_safetensors(model_dir: str) -> None:
 
 class PPDocLayoutV4LayoutModel(PPDocLayoutV4PostProcessor):
     _manages_basic_lock = True
+    _ane_encoder: Optional[CoreMLLayoutEncoderRunner] = None
 
     def __init__(
         self,
@@ -281,20 +315,58 @@ class PPDocLayoutV4LayoutModel(PPDocLayoutV4PostProcessor):
             int(size.get("height", imgsz[1])),
         )
         self.rescale_factor = float(self.preprocess_config.get("rescale_factor", DEFAULT_RESCALE_FACTOR))
-        if torch.device(self.device).type == "mps":
-            _warm_mps_safetensors(self.model_dir)
-        self.model = PPDocLayoutV4ForObjectDetection.from_pretrained(
-            self.model_dir,
-            device_map={"": self.device},
-            dtype=torch.float32,
-            local_files_only=True,
-            use_safetensors=True,
-            use_kernels=False,
-        ).eval()
+        self._ane_encoder = None
+
+        use_coreml = (
+            coreml_ane_layout_enabled(self.device)
+            and self.imgsz[0] % 32 == 0
+            and self.imgsz[1] % 32 == 0
+        )
+        if use_coreml:
+            self.model = PPDocLayoutV4ForObjectDetection.from_pretrained(
+                self.model_dir,
+                device_map={"": "cpu"},
+                dtype=torch.float32,
+                local_files_only=True,
+                use_safetensors=True,
+                use_kernels=False,
+            ).eval()
+            try:
+                artifact = prepare_layout_coreml_encoder(self.model_dir, self.model, imgsz=self.imgsz)
+                runner = CoreMLLayoutEncoderRunner(artifact)
+                # 执行一次 batch=1 空输入自检，确保导出包可在当前系统与 ANE 上实际推理，否则回退 PyTorch。
+                runner.predict(np.zeros((1, 3, self.imgsz[1], self.imgsz[0]), dtype=np.float32))
+                self._ane_encoder = runner
+            except Exception as exc:
+                logger.warning("Core ML ANE Layout encoder unavailable, falling back to PyTorch {}: {}", self.device, exc)
+                self._ane_encoder = None
+            if self._ane_encoder is not None:
+                strip_unused_encoder_modules(self.model)
+                logger.info(
+                    "PP-DocLayoutV4 Core ML ANE encoder enabled (cache={}, decoder={})",
+                    Path(self._ane_encoder.artifact.path).name,
+                    self.device,
+                )
+            self.model.to(self.device)
+        else:
+            if torch.device(self.device).type == "mps":
+                _warm_mps_safetensors(self.model_dir)
+            self.model = PPDocLayoutV4ForObjectDetection.from_pretrained(
+                self.model_dir,
+                device_map={"": self.device},
+                dtype=torch.float32,
+                local_files_only=True,
+                use_safetensors=True,
+                use_kernels=False,
+            ).eval()
         self.config = self.model.config
         if [self.config.id2label[i] for i in range(len(self.config.id2label))] != list(PP_DOCLAYOUT_V4_LABELS):
             raise ValueError("Unexpected PP-DocLayoutV4 label mapping")
-        _fuse_layout_model(self.model, enable_mps_fp16_encoder=torch.device(self.device).type == "mps")
+        # ANE 启用时 PyTorch 编码器已剥离，仅保留 FP32 解码器；未启用或回退时在 MPS 启用编码器 FP16。
+        _fuse_layout_model(
+            self.model,
+            enable_mps_fp16_encoder=(self._ane_encoder is None and torch.device(self.device).type == "mps"),
+        )
 
     def _preprocess_single_image(self, image: Union[np.ndarray, Image.Image]) -> Tuple[torch.Tensor, Tuple[int, int]]:
         """复用共享布局预处理，将 CHW 像素作为 Torch 张量返回。"""
@@ -373,11 +445,90 @@ class PPDocLayoutV4LayoutModel(PPDocLayoutV4PostProcessor):
         use_paddlex_filter_boxes: Optional[bool] = None,
     ) -> List[List[Dict]]:
         """保持批量接口只返回后处理后的版面框，跳过未使用的页面矫正头。"""
+        if self._ane_encoder is not None:
+            return [
+                page.boxes
+                for page in self._batch_predict_coreml(
+                    images,
+                    batch_size=batch_size,
+                    use_paddlex_filter_boxes=use_paddlex_filter_boxes,
+                    include_warp=False,
+                )
+            ]
         token = _SKIP_DEFORM_HEAD.set(True)
         try:
             return [page.boxes for page in self.batch_predict_with_geometry(images, batch_size, use_paddlex_filter_boxes)]
         finally:
             _SKIP_DEFORM_HEAD.reset(token)
+
+    def _batch_predict_coreml(
+        self,
+        images: List[Union[np.ndarray, Image.Image]],
+        *,
+        batch_size: int,
+        use_paddlex_filter_boxes: Optional[bool],
+        include_warp: bool,
+    ) -> List[LayoutPagePrediction]:
+        """以独立 ANE 线程预取 PIL 缩放与 Backbone+Encoder，与主线程 MPS FP32 Decoder 流水重叠。"""
+        if len(images) == 0:
+            return []
+        assert self._ane_encoder is not None
+        ane_encoder = self._ane_encoder
+        use_filter = self.use_paddlex_filter_boxes if use_paddlex_filter_boxes is None else use_paddlex_filter_boxes
+        chunks = [images[start : start + batch_size] for start in range(0, len(images), batch_size)]
+        caller_ctx = contextvars.copy_context()
+
+        def _prepare_and_encode(
+            batch_images: List[Union[np.ndarray, Image.Image]],
+        ) -> tuple[tuple[np.ndarray, np.ndarray, np.ndarray], list[tuple[int, int]]]:
+            pixel_list: list[np.ndarray] = []
+            target_sizes: list[tuple[int, int]] = []
+            for image in batch_images:
+                pixels, original_size = preprocess_layout_image(image, self.imgsz, self.rescale_factor)
+                pixel_list.append(pixels)
+                target_sizes.append(original_size)
+            batch_np = np.stack(pixel_list, axis=0)
+            with basic_model_lock("ane_layout"):
+                enc_outputs = ane_encoder.predict(batch_np)
+            return enc_outputs, target_sizes
+
+        def _prepare_in_context(
+            batch_images: List[Union[np.ndarray, Image.Image]],
+        ) -> tuple[tuple[np.ndarray, np.ndarray, np.ndarray], list[tuple[int, int]]]:
+            return caller_ctx.copy().run(_prepare_and_encode, batch_images)
+
+        custom_postprocess = "_post_process_object_detection" in self.__dict__ or (
+            type(self)._post_process_object_detection is not PPDocLayoutV4LayoutModel._post_process_object_detection
+        )
+        results: List[LayoutPagePrediction] = []
+        with torch.inference_mode(), tqdm(total=len(images), desc="Layout Predict") as pbar:
+            with closing(prepare_batches(chunks, _prepare_in_context, prefetch=len(chunks) >= 2)) as prepared:
+                for enc_outputs, target_sizes in prepared:
+                    if custom_postprocess:
+                        with basic_model_lock("layout"):
+                            outputs = run_layout_decoder_tail(
+                                self.model,
+                                enc_outputs,
+                                self.device,
+                                include_warp=include_warp,
+                            )
+                            predictions = self._post_process_object_detection(outputs, target_sizes)
+                    else:
+                        with basic_model_lock("layout"):
+                            outputs = run_layout_decoder_tail(
+                                self.model,
+                                enc_outputs,
+                                self.device,
+                                include_warp=include_warp,
+                            )
+                            arrays, warp = self._extract_detection_arrays(outputs, target_sizes)
+                        predictions = self._decode_detection_arrays(arrays, warp)
+                    for prediction, image_size in zip(predictions, target_sizes, strict=True):
+                        results.append(
+                            self._build_page_prediction(prediction, image_size, use_paddlex_filter_boxes=use_filter)
+                        )
+                    pbar.update(len(target_sizes))
+        return results
 
     def batch_predict_with_geometry(
         self,
@@ -386,6 +537,13 @@ class PPDocLayoutV4LayoutModel(PPDocLayoutV4PostProcessor):
         use_paddlex_filter_boxes: Optional[bool] = None,
     ) -> List[LayoutPagePrediction]:
         """按调用方批大小推理页面，预取下一批图像并在设备锁外完成解码。"""
+        if self._ane_encoder is not None:
+            return self._batch_predict_coreml(
+                images,
+                batch_size=batch_size,
+                use_paddlex_filter_boxes=use_paddlex_filter_boxes,
+                include_warp=True,
+            )
         if len(images) == 0:
             return []
 
