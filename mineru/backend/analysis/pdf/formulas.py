@@ -14,6 +14,7 @@ from docvortex.geometry import normalize_to_int_bbox
 from PIL import Image
 
 from ....model.ocr.image import get_rotate_crop_image_for_text_rec, rgb_to_bgr
+from ....model.runtime.execution import basic_model_lock
 from ....types import RAW_FORMULA_NUMBER, BlockType
 from .model_inputs import _bbox_to_pixel_bbox, _normalize_layout_bbox_to_unit, _normalize_medium_content
 
@@ -189,12 +190,11 @@ def _apply_medium_formula_number_ocr(
     need_rec_items: list[dict[str, Any]] = []
     formula_number_crops: list[np.ndarray] = []
     for block_list, np_img in zip(model_list, np_images):
+        formula_number_blocks = [item for item in block_list if item.get("type") == RAW_FORMULA_NUMBER]
+        if not formula_number_blocks:
+            continue
         image_h, image_w = np_img.shape[:2]
-        bgr_image = rgb_to_bgr(np_img)
-        for block_item in block_list:
-            if block_item.get("type") != RAW_FORMULA_NUMBER:
-                continue
-
+        for block_item in formula_number_blocks:
             formula_number_bbox = normalize_to_int_bbox(
                 _bbox_to_pixel_bbox(block_item.get("bbox"), (image_w, image_h)),
                 image_size=(image_h, image_w),
@@ -202,11 +202,13 @@ def _apply_medium_formula_number_ocr(
             if formula_number_bbox is None:
                 continue
 
-            # 使用 OCR rec 的标准旋转裁剪逻辑，保证 medium 编号裁图与正文 OCR-rec 输入一致。
+            x0, y0, x1, y1 = formula_number_bbox
+            # 仅对编号区域做通道转换，避免无编号页面和整页像素的冗余拷贝。
+            bgr_crop = rgb_to_bgr(np_img[y0:y1, x0:x1])
             formula_number_crops.append(
                 get_rotate_crop_image_for_text_rec(
-                    bgr_image,
-                    _medium_bbox_to_quad(formula_number_bbox).copy(),
+                    bgr_crop,
+                    _medium_bbox_to_quad((0, 0, x1 - x0, y1 - y0)).copy(),
                 )
             )
             need_rec_items.append(block_item)
@@ -214,12 +216,13 @@ def _apply_medium_formula_number_ocr(
     if not formula_number_crops:
         return
 
-    ocr_result_list = local_context.ocr_model.ocr(
-        formula_number_crops,
-        det=False,
-        tqdm_enable=True,
-        tqdm_desc="OCR-rec",
-    )[0]
+    with basic_model_lock("rec"):
+        ocr_result_list = local_context.ocr_model.ocr(
+            formula_number_crops,
+            det=False,
+            tqdm_enable=True,
+            tqdm_desc="OCR-rec",
+        )[0]
     if len(ocr_result_list) != len(need_rec_items):
         raise ValueError(
             "Hybrid medium formula number OCR rec result count mismatch: "

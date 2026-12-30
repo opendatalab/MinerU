@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy as np
@@ -159,8 +160,14 @@ def _verify_text(crops: list[np.ndarray], context: HybridLocalModelContext) -> l
     """整窗各调用一次检测与识别，返回通过复核的行在去白边裁片内的外接框。"""
     model = context.ocr_model
     batch_size = min(len(crops), BATCH_RATIO * OCR_DET_BASE_BATCH_SIZE)
-    with basic_model_lock("det"):
-        detections = model.text_detector.batch_predict(crops, batch_size, tqdm_enable=False)
+    detector = model.text_detector
+    det_lock = (
+        nullcontext()
+        if getattr(type(detector), "_manages_basic_lock", False) is True
+        else basic_model_lock("det")
+    )
+    with det_lock:
+        detections = detector.batch_predict(crops, batch_size, tqdm_enable=False)
 
     lines, owners = [], []
     for i, (crop, (boxes, _)) in enumerate(zip(crops, detections, strict=True)):

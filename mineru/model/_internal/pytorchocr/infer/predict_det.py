@@ -11,6 +11,7 @@ from ..base_ocr_v20 import BaseOCRV20
 from . import pytorchocr_utility as utility
 from ..data import create_operators
 from ....ocr.batching import detection_batches, prepare_batches
+from ....runtime.execution import basic_model_lock
 from ..postprocess import build_post_process
 
 _DetItem = tuple[int, np.ndarray, np.ndarray, tuple[int, ...]]
@@ -18,6 +19,8 @@ _DetBoxes = np.ndarray | list[np.ndarray]
 
 
 class TextDetector(BaseOCRV20):
+    _manages_basic_lock = True
+
     def __init__(self, args, **kwargs):
         self.args = args
         self.det_algorithm = args.det_algorithm
@@ -218,23 +221,23 @@ class TextDetector(BaseOCRV20):
                 _, img_processed, shape_list, _ = item
                 single_tensor = np.expand_dims(np.ascontiguousarray(img_processed), axis=0)
                 single_shape = np.expand_dims(shape_list, axis=0)
-                with torch.inference_mode():
+                with basic_model_lock("det"), torch.inference_mode():
                     inp = torch.from_numpy(single_tensor)
                     inp = inp.to(self.device)
                     inp = self._to_inference_dtype(inp)
                     outputs = self.net(inp)
-                preds = self._build_det_preds(outputs)
+                    preds = self._build_det_preds(outputs)
                 dt_boxes = self._postprocess_det_batch(preds, single_shape, [item], recovered_boxes)[0]
                 batch_results.append((dt_boxes, 0))
             return batch_results, time.time() - starttime
 
-        with torch.inference_mode():
+        with basic_model_lock("det"), torch.inference_mode():
             inp = torch.from_numpy(batch_tensor)
             inp = inp.to(self.device)
             inp = self._to_inference_dtype(inp)
             outputs = self.net(inp)
+            preds = self._build_det_preds(outputs)
 
-        preds = self._build_det_preds(outputs)
         dt_boxes_batch = self._postprocess_det_batch(preds, batch_shapes, batch_items, recovered_boxes)
         total_elapse = time.time() - starttime
         batch_elapse = total_elapse / len(batch_items)

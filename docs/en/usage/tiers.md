@@ -118,7 +118,7 @@ Automatic API/WebUI tiers use the small-model backend’s device decision: GPU e
 
 Native text parsing needs no inference models. Basic can run on CPU. Standard / Advanced speed and memory depend on the VLM engine, input size, and concurrency. Plan for at least 16 GB of system memory for higher-throughput local deployment. NVIDIA deployments also need an engine-supported GPU, driver, and sufficient free VRAM; 8 GB is only a planning starting point, not a guarantee for every workload.
 
-Basic PDF OCR groups pages into windows. By default, MinerU can process two windows at once on NVIDIA or AMD GPUs on Windows or Linux, or with Torch MPS on macOS. MinerU processes one window at a time when available memory is low. MPS requires at least 16 GiB of unified memory for two windows. CPU processing does not use parallel windows. Set `MINERU_MAX_CONCURRENT_WINDOWS=1` to disable parallel windows. See the [CLI guide](cli_tools.md) for details.
+Basic PDF processing (both OCR and native text/TXT modes) groups pages into windows. By default, MinerU can process two windows at once on NVIDIA or AMD GPUs on Windows or Linux, or with Torch MPS on macOS. MinerU processes one window at a time when available memory is low. MPS requires at least 16 GiB of unified memory for two windows. CPU processing does not use parallel windows. Set `MINERU_MAX_CONCURRENT_WINDOWS=1` to disable parallel windows. See the [CLI guide](cli_tools.md) for details.
 
 For Apple Silicon, at least 16 GB of unified memory and a direct macOS installation are recommended. The ONNX backend supports compatible Intel, AMD, and NVIDIA GPUs on Windows and Linux. Legacy vendor-accelerator guides apply to [MinerU <4](compatibility.md).
 

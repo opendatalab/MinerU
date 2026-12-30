@@ -28,19 +28,22 @@ class _Request:
 
 @dataclass
 class _DeviceExecution:
-    """原本的本地阶段独占设备，只有 Basic OCR 窗口可以彼此交错。"""
+    """原本的本地阶段独占设备，只有 Basic 窗口可以彼此交错。"""
 
     device: str
     lock: threading.Condition = field(default_factory=threading.Condition)
     documents: int = 0
     exclusive_waiters: int = 0
+    exclusive_owner: int | None = None
+    exclusive_depth: int = 0
+    cleaning: bool = False
     waiting: list[_Request] = field(default_factory=list)
     active: list[_Request] = field(default_factory=list)
     models: dict[str, threading.RLock] = field(default_factory=dict)
 
     def next_request(self) -> _Request | None:
         """优先唤醒尚未取得名额的文档，同等条件下按申请顺序执行。"""
-        if self.exclusive_waiters or len(self.active) >= 2:
+        if self.exclusive_waiters or self.exclusive_owner is not None or self.cleaning or len(self.active) >= 2:
             return None
         if self.active:
             for request in self.waiting:
@@ -184,29 +187,43 @@ def basic_model_lock(group: Literal["layout", "formula", "table", "det", "rec", 
 
 @contextmanager
 def local_model_stage(device: str) -> Iterator[None]:
-    """原有阶段独占执行，等待 VLM 时仍会释放锁，避免与 Basic 共享实例同时推理。"""
+    """原有阶段独占设备执行，不长期占用状态锁以免阻塞文档登记与清理。"""
     from .cpu_threads import prepare_torch_thread
 
     state = _device_execution(device)
     if _basic_slot.get() is state:
-        # 只有持有名额的 Basic OCR 工作线程已在进入窗口时完成线程初始化。
+        # 只有持有名额的 Basic 工作线程已在进入窗口时完成线程初始化。
         yield
         return
     prepare_torch_thread()
+    tid = threading.get_ident()
     with state.lock:
-        state.exclusive_waiters += 1
-        try:
-            state.lock.wait_for(lambda: not state.active)
-            yield
-        finally:
-            state.exclusive_waiters -= 1
-            state.lock.notify_all()
+        if state.exclusive_owner == tid:
+            state.exclusive_depth += 1
+        else:
+            state.exclusive_waiters += 1
+            try:
+                state.lock.wait_for(lambda: not state.active and state.exclusive_owner is None and not state.cleaning)
+            finally:
+                state.exclusive_waiters -= 1
+                state.lock.notify_all()
+            state.exclusive_owner = tid
+            state.exclusive_depth = 1
+    try:
+        yield
+    finally:
+        with state.lock:
+            state.exclusive_depth -= 1
+            if state.exclusive_depth == 0:
+                state.exclusive_owner = None
+                state.lock.notify_all()
 
 
 def acquire_document(device: str) -> None:
-    """在模型初始化后、执行文档前取得设备缓存使用租约。"""
+    """在模型初始化后、执行文档前取得设备缓存使用租约，仅等待活跃回收完成。"""
     state = _device_execution(device)
     with state.lock:
+        state.lock.wait_for(lambda: not state.cleaning)
         state.documents += 1
 
 
@@ -223,12 +240,21 @@ def complete_intermediate_window(device: str) -> None:
 
 
 def release_document(device: str, cleanup: Callable[[str], None]) -> None:
-    """仅最后一份文档退出时回收共享缓存，并防止新文档与回收交错。"""
+    """仅最后一份文档退出时回收共享缓存，不持状态锁执行清理，同时阻止新文档与回收交错。"""
     state = _device_execution(device)
+    run_cleanup = False
     with state.lock:
         state.documents -= 1
         if state.documents == 0:
+            state.cleaning = True
+            run_cleanup = True
+    if run_cleanup:
+        try:
             cleanup(device)
+        finally:
+            with state.lock:
+                state.cleaning = False
+                state.lock.notify_all()
 
 
 __all__ = [

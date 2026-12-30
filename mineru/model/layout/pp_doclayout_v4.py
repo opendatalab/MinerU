@@ -2,6 +2,7 @@
 """复用 Transformers 的官方 PP-DocLayoutV4，保留 MinerU 的预处理和版面后处理。"""
 
 import argparse
+from contextlib import closing
 import json
 import sys
 from pathlib import Path
@@ -14,6 +15,8 @@ from PIL import Image
 from tqdm import tqdm
 from transformers import PPDocLayoutV4ForObjectDetection
 
+from ..ocr.batching import prepare_batches
+from ..runtime.execution import basic_model_lock
 from .pp_doclayout_v4_base import (
     DEFAULT_CLASS_THRESHOLDS,
     DEFAULT_IMAGE_SIZE,
@@ -58,6 +61,8 @@ def _warm_mps_safetensors(model_dir: str) -> None:
 
 
 class PPDocLayoutV4LayoutModel(PPDocLayoutV4PostProcessor):
+    _manages_basic_lock = True
+
     def __init__(
         self,
         weight: str,
@@ -96,8 +101,10 @@ class PPDocLayoutV4LayoutModel(PPDocLayoutV4PostProcessor):
         return torch.from_numpy(pixels), original_size
 
     @staticmethod
-    def _post_process_object_detection(outputs: Any, target_sizes: Sequence[Tuple[int, int]]) -> list[dict[str, np.ndarray]]:
-        """V4 输出归一化中心与四个角点偏移，按查询编号关联两个顺序头。"""
+    def _extract_detection_arrays(
+        outputs: Any, target_sizes: Sequence[Tuple[int, int]]
+    ) -> Tuple[List[np.ndarray], Optional[np.ndarray]]:
+        """在设备端完成筛选与角点换算并回读到主机数组。"""
         logits = outputs.logits
         pred = outputs.pred_boxes
         batch, queries, classes = logits.shape
@@ -112,17 +119,32 @@ class PPDocLayoutV4LayoutModel(PPDocLayoutV4PostProcessor):
         tensors = (labels, scores, xy, ids, outputs.relative_order_logits, outputs.successor_order_logits)
         arrays = [value.detach().cpu().numpy() for value in tensors]
         raw_warp = getattr(outputs, "warp_params", None)
-        predictions = [
-            decode_layout(*page, DEFAULT_CLASS_THRESHOLDS, retain_candidates=raw_warp is not None)
-            for page in zip(*arrays, strict=True)
-        ]
+        warp = None
         if raw_warp is not None:
             warp = raw_warp.detach().cpu().numpy()
             if warp.shape != (batch, 5):
                 raise ValueError("Invalid PP-DocLayoutV4 warp_params")
+        return arrays, warp
+
+    @staticmethod
+    def _decode_detection_arrays(
+        arrays: Sequence[np.ndarray], warp: Optional[np.ndarray]
+    ) -> list[dict[str, np.ndarray]]:
+        """在主机端逐页解码阅读顺序和检测框，不占用设备执行锁。"""
+        predictions = [
+            decode_layout(*page, DEFAULT_CLASS_THRESHOLDS, retain_candidates=warp is not None)
+            for page in zip(*arrays, strict=True)
+        ]
+        if warp is not None:
             for page, prediction in enumerate(predictions):
                 prediction["warp_params"] = warp[page]
         return predictions
+
+    @staticmethod
+    def _post_process_object_detection(outputs: Any, target_sizes: Sequence[Tuple[int, int]]) -> list[dict[str, np.ndarray]]:
+        """V4 输出归一化中心与四个角点偏移，按查询编号关联两个顺序头。"""
+        arrays, warp = PPDocLayoutV4LayoutModel._extract_detection_arrays(outputs, target_sizes)
+        return PPDocLayoutV4LayoutModel._decode_detection_arrays(arrays, warp)
 
     def predict(
         self,
@@ -151,29 +173,48 @@ class PPDocLayoutV4LayoutModel(PPDocLayoutV4PostProcessor):
         batch_size: int = 1,
         use_paddlex_filter_boxes: Optional[bool] = None,
     ) -> List[LayoutPagePrediction]:
-        """按调用方批大小推理页面，逐页解码并应用版面过滤。"""
+        """按调用方批大小推理页面，预取下一批图像并在设备推理段外完成解码。"""
         if len(images) == 0:
             return []
 
+        batch_size = max(1, int(batch_size))
         use_filter = self.use_paddlex_filter_boxes if use_paddlex_filter_boxes is None else use_paddlex_filter_boxes
-        results: List[LayoutPagePrediction] = []
-        with torch.no_grad():
-            with tqdm(total=len(images), desc="Layout Predict") as pbar:
-                for start in range(0, len(images), batch_size):
-                    batch_images = images[start : start + batch_size]
-                    pixel_values_list = []
-                    target_sizes = []
-                    for image in batch_images:
-                        pixel_values, target_size = self._preprocess_single_image(image)
-                        pixel_values_list.append(pixel_values)
-                        target_sizes.append(target_size)
+        groups = [images[start : start + batch_size] for start in range(0, len(images), batch_size)]
 
-                    batch_tensor = torch.stack(pixel_values_list, dim=0).to(self.device)
-                    outputs = self.model(pixel_values=batch_tensor)
-                    predictions = self._post_process_object_detection(outputs, target_sizes)
+        def prepare(
+            batch_images: List[Union[np.ndarray, Image.Image]],
+        ) -> Tuple[torch.Tensor, List[Tuple[int, int]]]:
+            """在 CPU 线程完成缩放归一化并拼成整批张量。"""
+            pixel_values_list = []
+            target_sizes = []
+            for image in batch_images:
+                pixel_values, target_size = self._preprocess_single_image(image)
+                pixel_values_list.append(pixel_values)
+                target_sizes.append(target_size)
+            return torch.stack(pixel_values_list, dim=0), target_sizes
+
+        custom_postprocess = "_post_process_object_detection" in self.__dict__ or (
+            type(self)._post_process_object_detection is not PPDocLayoutV4LayoutModel._post_process_object_detection
+        )
+        prefetch = torch.device(self.device).type in {"cuda", "mps"}
+        results: List[LayoutPagePrediction] = []
+        with torch.no_grad(), tqdm(total=len(images), desc="Layout Predict") as pbar:
+            with closing(prepare_batches(groups, prepare, prefetch=prefetch)) as prepared:
+                for batch_tensor, target_sizes in prepared:
+                    if custom_postprocess:
+                        with basic_model_lock("layout"):
+                            outputs = self.model(pixel_values=batch_tensor.to(self.device))
+                            predictions = self._post_process_object_detection(outputs, target_sizes)
+                    else:
+                        with basic_model_lock("layout"):
+                            outputs = self.model(pixel_values=batch_tensor.to(self.device))
+                            arrays, warp = self._extract_detection_arrays(outputs, target_sizes)
+                        predictions = self._decode_detection_arrays(arrays, warp)
                     for prediction, image_size in zip(predictions, target_sizes, strict=True):
-                        results.append(self._build_page_prediction(prediction, image_size, use_paddlex_filter_boxes=use_filter))
-                    pbar.update(len(batch_images))
+                        results.append(
+                            self._build_page_prediction(prediction, image_size, use_paddlex_filter_boxes=use_filter)
+                        )
+                    pbar.update(len(target_sizes))
         return results
 
 

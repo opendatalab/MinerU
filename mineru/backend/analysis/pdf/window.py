@@ -9,7 +9,7 @@ import os
 from collections import deque
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from contextvars import copy_context
 from dataclasses import dataclass
 from functools import partial
@@ -222,6 +222,20 @@ def _process_flash_ocr(
     return model_list
 
 
+def _resolve_basic_model(
+    local_model_context: HybridLocalModelContext,
+    attr: str,
+    group: Literal["layout", "formula", "table", "det", "rec", "seal"],
+) -> Any:
+    """读取可能惰性加载的本地模型；冷启动首次初始化时持有对应设备执行锁。"""
+    context_dict = getattr(local_model_context, "__dict__", None)
+    cached = context_dict.get(attr) if context_dict is not None else None
+    if cached is not None:
+        return cached
+    with basic_model_lock(group):
+        return getattr(local_model_context, attr)
+
+
 def _ocr_crop_options(images_list: list[dict[str, Any]]) -> dict[str, Any]:
     """没有局部裁片时保留普通 OCR 路径，窗口内按相对页号对齐。"""
     if any(item.get("block_crops") for item in images_list):
@@ -299,19 +313,26 @@ def _process_text_and_formulas(
                 from .block_crops import prepare_formula_crops
 
                 formula_inputs[i] = prepare_formula_crops(items, pixels, crops)
-        with basic_model_lock("formula"), stage_timer("pdf.formulas"):
-            images_formula_list = local_model_context.mfr_model.batch_predict(
-                formula_inputs,
-                np_images,
-                batch_size=BATCH_RATIO * MFR_BASE_BATCH_SIZE,
-                interline_enable=True,
+        with stage_timer("pdf.formulas"):
+            mfr_model = _resolve_basic_model(local_model_context, "mfr_model", "formula")
+            formula_lock = (
+                nullcontext()
+                if getattr(type(mfr_model), "_manages_basic_lock", False) is True
+                else basic_model_lock("formula")
             )
+            with formula_lock:
+                images_formula_list = mfr_model.batch_predict(
+                    formula_inputs,
+                    np_images,
+                    batch_size=BATCH_RATIO * MFR_BASE_BATCH_SIZE,
+                    interline_enable=True,
+                )
         del formula_inputs
 
     inline_formula_list, display_formula_list = _split_formula_results(images_formula_list)
     if effort == "medium":
         # 表格解析必须早于正文行填充，确保表内图片和行内公式只由表格模型消费一次。
-        with basic_model_lock("table"), stage_timer("pdf.table_recognition"):
+        with stage_timer("pdf.table_recognition"):
             _apply_medium_table_recognition(
                 local_model_context,
                 model_list,
@@ -332,7 +353,7 @@ def _process_text_and_formulas(
             images_pil_list,
         )
         # 使用ocr识别行间公式标号
-        with basic_model_lock("rec"), stage_timer("pdf.formula_numbers"):
+        with stage_timer("pdf.formula_numbers"):
             _apply_medium_formula_number_ocr(
                 local_model_context,
                 model_list,
@@ -591,19 +612,26 @@ def _prepare_pdf_window(
         if rectified_pages is None:
             rectified_pages = {}
         raw_predictions: list[dict[str, np.ndarray] | None] = []
-        with basic_model_lock("layout"), stage_timer("pdf.layout"):
-            images_layout_res = _predict_window_layout_and_rectify(
-                local_model_context.layout_model,
-                images_list,
-                images_pil_list,
-                np_images,
-                window=window,
-                parse_mode=parse_mode,
-                rectified_pages=rectified_pages,
-                effort=effort,
-                mixed_candidates=mixed_candidates,
-                raw_predictions=raw_predictions if effort in {"medium", "high"} else None,
+        with stage_timer("pdf.layout"):
+            layout_model = _resolve_basic_model(local_model_context, "layout_model", "layout")
+            layout_lock = (
+                nullcontext()
+                if getattr(type(layout_model), "_manages_basic_lock", False) is True
+                else basic_model_lock("layout")
             )
+            with layout_lock:
+                images_layout_res = _predict_window_layout_and_rectify(
+                    layout_model,
+                    images_list,
+                    images_pil_list,
+                    np_images,
+                    window=window,
+                    parse_mode=parse_mode,
+                    rectified_pages=rectified_pages,
+                    effort=effort,
+                    mixed_candidates=mixed_candidates,
+                    raw_predictions=raw_predictions if effort in {"medium", "high"} else None,
+                )
         if mixed_candidates:
             _apply_mixed_orientation_block_crops(mixed_candidates, images_list, local_model_context)
 
@@ -649,7 +677,7 @@ def _prepare_pdf_window(
                 table_layout = [page if i in joint_pages else [] for i, page in enumerate(images_layout_res)]
             table_items = _collect_table_items(table_layout, np_images, use_ocr_crop=effort in {"flash", "medium"})
             if table_items:
-                with basic_model_lock("table"), stage_timer("pdf.table_orientation"):
+                with stage_timer("pdf.table_orientation"):
                     table_detections = _apply_table_orientations(
                         table_items,
                         parse_mode,
@@ -879,7 +907,7 @@ def _finish_pdf_window(
     if effort in {"medium", "high", "xhigh"}:
         local_pages = sorted(state.joint_pages) if effort == "xhigh" else range(len(window_model_list))
         if local_pages:
-            with basic_model_lock("seal"), stage_timer("pdf.seals"):
+            with stage_timer("pdf.seals"):
                 _apply_seal_ocr(
                     local_model_context, [window_model_list[i] for i in local_pages], [np_images[i] for i in local_pages]
                 )
@@ -1264,6 +1292,7 @@ def _process_basic_windows(
     windows: list[_ProcessingWindow],
     decision: RuntimeDevice,
     hybrid_model: HybridLocalModelContext,
+    parse_mode: Literal["txt", "ocr"],
     image_analysis: bool,
     rectified_pages: dict[int, RectifiedGeometry] | None,
 ) -> list[list[dict[str, Any]]]:
@@ -1296,7 +1325,7 @@ def _process_basic_windows(
                         window,
                         page_count=page_count,
                         effort="medium",
-                        parse_mode="ocr",
+                        parse_mode=parse_mode,
                         image_analysis=image_analysis,
                         hybrid_model=hybrid_model,
                         vlm_predictor=None,
@@ -1364,11 +1393,11 @@ def process_pdf_windows(
     windows = _build_processing_windows(page_count, configured_window_size)
     _log_processing_window_plan(page_count, configured_window_size, len(windows))
 
-    if windows and effort == "medium" and parse_mode == "ocr" and hybrid_model is not None:
+    if windows and effort == "medium" and parse_mode in {"ocr", "txt"} and hybrid_model is not None:
         decision = basic_window_device()
         if decision is not None and decision.model_device == hybrid_model.device:
             return _process_basic_windows(
-                file_bytes, document, windows, decision, hybrid_model, image_analysis, rectified_pages
+                file_bytes, document, windows, decision, hybrid_model, parse_mode, image_analysis, rectified_pages
             )
 
     for window in windows:

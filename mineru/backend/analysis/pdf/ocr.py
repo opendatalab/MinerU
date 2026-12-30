@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 
+from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -314,8 +315,14 @@ def _ocr_det(
         if rescore_empty:
             recovered_boxes = {i: None for i, crop in enumerate(crops) if crop.is_text and not crop.adjusted_mfdetrec_res}
         # 正文和行内图片遮罩复核共用检测与识别模型，只在实际推理期间互斥。
-        with basic_model_lock("det"):
-            batch_results = local_model_context.ocr_model.text_detector.batch_predict(
+        detector = local_model_context.ocr_model.text_detector
+        det_lock = (
+            nullcontext()
+            if getattr(type(detector), "_manages_basic_lock", False) is True
+            else basic_model_lock("det")
+        )
+        with det_lock:
+            batch_results = detector.batch_predict(
                 batch_images,
                 det_batch_size,
                 tqdm_enable=True,
@@ -471,26 +478,27 @@ def _apply_seal_ocr(
     if not seal_tasks:
         return
 
-    seal_model = local_model_context.seal_model
-    for block_item, seal_crop_bgr in tqdm(
-        seal_tasks,
-        total=len(seal_tasks),
-        desc="OCR-seal",
-    ):
-        seal_ocr_results = seal_model.ocr(seal_crop_bgr)
-        seal_ocr_result = seal_ocr_results[0] if seal_ocr_results else []
+    with basic_model_lock("seal"):
+        seal_model = local_model_context.seal_model
+        for block_item, seal_crop_bgr in tqdm(
+            seal_tasks,
+            total=len(seal_tasks),
+            desc="OCR-seal",
+        ):
+            seal_ocr_results = seal_model.ocr(seal_crop_bgr)
+            seal_ocr_result = seal_ocr_results[0] if seal_ocr_results else []
 
-        seal_texts = []
-        for seal_item in seal_ocr_result or []:
-            if not isinstance(seal_item, (list, tuple)) or len(seal_item) != 2:
-                continue
-            rec_result = seal_item[1]
-            if not isinstance(rec_result, (list, tuple)) or not rec_result:
-                continue
-            seal_text = _normalize_medium_content(rec_result[0])
-            if seal_text:
-                seal_texts.append(seal_text)
+            seal_texts = []
+            for seal_item in seal_ocr_result or []:
+                if not isinstance(seal_item, (list, tuple)) or len(seal_item) != 2:
+                    continue
+                rec_result = seal_item[1]
+                if not isinstance(rec_result, (list, tuple)) or not rec_result:
+                    continue
+                seal_text = _normalize_medium_content(rec_result[0])
+                if seal_text:
+                    seal_texts.append(seal_text)
 
-        seal_content = "\n".join(seal_texts)
-        if seal_content:
-            block_item["content"] = seal_content
+            seal_content = "\n".join(seal_texts)
+            if seal_content:
+                block_item["content"] = seal_content

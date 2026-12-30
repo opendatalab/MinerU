@@ -118,7 +118,7 @@ API/WebUI 的自动 tier 采用小模型后端的设备结论：GPU 开放全部
 
 原生文本解析不需要推理模型。Basic 可在 CPU 运行；Standard / Advanced 的速度和内存占用取决于 VLM 引擎、输入规模和并发。高吞吐本地部署建议至少 16 GB 系统内存；NVIDIA 部署还需要所选引擎支持的显卡、驱动和足够可用显存，8 GB 仅作为规划起点，不是所有任务的保证。
 
-Basic 在 OCR 模式下将 PDF 页面分组处理，每组称为一个窗口。在 Windows 或 Linux 上选中 NVIDIA 或 AMD GPU，或在 macOS 上选中 Torch MPS 时，默认允许同时处理两个窗口。内存不足时逐窗处理，MPS 双窗口还要求至少 16 GiB 统一内存。CPU 不启用双窗口。设置 `MINERU_MAX_CONCURRENT_WINDOWS=1` 可关闭双窗口，详见[命令行工具](cli_tools.md)。
+Basic 在 OCR 和原生文本（TXT）模式下均将 PDF 页面分组处理，每组称为一个窗口。在 Windows 或 Linux 上选中 NVIDIA 或 AMD GPU，或在 macOS 上选中 Torch MPS 时，默认允许同时处理两个窗口。内存不足时逐窗处理，MPS 双窗口还要求至少 16 GiB 统一内存。CPU 不启用双窗口。设置 `MINERU_MAX_CONCURRENT_WINDOWS=1` 可关闭双窗口，详见[命令行工具](cli_tools.md)。
 
 Apple Silicon 建议使用至少 16 GB 统一内存并直接在 macOS 安装。Windows 和 Linux 上的 ONNX 后端支持兼容的 Intel、AMD、NVIDIA GPU。国产卡的旧适配教程仍以 [MinerU <4](compatibility.md) 为适用范围。
 

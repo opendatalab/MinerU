@@ -26,6 +26,7 @@ from docvortex.geometry import rotate_bbox as _rotate_medium_table_bbox
 from loguru import logger
 
 from ....model.ocr.image import mask_formula_regions_for_ocr_det, rgb_to_bgr
+from ....model.runtime.execution import basic_model_lock
 from ....types import RAW_ALGORITHM, RAW_CAPTION, RAW_FORMULA_NUMBER, RAW_PHONETIC, BBox, BlockType
 from .constants import (
     BATCH_RATIO,
@@ -1016,12 +1017,13 @@ def _apply_table_orientations(
         return {}
 
     detected_boxes: dict[int, np.ndarray] = {}
-    rotate_labels = hybrid_model.table_orientation_cls_model.batch_predict(
-        fallback_table_items,
-        det_batch_size=BATCH_RATIO * OCR_DET_BASE_BATCH_SIZE,
-        tqdm_enable=True,
-        detected_boxes=detected_boxes,
-    )
+    with basic_model_lock("table"):
+        rotate_labels = hybrid_model.table_orientation_cls_model.batch_predict(
+            fallback_table_items,
+            det_batch_size=BATCH_RATIO * OCR_DET_BASE_BATCH_SIZE,
+            tqdm_enable=True,
+            detected_boxes=detected_boxes,
+        )
     _apply_table_rotate_labels(fallback_table_items, rotate_labels)
     detections: TableDetections = {}
     for index, boxes in detected_boxes.items():
@@ -1406,7 +1408,8 @@ def _apply_medium_table_recognition(
                 logger.warning("Native table text unavailable, using OCR: page_idx={}, error={}", index, exc)
                 continue
             native_pages[index] = (geometry, errors, scale)
-    _recognize_medium_tables(local_model_context, table_tasks, joint_pages, native_pages=native_pages)
+    with basic_model_lock("table"):
+        _recognize_medium_tables(local_model_context, table_tasks, joint_pages, native_pages=native_pages)
 
 
 def _recognize_medium_tables(
@@ -1468,6 +1471,7 @@ def _recognize_medium_tables(
         _prepare_medium_table_ocr_results(table_ocr_model, [current])
         for following in table_tasks[1:]:
             # 传递模型租约和计时上下文。只提前处理下一张，不在持有 OCR 锁时等待结构任务。
+            # render 仅调用 det=False 识别路径，避免工作线程在主线程持有 MPS 执行锁时触发检测锁竞争。
             pending = worker.submit(copy_context().run, render, current)
             # 主线程失败时由线程池退出逻辑等待收尾，避免后台异常覆盖主异常。
             _prepare_medium_table_ocr_results(table_ocr_model, [following])
