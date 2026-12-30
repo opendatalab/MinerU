@@ -13,6 +13,7 @@ if TYPE_CHECKING:
     from PIL.Image import Image
 
     from ....model.vlm.text_recognition import TextRecognitionResult
+    from .block_crops import BlockCrops
 
 
 _MAX_SOURCE_PIXELS = 32_000_000
@@ -46,7 +47,9 @@ class WideTextBatch:
         return True
 
 
-def prepare_wide_text(pdf_bytes: bytes, page: Image, blocks: list[dict[str, Any]]) -> WideTextBatch | None:
+def prepare_wide_text(
+    pdf_bytes: bytes, page: Image, blocks: list[dict[str, Any]], *, crops: BlockCrops | None = None
+) -> WideTextBatch | None:
     """只处理显著降采样的宽幅图，源图验证或资源预算不满足时保留原识别流程。"""
     if page.width < 1.8 * page.height:
         return None
@@ -54,6 +57,8 @@ def prepare_wide_text(pdf_bytes: bytes, page: Image, blocks: list[dict[str, Any]
     if not text or len(text) > 512 or any(block.get("angle") for block in text):
         return None
     from docvortex.document.image_pagination import read_single_image_rgb
+
+    from .block_crops import RecognitionPage
 
     try:
         source = read_single_image_rgb(pdf_bytes, min_width=round(page.width * 1.3), max_pixels=_MAX_SOURCE_PIXELS)
@@ -64,15 +69,24 @@ def prepare_wide_text(pdf_bytes: bytes, page: Image, blocks: list[dict[str, Any]
         return None
     with closing(source):
         # 分配前检查整批预算。客户接口按块类型跳过识别，大框须沿用页面像素并保持相对顺序。
+        view = RecognitionPage(page, crops) if crops else None
         jobs = []
         remaining = _MAX_BATCH_PIXELS
         for block in text:
             x0, y0, x1, y1 = block["bbox"]
             area = (x1 - x0) * source.width * (y1 - y0) * source.height
-            image = source if area <= _MAX_CROP_PIXELS else page
-            width, height = image.size
-            box = (round(x0 * width), round(y0 * height), round(x1 * width), round(y1 * height))
-            w, h = box[2] - box[0], box[3] - box[1]
+            # 已有遮罩或矫正的正文须沿用识别裁片，其余小框仍可独立重取源图。
+            box = (round(x0 * page.width), round(y0 * page.height), round(x1 * page.width), round(y1 * page.height))
+            if view is not None and (plan := view.crops.get(box)) is not None:
+                image = view
+                w, h = plan.size
+            else:
+                image = page
+                if area <= _MAX_CROP_PIXELS:
+                    image = source
+                    width, height = source.size
+                    box = (round(x0 * width), round(y0 * height), round(x1 * width), round(y1 * height))
+                w, h = box[2] - box[0], box[3] - box[1]
             remaining -= w * h
             if min(w, h) < 1 or remaining < 0:
                 return None

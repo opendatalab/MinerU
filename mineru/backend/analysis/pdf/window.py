@@ -441,6 +441,7 @@ def _predict_window_layout_and_rectify(
     rectified_pages: dict[int, RectifiedGeometry] | None = None,
     effort: AnalyzeEffort = "medium",
     mixed_candidates: list[MixedOrientationCandidate] | None = None,
+    raw_predictions: list[dict[str, np.ndarray] | None] | None = None,
 ) -> list[list[dict[str, Any]]]:
     """在裁图前同步矫正 OCR 页图和版面，复用一次推理的四角点。"""
     batch_size = min(8, BATCH_RATIO * LAYOUT_BASE_BATCH_SIZE)
@@ -454,11 +455,13 @@ def _predict_window_layout_and_rectify(
     predictions = layout_model.batch_predict_with_geometry(images_pil_list, batch_size=batch_size)
     results = [page.boxes for page in predictions]
     for offset, (page, image_dict) in enumerate(zip(predictions, images_list, strict=True)):
+        raw = page.raw_prediction
+        if raw_predictions is not None:
+            raw_predictions.append(raw)
         if page.warp_params is None:
             continue
         pixels = np_images[offset]
         original = images_pil_list[offset]
-        raw = page.raw_prediction
         rectified, local = rectify_layout_page(
             original, pixels, float(image_dict["scale"]), page.warp_params, raw["quads"], raw["labels"]
         )
@@ -472,6 +475,8 @@ def _predict_window_layout_and_rectify(
             if rectified_pages is not None:
                 rectified_pages[page_idx] = rectified.geometry(old_size)
             raw = project_raw_layout_prediction(raw, rectified.matrix)
+            if raw_predictions is not None:
+                raw_predictions[-1] = raw
             results[offset] = layout_model.postprocess_prediction(raw, rectified.np_image.shape[:2])
 
         # Advanced 未做整页联合矫正的页仍由 VLM 自行定位，不能套用本地框。
@@ -585,6 +590,7 @@ def _prepare_pdf_window(
         np_images = [np.asarray(pil_image).copy() for pil_image in images_pil_list]
         if rectified_pages is None:
             rectified_pages = {}
+        raw_predictions: list[dict[str, np.ndarray] | None] = []
         with basic_model_lock("layout"), stage_timer("pdf.layout"):
             images_layout_res = _predict_window_layout_and_rectify(
                 local_model_context.layout_model,
@@ -596,9 +602,24 @@ def _prepare_pdf_window(
                 rectified_pages=rectified_pages,
                 effort=effort,
                 mixed_candidates=mixed_candidates,
+                raw_predictions=raw_predictions if effort in {"medium", "high"} else None,
             )
         if mixed_candidates:
             _apply_mixed_orientation_block_crops(mixed_candidates, images_list, local_model_context)
+
+        if parse_mode == "ocr" and effort in {"medium", "high"} and any(raw_predictions):
+            from .ocr_recovery import promote_weak_ocr_table_brackets, recover_weak_ocr_text_blocks
+
+            if effort == "high":
+                from .block_crops import _crop_box
+
+                removed = promote_weak_ocr_table_brackets(images_layout_res, raw_predictions, np_images)
+                for offset, blocks in removed.items():
+                    if crops := images_list[offset].get("block_crops"):
+                        for block in blocks:
+                            crops.pop(_crop_box(block, images_pil_list[offset].size, vlm=True), None)
+            recover_weak_ocr_text_blocks(images_layout_res, raw_predictions, np_images, local_model_context)
+            raw_predictions.clear()
 
         # 只按实际成功的联合矫正分流，纯直角旋转和原图继续使用 Advanced 版面。
         joint_pages = frozenset(
@@ -606,6 +627,21 @@ def _prepare_pdf_window(
             for i in range(len(images_list))
             if (geometry := rectified_pages.get(window.start + i)) is not None and geometry.joint
         )
+        if parse_mode == "ocr" and (effort in {"medium", "high"} or (effort == "xhigh" and joint_pages)):
+            from .block_crops import build_overlap_mask_crops
+
+            for offset, image_dict in enumerate(images_list):
+                if effort == "xhigh" and offset not in joint_pages:
+                    continue
+                mask_crops = build_overlap_mask_crops(
+                    images_layout_res[offset],
+                    np_images[offset],
+                    vlm=effort in {"high", "xhigh"},
+                    existing=image_dict.get("block_crops"),
+                )
+                if mask_crops:
+                    image_dict.setdefault("block_crops", {}).update(mask_crops)
+
         if effort != "xhigh" or joint_pages:
             # 保留窗口下标，避免表格方向写回其他页。
             table_layout = images_layout_res
@@ -680,7 +716,9 @@ def _prepare_pdf_window(
         if effort == "high" and parse_mode == "ocr" and page_count == 1 and window.start not in rectified_pages:
             from .wide_text import prepare_wide_text
 
-            wide_text = prepare_wide_text(file_bytes, images_pil_list[0], high_vlm_blocks[0])
+            wide_text = prepare_wide_text(
+                file_bytes, images_pil_list[0], high_vlm_blocks[0], crops=images_list[0].get("block_crops")
+            )
         return _WindowInputs(
             window,
             images_list,

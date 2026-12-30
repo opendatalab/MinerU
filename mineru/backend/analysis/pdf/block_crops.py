@@ -6,9 +6,11 @@ from __future__ import annotations
 import math
 from collections import Counter
 from collections.abc import Sequence
+from itertools import pairwise
 from typing import Any, NamedTuple
 
 import numpy as np
+from docvortex.geometry import calculate_overlap_area_2_minbox_area_ratio as _overlap_ratio
 from docvortex.geometry import normalize_to_int_bbox
 from docvortex.image import gray_image, label_components, minimum_rectangle, perspective_matrix, warp_image
 from PIL import Image
@@ -24,6 +26,7 @@ __all__ = [
     "MixedOrientationCandidate",
     "RecognitionPage",
     "build_block_crops",
+    "build_overlap_mask_crops",
     "collect_mixed_orientation_candidates",
     "prepare_formula_crops",
     "select_mixed_orientation_crops",
@@ -223,9 +226,7 @@ def _crop_box(block: dict[str, Any], size: tuple[int, int], vlm: bool) -> _Box |
     return tuple(quantize(x * side) for x, side in zip(unit, size * 2, strict=True))
 
 
-def _unique_block_lookup(
-    blocks: list[dict[str, Any]], size: tuple[int, int], vlm: bool
-) -> dict[tuple[str, _Box], _Box]:
+def _unique_block_lookup(blocks: list[dict[str, Any]], size: tuple[int, int], vlm: bool) -> dict[tuple[str, _Box], _Box]:
     """只索引裁图时像素框唯一且尚未指定旋转角的版面块。"""
     boxes = [_crop_box(b, size, vlm) for b in blocks]
     counts = Counter(boxes)
@@ -234,6 +235,140 @@ def _unique_block_lookup(
         for b, box in zip(blocks, boxes, strict=True)
         if box and counts[box] == 1 and not b.get("angle")
     }
+
+
+def _overlaps_text_tail(first: dict[str, Any], second: dict[str, Any]) -> bool:
+    """只处理下方异类短块大半落入上方正文末尾的情形。"""
+    if (
+        first["label"] not in {"text", "abstract", "footnote"}
+        or second["label"] not in {"text", "paragraph_title", "footnote", "figure_title", "vision_footnote"}
+        or first["label"] == second["label"]
+    ):
+        return False
+    a, b = first["bbox"], second["bbox"]
+    x_tol = max(4.0, 0.02 * (a[2] - a[0]))
+    height = a[3] - a[1]
+    return (
+        a[1] < b[1] < a[3] < b[3]
+        and a[0] - x_tol <= b[0] < b[2] <= a[2] + x_tol
+        and min(a[2], b[2]) - max(a[0], b[0]) >= 0.85 * (b[2] - b[0])
+        and a[3] - b[1] <= 0.35 * height
+        and b[1] - a[1] >= max(6.0, 0.5 * height)
+        and _overlap_ratio(a, b) > 0.5
+    )
+
+
+def _overlaps_left_column(left: _Box, wide: _Box) -> bool:
+    """宽行须横跨左栏窄高块并在右侧保留至少一半宽度。"""
+    lw, lh = left[2] - left[0], left[3] - left[1]
+    ww, wh = wide[2] - wide[0], wide[3] - wide[1]
+    return (
+        min(lw, lh, ww, wh) > 0
+        and ww >= 2 * lw
+        and lh >= 1.3 * wh
+        and left[0] - 8 <= wide[0] < left[2] < wide[2]
+        and wide[2] - left[2] >= 0.5 * ww
+        and left[1] - 6 <= wide[1] < wide[3] <= left[3] + 6
+        and _overlap_ratio(left, wide) > 0.35
+    )
+
+
+def _ink_free_mask(ink: np.ndarray, x: int, y: int, r: int, d: int) -> _Box | None:
+    """只向遮罩内收缩至多两像素，所有内部切边两侧都须留白。"""
+
+    def seam(rows: np.ndarray, edge: int, limit: int, step: int) -> int:
+        """沿行查找最近的双行空带，找不到时让遮罩退化为空。"""
+        if edge == 0 or edge == len(rows):
+            return edge
+        for cut in range(edge, limit, step)[:3]:
+            if not rows[cut - 1 : cut + 1].any():
+                return cut
+        return limit
+
+    y = seam(ink[:, x:r], y, d, 1)
+    d = seam(ink[:, x:r], d, y, -1)
+    if y >= d:
+        return None
+    r = seam(ink[y:d].T, r, x, -1)
+    x = seam(ink[y:d].T, x, r, 1)
+    if x >= r:
+        return None
+    # 按笔画高度检查两条内切边所在的完整空带，避免把高分辨率下的数字间隙当作分栏。
+    band = ink[y:d]
+    cols = band.any(axis=0)
+    ink_rows = np.flatnonzero(band.any(axis=1))
+    min_gutter = max(8, math.ceil(0.5 * int(ink_rows[-1] - ink_rows[0] + 1))) if len(ink_rows) else 8
+    for cut in (x, r):
+        if not 0 < cut < ink.shape[1]:
+            continue
+        left_ink = np.flatnonzero(cols[:cut])
+        right_ink = np.flatnonzero(cols[cut:])
+        if len(left_ink) and len(right_ink) and int(cut + right_ink[0] - left_ink[-1] - 1) < min_gutter:
+            return None
+    return x, y, r, d
+
+
+def build_overlap_mask_crops(
+    blocks: list[dict[str, Any]], pixels: np.ndarray, *, vlm: bool, existing: BlockCrops | None = None
+) -> BlockCrops:
+    """只在识别副本中遮白相邻块的重复区域，保留页图、版面框、公式和既有矫正方案。"""
+    lookup = _unique_block_lookup(blocks, pixels.shape[1::-1], vlm)
+    formulas = [b["bbox"] for b in blocks if b["label"] in {"inline_formula", "display_formula", "formula_number"}]
+    masks: dict[_Box, list[_Box]] = {}
+
+    def add_mask(target: _Box, other: _Box, inset: int = 0) -> None:
+        """按实际裁片取交集，竖向末行额外留出一像素保护上一行的下伸笔画。"""
+        if existing and target in existing:
+            return
+        x, y = max(target[0], other[0]), max(target[1], other[1] + inset)
+        r, d = min(target[2], other[2]), min(target[3], other[3])
+        if x >= r or y >= d or any(x < fx1 and r > fx0 and y < fy1 and d > fy0 for fx0, fy0, fx1, fy1 in formulas):
+            return
+        masks.setdefault(target, []).append((x, y, r, d))
+
+    for first, second in pairwise(blocks):
+        a, b = first["bbox"], second["bbox"]
+        box_a = lookup.get((first["label"], tuple(a)))
+        box_b = lookup.get((second["label"], tuple(b)))
+        if box_a is None or box_b is None:
+            continue
+        if _overlaps_text_tail(first, second):
+            add_mask(box_a, box_b, inset=1)
+        if {first["label"], second["label"]} <= {"paragraph_title", "text"}:
+            if _overlaps_left_column(a, b):
+                add_mask(box_b, box_a)
+            elif _overlaps_left_column(b, a):
+                add_mask(box_a, box_b)
+
+    crops = {}
+    for box, regions in masks.items():
+        x, y, r, d = box
+        patch = pixels[y:d, x:r]
+        gray = gray_image(patch)
+        low, high = int(gray.min()), int(gray.max())
+        if high - low < 32:
+            continue
+        bg = int(np.median(gray))
+        if bg < 200:
+            continue
+        ink = np.abs(gray.astype(np.int16) - bg) > 16
+        regions = [
+            mask for x0, y0, x1, y1 in regions if (mask := _ink_free_mask(ink, x0 - x, y0 - y, x1 - x, y1 - y)) is not None
+        ]
+        if not regions:
+            continue
+        # 每块至多与前后两块相交，重复区域只扣一次，至少保留 15% 的裁片。
+        covered = sum((x1 - x0) * (y1 - y0) for x0, y0, x1, y1 in regions)
+        if len(regions) == 2:
+            a, b = regions
+            covered -= max(0, min(a[2], b[2]) - max(a[0], b[0])) * max(0, min(a[3], b[3]) - max(a[1], b[1]))
+        if covered > 0.85 * (r - x) * (d - y):
+            continue
+        patch = patch.copy()
+        for x0, y0, x1, y1 in regions:
+            patch[y0:y1, x0:x1] = 255
+        crops[box] = BlockCrop(np.eye(3, dtype=np.float64), (r - x, d - y), patch)
+    return crops
 
 
 def _project_source_crop(

@@ -915,3 +915,228 @@ def test_table_materialization_failure_is_not_silently_downgraded(monkeypatch: p
                 [{"img_pil": image, "scale": 1.0}],
                 effort="medium",
             )
+
+
+@pytest.mark.parametrize("filled", [True, False])
+@pytest.mark.parametrize("effort", ["medium", "high"])
+def test_native_split_real_pdf_requires_continuity(filled: bool, effort: Literal["medium", "high"]) -> None:
+    """同列数且可整表恢复的两段，只有存在跨界填色单元格才合并，保留每个单元格和原始统计。"""
+    stream = BytesIO()
+    canvas = Canvas(stream, pagesize=(200, 200))
+    if filled:
+        canvas.setFillGray(0.9)
+        canvas.rect(20, 96, 160, 22, stroke=0, fill=1)
+        canvas.setFillGray(0)
+    canvas.setFont("Helvetica", 9)
+    for i, y in enumerate((40, 60, 80, 120, 140, 160)):
+        for x, name in zip((25, 85, 145), ("Abc", "Def", "Ghi"), strict=True):
+            canvas.drawString(x, 200 - y, f"{name}{i}")
+    canvas.save()
+    layout = [{"label": "table", "bbox": [40, 40, 360, 184]}, {"label": "table", "bbox": [40, 212, 360, 360]}]
+    with PDFDocument(stream.getvalue()) as doc, doc.render_page(0, scale=2).pil_image as image:
+        blocks = pdf_layout._build_vl_style_layout_blocks([layout], [image])[0]
+        first = blocks[0]
+        stats = pdf_tables._apply_native_txt_table_priority(
+            [blocks], [layout], [doc[0]], [{"img_pil": image, "scale": 2}], effort=effort
+        )
+    assert stats == pdf_tables._NativeTablePrioritySummary(total=2, accepted=2)
+    assert blocks[0] is first
+    assert [b["content"].count("<tr>") for b in blocks] == ([6] if filled else [3, 3])
+    if filled:
+        assert first["bbox"] == [0.1, 0.1, 0.9, 0.9]
+    html = "".join(b["content"] for b in blocks)
+    assert all(html.count(f"<td>{name}{i}</td>") == 1 for i in range(6) for name in ("Abc", "Def", "Ghi"))
+
+
+@pytest.mark.parametrize("snapshot", [False, True])
+@pytest.mark.parametrize("gray,bottom,expected", [(0.9, 90, [3, 3]), (1.0, 110, [3, 3]), (0.9, 110, [6])])
+def test_native_split_requires_visible_shading_across_gap(
+    gray: float, bottom: int, expected: list[int], snapshot: bool
+) -> None:
+    """末行底色未抵达下表或跨缝填色为白色时保持两表，只有跨缝灰底才合并。"""
+    stream = BytesIO()
+    canvas = Canvas(stream, pagesize=(200, 200))
+    canvas.setFillGray(gray)
+    canvas.rect(20, 200 - bottom, 160, bottom - 70, stroke=0, fill=1)
+    canvas.setFillGray(0)
+    canvas.setFont("Helvetica", 9)
+    rows = [
+        ("Market", "Year", "Cost"),
+        ("East", "2023", "100"),
+        ("West", "2024", "200"),
+        ("Name", "Age", "Grade"),
+        ("Alice", "10", "A"),
+        ("Bob", "11", "B"),
+    ]
+    for y, row in zip((40, 60, 80, 120, 140, 160), rows, strict=True):
+        for x, value in zip((25, 85, 145), row, strict=True):
+            canvas.drawString(x, 200 - y, value)
+    canvas.save()
+    layout = [{"label": "table", "bbox": [20, 20, 180, 88]}, {"label": "table", "bbox": [20, 107, 180, 178]}]
+    with PDFDocument(stream.getvalue()) as doc, doc.render_page(0, scale=1).pil_image as image:
+        blocks = pdf_layout._build_vl_style_layout_blocks([layout], [image])[0]
+        stats = pdf_tables._apply_native_txt_table_priority(
+            [blocks],
+            [layout],
+            [doc[0]],
+            [{"img_pil": image, "scale": 1}],
+            effort="medium",
+            page_snapshots=[None] if snapshot else None,
+        )
+    assert stats == pdf_tables._NativeTablePrioritySummary(total=2, accepted=2)
+    assert [b["content"].count("<tr>") for b in blocks] == expected
+    assert "Market" in blocks[0]["content"] and "Name" in blocks[-1]["content"]
+
+
+def test_native_split_rectangles_respect_fill_color_and_empty_paths() -> None:
+    """无矢量信息时也排除透明和近白填充，空路径列表不能回退到无颜色的矩形。"""
+    page = _rule_page()
+    rect = SimpleNamespace(fill_visible=True, bbox=(20, 70, 180, 110))
+    page.rectangles = [rect]
+    bounds = (20, 20, 180, 88), (20, 107, 180, 178)
+    assert pdf_tables._has_split_row_evidence(page, *bounds)
+    assert not pdf_tables._has_split_row_evidence(page, *bounds, vector_geometry=PDFPageVectorGeometry((), ()))
+    for rgba in ((0, 0, 0, 0), (248, 248, 248, 255)):
+        rect.fill_rgba = rgba
+        assert not pdf_tables._has_split_row_evidence(page, *bounds)
+
+
+def _split_html(rows: int, cols: int = 2) -> str:
+    """生成行列规模确定的原生表格 HTML。"""
+    return "<table>" + ("<tr>" + "<td>cell</td>" * cols + "</tr>") * rows + "</table>"
+
+
+def _split_entries(count: int = 2) -> tuple[list[dict[str, Any]], list[dict[str, Any]], Any]:
+    """构造相隔十点、每处缝隙都有可见字符的表格，页图横纵缩放不同。"""
+    page = _rule_page()
+    page.rectangles = ()
+    blocks = []
+    entries = []
+    for i in range(count):
+        y = 10 + i * 60
+        bounds = (20, y, 180, y + 50)
+        block = {"type": BlockType.TABLE, "bbox": [v / 200 for v in bounds], "content": _split_html(2)}
+        blocks.append(block)
+        entries.append({"table_block": block, "point_bbox": bounds, "table_bbox": (40, 3 * y, 360, 3 * (y + 50))})
+        if i:
+            page.geometry.chars.append({"char": "X", "bbox": (30, y - 7, 35, y - 3)})
+    return blocks, entries, page
+
+
+def test_native_split_chains_with_rounding_and_visible_char(monkeypatch: pytest.MonkeyPatch) -> None:
+    """逐次合并显式表和探测表，恢复范围同时包含向内及向外取整的边缘。"""
+    blocks, entries, page = _split_entries(3)
+    entries[0]["point_bbox"] = (19.95, 10.05, 180, 60)
+    entries[1]["insert_at"] = 1
+    entries[2]["point_bbox"] = (20, 130, 180.05, 179.95)
+    recover = MagicMock(side_effect=[SimpleNamespace(confidence=1.0, html=_split_html(n)) for n in (4, 6)])
+    monkeypatch.setattr(pdf_tables, "recover_table_region", recover)
+    layout = [{"label": label, "bbox": [40, 181, 360, 205]} for label in ("table", "inline_formula", "formula_number")]
+    pdf_tables._merge_split_native_tables(blocks, layout, entries, (400, 600), page)
+    assert [call.args[1] for call in recover.call_args_list] == [(19.95, 10, 180, 120), (19.95, 10, 180.05, 180)]
+    assert all(call.kwargs == {"angle": 0} for call in recover.call_args_list)
+    assert blocks == [{"type": BlockType.TABLE, "bbox": [0.1, 0.05, 0.9, 0.9], "content": _split_html(6)}]
+    (entry,) = entries
+    assert entry["table_block"] is blocks[0]
+    assert entry["table_bbox"] == (40, 30, 360, 540)
+    assert entry["point_bbox"] == (19.95, 10, 180.05, 180)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "caption",
+        "block",
+        "layout",
+        "rotated",
+        "unaccepted",
+        "misaligned",
+        "gap",
+        "overlap",
+        "reverse",
+        "whitespace",
+        "hidden",
+        "clip",
+        "outside",
+    ],
+)
+def test_native_split_rejects_before_recovery(monkeypatch: pytest.MonkeyPatch, case: str) -> None:
+    """阻隔块、非目标表、几何不符或缺少可见证据时连联合恢复也不触发。"""
+    blocks, entries, page = _split_entries()
+    layout = []
+    char = page.geometry.chars[0]
+    if case == "caption":
+        blocks.insert(1, {"type": BlockType.TABLE_CAPTION, "bbox": [0.1, 0, 0.9, 0.04]})
+    elif case == "block":
+        blocks.append({"type": BlockType.TEXT, "bbox": [0.2, 0.31, 0.3, 0.34]})
+    elif case == "layout":
+        layout.append({"label": "vision_footnote", "bbox": [300, 185, 320, 195]})
+    elif case == "rotated":
+        blocks[1]["angle"] = 90
+    elif case == "unaccepted":
+        entries.pop()
+    elif case in {"misaligned", "gap", "overlap", "reverse"}:
+        entries[1]["point_bbox"] = {
+            "misaligned": (29, 70, 180, 120),
+            "gap": (20, 81, 180, 140),
+            "overlap": (20, 53, 180, 120),
+            "reverse": (20, 5, 180, 65),
+        }[case]
+        page.rectangles = (SimpleNamespace(fill_visible=True, bbox=(20, 55, 100, 63)),)
+    else:
+        char.update(
+            {
+                "whitespace": {"char": " "},
+                "hidden": {"text_render_mode": 3},
+                "clip": {"text_render_mode": 7},
+                "outside": {"bbox": (10, 62, 15, 68)},
+            }[case]
+        )
+        page.rectangles = [
+            SimpleNamespace(fill_visible=fill, bbox=bbox)
+            for fill, bbox in [
+                (False, (20, 50, 180, 70)),
+                (True, (20, 50, 180, 61)),
+                (True, (0, 50, 200, 70)),
+                (True, (20, 10, 180, 110)),
+                (True, (20, 59, 180, 70)),
+            ]
+        ]
+    recover = MagicMock()
+    monkeypatch.setattr(pdf_tables, "recover_table_region", recover)
+    original = deepcopy((blocks, entries))
+    pdf_tables._merge_split_native_tables(blocks, layout, entries, (400, 600), page)
+    recover.assert_not_called()
+    assert (blocks, entries) == original
+
+
+@pytest.mark.parametrize(
+    "case", ["none", "error", "empty", "invalid", "weak", "fewer", "extra", "columns", "single", "bad_input", "mismatch"]
+)
+def test_native_split_conserves_structure_or_keeps_both(monkeypatch: pytest.MonkeyPatch, case: str) -> None:
+    """接缝有证据仍需满分、有效多列结构与行数严格守恒，恢复失败不改写任一结果。"""
+    blocks, entries, page = _split_entries()
+    if case == "bad_input":
+        blocks[0]["content"] = "invalid"
+    if case == "mismatch":
+        blocks[1]["content"] = _split_html(2, 3)
+    if case == "single":
+        for block in blocks:
+            block["content"] = _split_html(2, 1)
+    html = {
+        "empty": " ",
+        "invalid": "invalid",
+        "fewer": _split_html(3),
+        "extra": _split_html(5),
+        "columns": _split_html(4, 3),
+        "single": _split_html(4, 1),
+    }.get(case, _split_html(4))
+    result = SimpleNamespace(confidence=0.999 if case == "weak" else 1.0, html=html)
+    recover = MagicMock(return_value=None if case == "none" else result)
+    if case == "error":
+        recover.side_effect = pdf_tables.PDFTableRecoveryError("failed")
+    monkeypatch.setattr(pdf_tables, "recover_table_region", recover)
+    original = deepcopy((blocks, entries))
+    pdf_tables._merge_split_native_tables(blocks, [], entries, (400, 600), page)
+    recover.assert_called_once()
+    assert (blocks, entries) == original

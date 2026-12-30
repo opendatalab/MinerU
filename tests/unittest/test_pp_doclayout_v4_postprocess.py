@@ -1029,3 +1029,93 @@ def test_smac_layout_removes_internal_note_and_restores_image_order(
         blocks = _build_vl_style_layout_blocks([result], [image])[0]
     assert [block["type"] for block in blocks[-4:]] == [BlockType.TEXT, BlockType.IMAGE, RAW_FOOTNOTE, BlockType.PAGE_NUMBER]
     assert blocks[-3]["bbox"] == [0.102, 0.664, 0.905, 0.898]
+
+
+def test_split_table_orphans_chain_only_with_filter_enabled() -> None:
+    """两处列内残行连为一表，保留首框属性和最高表格分数，不修改输入。"""
+    boxes = [
+        _layout_box("table", (30, 10, 430, 210), index=1, score=0.8),
+        _layout_box("paragraph_title", (95, 205, 120, 225), index=2, score=0.99),
+        _layout_box("table", (25, 226, 435, 426), index=3, score=0.95),
+        _layout_box("text", (340, 428, 365, 448), index=4),
+        _layout_box("table", (32, 450, 430, 650), index=5),
+        _layout_box("footer", (0, 680, 450, 700), index=6),
+    ]
+    original = deepcopy(boxes)
+    process = PPDocLayoutV4PostProcessor._apply_layout_post_process
+    assert process(boxes) == [dict(boxes[0], bbox=[25, 10, 435, 650], score=0.95), dict(boxes[-1], index=2)]
+    assert process(boxes, use_paddlex_filter_boxes=False) == original
+    assert boxes == original
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        "figure_title",
+        "vision_footnote",
+        "doc_title",
+        "header",
+        "footer",
+        "footnote",
+        "inline_formula",
+        "display_formula",
+        "formula_number",
+    ],
+)
+def test_split_table_respects_semantic_boundaries(label: str) -> None:
+    """位置和尺寸均吻合时也不能跨越标注、页边元素或公式。"""
+    boxes = [
+        _layout_box("table", (20, 10, 420, 210), index=1),
+        _layout_box(label, (90, 210, 110, 230), index=2),
+        _layout_box("table", (20, 230, 420, 430), index=3),
+    ]
+    assert PPDocLayoutV4PostProcessor._merge_split_table_orphans(boxes) == boxes
+
+
+@pytest.mark.parametrize(
+    "upper,note,lower",
+    [
+        ((40, 760), (660, 760), (40, 760)),
+        ((40, 744), (639, 739), (40, 780)),
+        ((40, 780), (81, 181), (76, 780)),
+    ],
+)
+def test_split_table_preserves_edge_aligned_annotation(
+    upper: tuple[int, int], note: tuple[int, int], lower: tuple[int, int]
+) -> None:
+    """来源说明只要贴近任一表格的左沿或右沿，就不能当成列内残行。"""
+    boxes = [
+        _layout_box("table", (upper[0], 40, upper[1], 300), index=1),
+        _layout_box("text", (note[0], 302, note[1], 330), index=2),
+        _layout_box("table", (lower[0], 334, lower[1], 594), index=3),
+    ]
+    assert PPDocLayoutV4PostProcessor._apply_layout_post_process(deepcopy(boxes)) == boxes
+
+
+def test_split_table_rejects_ambiguous_geometry_and_out_of_order_barriers() -> None:
+    """独立表头、宽行、错列、远隔及阅读顺序之外遮住接缝的对象都应保留。"""
+    first = _layout_box("table", (20, 10, 420, 210), index=1)
+    mid = _layout_box("text", (90, 210, 110, 230), index=2)
+    last = _layout_box("table", (20, 230, 420, 430), index=3)
+    merge = PPDocLayoutV4PostProcessor._merge_split_table_orphans
+    for bbox in (
+        [40, 210, 60, 230],
+        [170, 210, 190, 230],
+        [210, 210, 230, 230],
+        [90, 210, 151, 230],
+        [90, 200, 110, 231],
+        [90, 190, 110, 210],
+        [90, 226, 110, 246],
+        [410, 210, 430, 230],
+        [90, 210, 90, 230],
+    ):
+        boxes = [first, dict(mid, bbox=bbox), last]
+        assert merge(boxes) == boxes
+    for bbox in ([41, 230, 420, 430], [20, 230, 399, 430], [20, 241, 420, 430], [20, 194, 420, 430]):
+        boxes = [first, mid, dict(last, bbox=bbox)]
+        assert merge(boxes) == boxes
+    barrier = _layout_box("inline_formula", (310, 225, 345, 245), index=4)
+    for boxes in ([first, mid, last, barrier], [barrier, first, mid, last], [first, mid, barrier, last], [first, last]):
+        assert merge(boxes) == boxes
+    outside = dict(barrier, bbox=[420, 225, 450, 245])
+    assert merge([first, mid, last, outside]) == [dict(first, bbox=[20, 10, 420, 430]), outside]
