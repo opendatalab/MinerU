@@ -5,11 +5,14 @@ from __future__ import annotations
 
 import math
 from collections import Counter
+from collections.abc import Sequence
+from itertools import pairwise
 from typing import Any, NamedTuple
 
 import numpy as np
+from docvortex.geometry import calculate_overlap_area_2_minbox_area_ratio as _overlap_ratio
 from docvortex.geometry import normalize_to_int_bbox
-from docvortex.image import gray_image, minimum_rectangle, perspective_matrix, warp_image
+from docvortex.image import gray_image, label_components, minimum_rectangle, perspective_matrix, warp_image
 from PIL import Image
 
 from ....model.layout.pp_doclayout_v4_base import PP_DOCLAYOUT_V4_LABELS
@@ -17,13 +20,27 @@ from .constants import PIPELINE_DET_TYPE, VLM_LAYOUT_LABEL_MAP
 from .model_inputs import _normalize_layout_bbox_to_unit
 from .rectify import RectifiedPage, quarter_turn_matrix, transform_points_projective
 
-__all__ = ["BlockCrop", "BlockCrops", "RecognitionPage", "build_block_crops", "prepare_formula_crops"]
+__all__ = [
+    "BlockCrop",
+    "BlockCrops",
+    "MixedOrientationCandidate",
+    "RecognitionPage",
+    "build_block_crops",
+    "build_overlap_mask_crops",
+    "collect_mixed_orientation_candidates",
+    "prepare_formula_crops",
+    "select_mixed_orientation_crops",
+]
 
 _Box = tuple[int, int, int, int]
 _Ink = list[tuple[float, float]]
 _MIN_FLAT_DROP = 12.0  # 当前页横边平均落差，只限制拉平，不限制短块回取。
 _MIN_TILT_DAMAGE = 2.0  # 整页或局部变换使字行倾斜加重至少两度才触发保护。
 _MIN_FLAT_GAIN = 0.5  # 拉平相对已验证的原图还需改善至少半度，避免无收益插值。
+_MIXED_ORIENTATION_LABELS = frozenset({"number"})
+_MIXED_ORI_MIN_SCORE = 0.90
+_MIXED_ORI_ZERO_PRIORITY = 0.90
+_MIXED_ORI_MIN_MARGIN = 0.15
 _CENTER = np.array([[1.0, 0.0, 0.5], [0.0, 1.0, 0.5], [0.0, 0.0, 1.0]])
 _CORNER = np.array([[1.0, 0.0, -0.5], [0.0, 1.0, -0.5], [0.0, 0.0, 1.0]])
 
@@ -45,6 +62,15 @@ class BlockCrop(NamedTuple):
 
 
 BlockCrops = dict[_Box, BlockCrop]
+
+
+class MixedOrientationCandidate(NamedTuple):
+    """按窗口页号保存待比较的矫正页裁片和未旋转的原图方案。"""
+
+    page_offset: int
+    box: _Box
+    current: np.ndarray
+    plan: BlockCrop
 
 
 class RecognitionPage:
@@ -200,13 +226,157 @@ def _crop_box(block: dict[str, Any], size: tuple[int, int], vlm: bool) -> _Box |
     return tuple(quantize(x * side) for x, side in zip(unit, size * 2, strict=True))
 
 
-def _source_crop(source: np.ndarray, patch: np.ndarray, quad: np.ndarray, box: _Box, to_source: np.ndarray) -> BlockCrop | None:
-    """先用同一块前后四角的方向差消除框本身的偏差，再用两个裁片的墨迹验证。"""
+def _unique_block_lookup(blocks: list[dict[str, Any]], size: tuple[int, int], vlm: bool) -> dict[tuple[str, _Box], _Box]:
+    """只索引裁图时像素框唯一且尚未指定旋转角的版面块。"""
+    boxes = [_crop_box(b, size, vlm) for b in blocks]
+    counts = Counter(boxes)
+    return {
+        (b["label"], tuple(b["bbox"])): box
+        for b, box in zip(blocks, boxes, strict=True)
+        if box and counts[box] == 1 and not b.get("angle")
+    }
+
+
+def _overlaps_text_tail(first: dict[str, Any], second: dict[str, Any]) -> bool:
+    """只处理下方异类短块大半落入上方正文末尾的情形。"""
+    if (
+        first["label"] not in {"text", "abstract", "footnote"}
+        or second["label"] not in {"text", "paragraph_title", "footnote", "figure_title", "vision_footnote"}
+        or first["label"] == second["label"]
+    ):
+        return False
+    a, b = first["bbox"], second["bbox"]
+    x_tol = max(4.0, 0.02 * (a[2] - a[0]))
+    height = a[3] - a[1]
+    return (
+        a[1] < b[1] < a[3] < b[3]
+        and a[0] - x_tol <= b[0] < b[2] <= a[2] + x_tol
+        and min(a[2], b[2]) - max(a[0], b[0]) >= 0.85 * (b[2] - b[0])
+        and a[3] - b[1] <= 0.35 * height
+        and b[1] - a[1] >= max(6.0, 0.5 * height)
+        and _overlap_ratio(a, b) > 0.5
+    )
+
+
+def _overlaps_left_column(left: _Box, wide: _Box) -> bool:
+    """宽行须横跨左栏窄高块并在右侧保留至少一半宽度。"""
+    lw, lh = left[2] - left[0], left[3] - left[1]
+    ww, wh = wide[2] - wide[0], wide[3] - wide[1]
+    return (
+        min(lw, lh, ww, wh) > 0
+        and ww >= 2 * lw
+        and lh >= 1.3 * wh
+        and left[0] - 8 <= wide[0] < left[2] < wide[2]
+        and wide[2] - left[2] >= 0.5 * ww
+        and left[1] - 6 <= wide[1] < wide[3] <= left[3] + 6
+        and _overlap_ratio(left, wide) > 0.35
+    )
+
+
+def _ink_free_mask(ink: np.ndarray, x: int, y: int, r: int, d: int) -> _Box | None:
+    """只向遮罩内收缩至多两像素，所有内部切边两侧都须留白。"""
+
+    def seam(rows: np.ndarray, edge: int, limit: int, step: int) -> int:
+        """沿行查找最近的双行空带，找不到时让遮罩退化为空。"""
+        if edge == 0 or edge == len(rows):
+            return edge
+        for cut in range(edge, limit, step)[:3]:
+            if not rows[cut - 1 : cut + 1].any():
+                return cut
+        return limit
+
+    y = seam(ink[:, x:r], y, d, 1)
+    d = seam(ink[:, x:r], d, y, -1)
+    if y >= d:
+        return None
+    r = seam(ink[y:d].T, r, x, -1)
+    x = seam(ink[y:d].T, x, r, 1)
+    if x >= r:
+        return None
+    # 按笔画高度检查两条内切边所在的完整空带，避免把高分辨率下的数字间隙当作分栏。
+    band = ink[y:d]
+    cols = band.any(axis=0)
+    ink_rows = np.flatnonzero(band.any(axis=1))
+    min_gutter = max(8, math.ceil(0.5 * int(ink_rows[-1] - ink_rows[0] + 1))) if len(ink_rows) else 8
+    for cut in (x, r):
+        if not 0 < cut < ink.shape[1]:
+            continue
+        left_ink = np.flatnonzero(cols[:cut])
+        right_ink = np.flatnonzero(cols[cut:])
+        if len(left_ink) and len(right_ink) and int(cut + right_ink[0] - left_ink[-1] - 1) < min_gutter:
+            return None
+    return x, y, r, d
+
+
+def build_overlap_mask_crops(
+    blocks: list[dict[str, Any]], pixels: np.ndarray, *, vlm: bool, existing: BlockCrops | None = None
+) -> BlockCrops:
+    """只在识别副本中遮白相邻块的重复区域，保留页图、版面框、公式和既有矫正方案。"""
+    lookup = _unique_block_lookup(blocks, pixels.shape[1::-1], vlm)
+    formulas = [b["bbox"] for b in blocks if b["label"] in {"inline_formula", "display_formula", "formula_number"}]
+    masks: dict[_Box, list[_Box]] = {}
+
+    def add_mask(target: _Box, other: _Box, inset: int = 0) -> None:
+        """按实际裁片取交集，竖向末行额外留出一像素保护上一行的下伸笔画。"""
+        if existing and target in existing:
+            return
+        x, y = max(target[0], other[0]), max(target[1], other[1] + inset)
+        r, d = min(target[2], other[2]), min(target[3], other[3])
+        if x >= r or y >= d or any(x < fx1 and r > fx0 and y < fy1 and d > fy0 for fx0, fy0, fx1, fy1 in formulas):
+            return
+        masks.setdefault(target, []).append((x, y, r, d))
+
+    for first, second in pairwise(blocks):
+        a, b = first["bbox"], second["bbox"]
+        box_a = lookup.get((first["label"], tuple(a)))
+        box_b = lookup.get((second["label"], tuple(b)))
+        if box_a is None or box_b is None:
+            continue
+        if _overlaps_text_tail(first, second):
+            add_mask(box_a, box_b, inset=1)
+        if {first["label"], second["label"]} <= {"paragraph_title", "text"}:
+            if _overlaps_left_column(a, b):
+                add_mask(box_b, box_a)
+            elif _overlaps_left_column(b, a):
+                add_mask(box_a, box_b)
+
+    crops = {}
+    for box, regions in masks.items():
+        x, y, r, d = box
+        patch = pixels[y:d, x:r]
+        gray = gray_image(patch)
+        low, high = int(gray.min()), int(gray.max())
+        if high - low < 32:
+            continue
+        bg = int(np.median(gray))
+        if bg < 200:
+            continue
+        ink = np.abs(gray.astype(np.int16) - bg) > 16
+        regions = [
+            mask for x0, y0, x1, y1 in regions if (mask := _ink_free_mask(ink, x0 - x, y0 - y, x1 - x, y1 - y)) is not None
+        ]
+        if not regions:
+            continue
+        # 每块至多与前后两块相交，重复区域只扣一次，至少保留 15% 的裁片。
+        covered = sum((x1 - x0) * (y1 - y0) for x0, y0, x1, y1 in regions)
+        if len(regions) == 2:
+            a, b = regions
+            covered -= max(0, min(a[2], b[2]) - max(a[0], b[0])) * max(0, min(a[3], b[3]) - max(a[1], b[1]))
+        if covered > 0.85 * (r - x) * (d - y):
+            continue
+        patch = patch.copy()
+        for x0, y0, x1, y1 in regions:
+            patch[y0:y1, x0:x1] = 255
+        crops[box] = BlockCrop(np.eye(3, dtype=np.float64), (r - x, d - y), patch)
+    return crops
+
+
+def _project_source_crop(
+    source: np.ndarray, quad: np.ndarray, box: _Box, to_source: np.ndarray
+) -> tuple[np.ndarray, BlockCrop] | None:
+    """将四角投回指定源图，保留原像素和从最终页局部矩形到源裁片的映射。"""
     original, valid = transform_points_projective(quad, to_source)
     if not valid.all():
-        return None
-    delta = _angle(quad) - _angle(original)
-    if not _MIN_TILT_DAMAGE <= abs(delta) <= 30:
         return None
     # 消除单应矩阵往返产生的浮点尾差，避免整数边界向外多取一行或一列。
     bounds = normalize_to_int_bbox(original.round(8), image_size=source.shape[:2])
@@ -217,13 +387,112 @@ def _source_crop(source: np.ndarray, patch: np.ndarray, quad: np.ndarray, box: _
         return None
     x, y, r, d = (round(v * side) for v, side in zip(unit, source.shape[1::-1] * 2, strict=True))
     before = source[y:d, x:r]
-    if not before.size or not _prefer_source(before, patch, delta):
+    if not before.size:
         return None
-    # 局部矩形原点 -> 最终页 -> 直角回正后的原页 -> 原裁片原点。
+    # 局部矩形原点 -> 最终页 -> 源图 -> 源裁片原点。
     matrix = to_source.copy()
     matrix[:, 2] += matrix[:, :2] @ box[:2]
     matrix[:2] -= np.outer((x, y), matrix[2])
-    return BlockCrop(matrix, (r - x, d - y), before.copy())
+    return original, BlockCrop(matrix, (r - x, d - y), before.copy())
+
+
+def _source_crop(source: np.ndarray, patch: np.ndarray, quad: np.ndarray, box: _Box, to_source: np.ndarray) -> BlockCrop | None:
+    """先用同一块前后四角的方向差消除框本身的偏差，再用两个裁片的墨迹验证。"""
+    projected = _project_source_crop(source, quad, box, to_source)
+    if projected is None:
+        return None
+    original, plan = projected
+    delta = _angle(quad) - _angle(original)
+    if not _MIN_TILT_DAMAGE <= abs(delta) <= 30:
+        return None
+    return plan if plan.source is not None and _prefer_source(plan.source, patch, delta) else None
+
+
+def _has_only_sideways_glyphs(patch: np.ndarray) -> bool:
+    """仅当多个有效墨迹全都横卧时，保护矫正页上逐字竖排的页码。"""
+    gray = gray_image(patch)
+    low, high = int(gray.min()), int(gray.max())
+    if high - low < 48:
+        return False
+    _, _, stats = label_components((gray < low + (high - low) * 0.5).astype(np.uint8))
+    w, h, area = stats[1:, 2:5].T
+    keep = (area >= max(8, 0.005 * gray.size)) & (w >= 3) & (h >= 3)
+    return np.count_nonzero(keep) >= 2 and bool(np.all(h[keep] < 0.85 * w[keep]))
+
+
+def collect_mixed_orientation_candidates(
+    blocks: list[dict[str, Any]],
+    prediction: dict[str, np.ndarray],
+    original: np.ndarray,
+    page: RectifiedPage | None,
+    *,
+    vlm: bool,
+    existing: BlockCrops | None = None,
+    page_offset: int = 0,
+) -> list[MixedOrientationCandidate]:
+    """页图转过直角后，只为唯一匹配的竖长页码回取未旋转、未重采样的横向原图。"""
+    if page is None or page.correction.rot90_k % 4 not in {1, 3}:
+        return []
+    pixels = page.np_image
+    lookup = _unique_block_lookup(blocks, pixels.shape[1::-1], vlm)
+    matches: dict[_Box, np.ndarray | None] = {}
+    for label_id, bbox, points in zip(prediction["labels"], prediction["boxes"], prediction["quads"], strict=True):
+        label = PP_DOCLAYOUT_V4_LABELS[int(label_id)]
+        if label not in _MIXED_ORIENTATION_LABELS:
+            continue
+        box = lookup.get((label, normalize_to_int_bbox(bbox, image_size=pixels.shape[:2])))
+        if box is None or (existing and box in existing):
+            continue
+        # 同一像素框命中多条预测时不猜测四角归属。
+        matches[box] = None if box in matches else points
+
+    candidates = []
+    to_raw_source = None
+    for box, points in matches.items():
+        x, y, r, d = box
+        if points is None or not 5 <= r - x < d - y or not np.isfinite(points).all():
+            continue
+        if to_raw_source is None:
+            to_raw_source = np.linalg.inv(page.matrix)
+        projected = _project_source_crop(original, np.asarray(points, dtype=np.float64), box, to_raw_source)
+        if projected is None:
+            continue
+        _, plan = projected
+        if plan.source is None or not 5 <= plan.size[1] < plan.size[0] or _has_only_sideways_glyphs(plan.source):
+            continue
+        candidates.append(MixedOrientationCandidate(page_offset, box, pixels[y:d, x:r].copy(), plan))
+    return candidates
+
+
+def _readable_score(result: tuple[Any, Any]) -> float:
+    """空文本和无效置信度均不提供方向证据。"""
+    text, score = result
+    if not str(text or "").strip():
+        return 0.0
+    try:
+        score = float(score)
+    except (TypeError, ValueError):
+        return 0.0
+    return score if math.isfinite(score) else 0.0
+
+
+def select_mixed_orientation_crops(
+    candidates: Sequence[MixedOrientationCandidate], rec_results: Sequence[tuple[Any, Any]]
+) -> dict[int, BlockCrops]:
+    """按矫正页、原图交替读取识别结果，只在原图明确胜出时替换裁片。"""
+    if len(rec_results) != 2 * len(candidates):
+        raise ValueError("Expected two OCR recognition results per mixed-orientation candidate")
+    selected: dict[int, BlockCrops] = {}
+    for i, candidate in enumerate(candidates):
+        current = _readable_score(rec_results[2 * i])
+        original = _readable_score(rec_results[2 * i + 1])
+        if (
+            original >= _MIXED_ORI_MIN_SCORE
+            and current < _MIXED_ORI_ZERO_PRIORITY
+            and original - current >= _MIXED_ORI_MIN_MARGIN
+        ):
+            selected.setdefault(candidate.page_offset, {})[candidate.box] = candidate.plan
+    return selected
 
 
 def build_block_crops(
@@ -244,14 +513,7 @@ def build_block_crops(
         source = np.rot90(original, k)
         to_source = quarter_turn_matrix(original.shape, k) @ np.linalg.inv(page.matrix)
 
-    size = pixels.shape[1::-1]
-    boxes = [_crop_box(b, size, vlm) for b in blocks]
-    counts = Counter(boxes)
-    lookup = {
-        (b["label"], tuple(b["bbox"])): box
-        for b, box in zip(blocks, boxes, strict=True)
-        if box and counts[box] == 1 and not b.get("angle")
-    }
+    lookup = _unique_block_lookup(blocks, pixels.shape[1::-1], vlm)
     crops: BlockCrops = {}
     seen = set()
     for label_id, bbox, points in zip(prediction["labels"], prediction["boxes"], prediction["quads"], strict=True):

@@ -75,12 +75,24 @@ def get_ocr_result_list(
             if img_crop is None:
                 continue
         # 识别始终使用检测时的像素；只有输出行框回到原矩形，再按既有方式换算页坐标。
+        upright_mapped = True
         if mapped_boxes is not None:
             poly = mapped_boxes[index].tolist()
             p1, p2, p3, p4 = poly
-            if p3[0] - p1[0] < OcrConfidence.min_width:
-                continue
-        if calculate_is_angle(poly):
+            upright_mapped = p2[0] - p1[0] > abs(p2[1] - p1[1]) and p4[1] - p1[1] > abs(p4[0] - p1[0])
+            if upright_mapped:
+                if p3[0] - p1[0] < OcrConfidence.min_width:
+                    continue
+            else:
+                # 直角回投后首点不再是左上角，按实际跨度过滤并恢复外接框。
+                xs, ys = zip(*poly, strict=True)
+                left, right = min(xs), max(xs)
+                top, bottom = min(ys), max(ys)
+                span_w, span_h = right - left, bottom - top
+                if max(span_w, span_h) < OcrConfidence.min_width or min(span_w, span_h) < 1:
+                    continue
+                p1, p2, p3, p4 = [left, top], [right, top], [right, bottom], [left, bottom]
+        if upright_mapped and calculate_is_angle(poly):
             x_center = sum(point[0] for point in poly) / 4
             y_center = sum(point[1] for point in poly) / 4
             new_height = ((p4[1] - p1[1]) + (p3[1] - p2[1])) / 2

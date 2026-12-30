@@ -11,8 +11,9 @@ from .pp_doclayout_v4_base import PP_DOCLAYOUT_V4_LABEL_TO_ID, PPDocLayoutV4Post
 
 __all__ = ["decode_layout"]
 
-# 图片恢复和同查询公式竞争共用的最低候选分数。
+# 图片恢复、同查询公式竞争和 OCR 漏框复核共用的最低分数。
 _RECOVERY_SCORE = 0.2
+_RECOVERY_LABELS = tuple(PP_DOCLAYOUT_V4_LABEL_TO_ID[name] for name in ("image", "text", "paragraph_title", "table"))
 
 
 def _cycle(graph: list[set[int]]) -> list[int]:
@@ -181,7 +182,7 @@ def decode_layout(
         "boxes": np.concatenate([quads.min(1), quads.max(1)], axis=1),
         "order_seq": ranks[order][keep],
     }
-    if retain_candidates and np.any((labels == PP_DOCLAYOUT_V4_LABEL_TO_ID["image"]) & (scores >= _RECOVERY_SCORE)):
+    if retain_candidates and np.isin(labels[scores >= _RECOVERY_SCORE], _RECOVERY_LABELS).any():
         # 原图结果仍用于定框。只保存可能参与筛选的查询子矩阵，避免持有整批顺序头。
         eligible = scores >= min(_RECOVERY_SCORE, min(thresholds))
         ids, inverse = np.unique(queries[eligible], return_inverse=True)
