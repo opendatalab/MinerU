@@ -10,10 +10,11 @@ import numpy as np
 import pytest
 from docvortex.geometry import normalize_to_int_bbox
 from docvortex.image import perspective_matrix
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from mineru.backend.analysis.pdf import block_crops, ocr, rectify, window
 from mineru.model.layout.pp_doclayout_v4_base import PP_DOCLAYOUT_V4_LABEL_TO_ID as IDS
+from mineru.model.layout.pp_doclayout_v4_base import PPDocLayoutV4PostProcessor
 
 __all__: list[str] = []
 
@@ -324,3 +325,236 @@ def test_formula_pixels_not_in_result() -> None:
     (result,) = model._predict_images([inputs], [pixels], 2, True)
     assert model._infer_batch.call_args.args[0][0].shape == (64, 444, 3)
     assert result == [dict(blocks[0], latex="x=2"), dict(items[1], latex="y")]
+
+
+def _number_page(skew: int = 0) -> tuple[np.ndarray, dict[str, np.ndarray]]:
+    """在非方形原页上放置横向页码，轻微倾斜的四角仍与正框共用外接矩形。"""
+    pixels = np.full((200, 400, 3), 255, np.uint8)
+    for x in (48, 68, 88):
+        pixels[56:74, x : x + 10] = (x, 21, 37)
+    quad = np.array([[[40, 50 + skew], [120, 50], [120, 80 - skew], [40, 80]]], dtype=float)
+    return pixels, _prediction("number", quad)
+
+
+@pytest.mark.parametrize("roll,k,skew", [(-90, 1, 0), (90, 3, 0), (93, 3, 4)])
+def test_mixed_number_raw_projection(roll: int, k: int, skew: int) -> None:
+    """直角和联合矫正均直接回取未插值原图，局部映射与整页投影互逆。"""
+    pixels, raw = _number_page(skew)
+    with Image.fromarray(pixels) as image:
+        page, _ = rectify.rectify_layout_page(image, pixels, 1, (roll, 1, 0, 0, 0), raw["quads"], raw["labels"])
+    assert page is not None
+    with page.image_pil:
+        assert page.correction.rot90_k == k
+        assert (page.correction.homography is not None) == bool(skew)
+        projected = rectify.project_raw_layout_prediction(raw, page.matrix)
+        blocks = [{"label": "number", "bbox": normalize_to_int_bbox(projected["boxes"][0])}]
+        (candidate,) = block_crops.collect_mixed_orientation_candidates(blocks, projected, pixels, page, vlm=True)
+        x, y, r, d = candidate.box
+        plan = candidate.plan
+        assert plan.size == (80, 30) and plan.source is not None
+        np.testing.assert_array_equal(plan.source, pixels[50:80, 40:120])
+        np.testing.assert_array_equal(candidate.current, page.np_image[y:d, x:r])
+        assert not np.shares_memory(plan.source, pixels) and not np.shares_memory(candidate.current, page.np_image)
+        local = projected["quads"][0] - (x, y)
+        source, valid = rectify.transform_points_projective(local, plan.matrix)
+        assert valid.all()
+        np.testing.assert_allclose(source, raw["quads"][0] - (40, 50), atol=1e-6)
+        restored, valid = rectify.transform_points_projective(source, np.linalg.inv(plan.matrix))
+        assert valid.all()
+        np.testing.assert_allclose(restored, local, atol=1e-6)
+
+
+def test_mixed_number_requires_unique_unclaimed_portrait() -> None:
+    """已有裁片、方向标注、重复匹配、其他标签和随正文回正的横排页码均不参与。"""
+    pixels, raw = _number_page()
+    with Image.fromarray(pixels) as image:
+        page = rectify.rectify_page_image(image, pixels, 1, rectify.PageCorrection(rot90_k=3))
+    assert page is not None
+    with page.image_pil:
+        collect = block_crops.collect_mixed_orientation_candidates
+        projected = rectify.project_raw_layout_prediction(raw, page.matrix)
+        box = (120, 40, 150, 120)
+        blocks = [{"label": "number", "bbox": box}]
+        (candidate,) = collect(blocks, projected, pixels, page, vlm=False)
+        assert not collect(blocks, projected, pixels, page, vlm=False, existing={box: candidate.plan})
+        assert not collect(blocks * 2, projected, pixels, page, vlm=False)
+        assert not collect([dict(blocks[0], angle=90)], projected, pixels, page, vlm=False)
+        twice = _prediction("number", np.repeat(projected["quads"], 2, axis=0))
+        assert not collect(blocks, twice, pixels, page, vlm=False)
+        other = _prediction("text", projected["quads"])
+        assert not collect([dict(blocks[0], label="text")], other, pixels, page, vlm=False)
+        horizontal = [{"label": "number", "bbox": (40, 50, 120, 80)}]
+        assert not collect(horizontal, raw, pixels, page, vlm=False)
+        assert not collect(horizontal, raw, pixels, None, vlm=False)
+
+
+@pytest.mark.parametrize(
+    "current,original,accepted",
+    [
+        (("8", 0.55), ("089", 1.0), True),
+        (("8", 0.90), ("089", 1.0), False),
+        (("8", 0.83), ("089", 0.94), False),
+        (("8", 0.55), ("  ", 1.0), False),
+        (("8", 0.55), ("089", 0.89), False),
+        (("8", 0.75), ("089", 0.90), True),
+        (("", 1.0), ("089", 0.90), True),
+        (("8", float("nan")), ("089", 0.90), True),
+        (("8", 0.55), ("089", float("inf")), False),
+    ],
+)
+def test_mixed_orientation_scores(current: tuple[str, float], original: tuple[str, float], accepted: bool) -> None:
+    """原图应同时满足可信度和优势阈值，空文本与非有限分数清零。"""
+    pixels = np.zeros((8, 16, 3), np.uint8)
+    plan = block_crops.BlockCrop(np.eye(3), (16, 8), pixels)
+    candidate = block_crops.MixedOrientationCandidate(2, (1, 2, 9, 18), np.rot90(pixels), plan)
+    selected = block_crops.select_mixed_orientation_crops([candidate], [current, original])
+    assert selected == ({2: {candidate.box: plan}} if accepted else {})
+
+
+def test_mixed_orientation_missing_results_clear_candidates() -> None:
+    """识别结果数量不符时拒绝错位回填并释放候选。"""
+    pixels = np.zeros((8, 16, 3), np.uint8)
+    plan = block_crops.BlockCrop(np.eye(3), (16, 8), pixels)
+    candidates = [block_crops.MixedOrientationCandidate(0, (1, 2, 9, 18), np.rot90(pixels), plan)]
+    items = [{}]
+    context = SimpleNamespace(ocr_model=SimpleNamespace(ocr=Mock(return_value=[])))
+    with pytest.raises(ValueError, match="two OCR recognition results"):
+        window._apply_mixed_orientation_block_crops(candidates, items, context)
+    assert not candidates and items == [{}]
+
+
+def test_sideways_glyph_veto() -> None:
+    """只拒绝整组横卧的数字，正向页码、两侧短横线和粘连成单块的数字均保留。"""
+    for text in ("0\n8\n9", "089", "- 5 -"):
+        with Image.new("RGB", (110, 160), "white") as image:
+            ImageDraw.Draw(image).text((5, 0), text, fill="black", font_size=44)
+            pixels = np.asarray(image)
+        if "\n" in text:
+            sideways = np.rot90(pixels).copy()
+            sideways[1:3, 1:3] = 0
+            assert block_crops._has_only_sideways_glyphs(sideways)
+        else:
+            assert not block_crops._has_only_sideways_glyphs(pixels)
+    fused, _ = _number_page()
+    fused[62:66, 48:98] = 0
+    assert not block_crops._has_only_sideways_glyphs(fused[50:80, 40:120].copy())
+
+
+@pytest.mark.parametrize("k,expected", [(1, [54, 300, 74, 350]), (3, [126, 50, 146, 100])])
+def test_mixed_number_ocr_back_projection(k: int, expected: list[int]) -> None:
+    """Basic 在原裁片中检测，顺逆时针回投后均保留准确的竖长页码框。"""
+    pixels, raw = _number_page()
+    with Image.fromarray(pixels) as image:
+        page = rectify.rectify_page_image(image, pixels, 1, rectify.PageCorrection(rot90_k=k))
+    assert page is not None
+    with page.image_pil:
+        projected = rectify.project_raw_layout_prediction(raw, page.matrix)
+        blocks = [{"label": "number", "bbox": normalize_to_int_bbox(projected["boxes"][0])}]
+        (candidate,) = block_crops.collect_mixed_orientation_candidates(blocks, projected, pixels, page, vlm=False)
+        results, crops = ocr._collect_ocr_det_crops(
+            [page.np_image],
+            window._build_vl_style_layout_blocks([blocks], [page.image_pil]),
+            [[]],
+            {"page_number"},
+            need_rec_img=True,
+            block_crops=[{candidate.box: candidate.plan}],
+        )
+        (crop,) = crops
+        np.testing.assert_array_equal(crop.bgr_image[50:-50, 50:-50], pixels[50:80, 40:120, ::-1])
+        ocr._append_ocr_det_result(crop, [[[60, 54], [110, 54], [110, 74], [60, 74]]], True)
+        (row,) = results[0]
+        assert list(row["bbox"]) == expected
+        assert row["np_img"].shape[:2] == (20, 50)
+
+
+def _number_layout(rolls: list[int]) -> PPDocLayoutV4PostProcessor:
+    """模拟逐页几何预测，投影后仍走真实的 V4 版面后处理。"""
+    pages = []
+    for roll in rolls:
+        _, raw = _number_page(skew=4 if roll == 93 else 0)
+        pages.append(SimpleNamespace(boxes=[], raw_prediction=raw, warp_params=(roll, 1, 0, 0, 0)))
+    return type(
+        "NumberLayout",
+        (PPDocLayoutV4PostProcessor,),
+        {"use_paddlex_filter_boxes": True, "batch_predict_with_geometry": Mock(return_value=pages)},
+    )()
+
+
+def test_rejected_homography_still_collects_number(monkeypatch: pytest.MonkeyPatch) -> None:
+    """端正版面拒绝联合变换后仍收集直角页码，不重新启用小角度拉平。"""
+    pixels, _ = _number_page()
+    image = Image.fromarray(pixels)
+    items = [{"img_pil": image, "scale": 1.0}]
+    monkeypatch.setattr(window, "get_config", lambda: SimpleNamespace(model=SimpleNamespace(page_rectification=True)))
+    build = Mock(wraps=block_crops.build_block_crops)
+    monkeypatch.setattr(block_crops, "build_block_crops", build)
+    candidates = []
+    mapping = {}
+    try:
+        window._predict_window_layout_and_rectify(
+            _number_layout([95]),
+            items,
+            [image],
+            [pixels],
+            window=window._ProcessingWindow(1, 2, 4, 4),
+            parse_mode="ocr",
+            rectified_pages=mapping,
+            mixed_candidates=candidates,
+        )
+        build.assert_not_called()
+        assert not mapping[4].joint and "block_crops" not in items[0]
+        (candidate,) = candidates
+        assert candidate.page_offset == 0
+        np.testing.assert_array_equal(candidate.plan.source, pixels[50:80, 40:120])
+        np.testing.assert_array_equal(candidate.current, np.rot90(candidate.plan.source, 3))
+    finally:
+        window._close_images(items)
+
+
+@pytest.mark.parametrize(
+    "effort,rolls,offsets",
+    [
+        ("flash", [-90, 90], [0, 1]),
+        ("medium", [-90, 90], [0, 1]),
+        ("high", [-90, 90], [0, 1]),
+        ("xhigh", [-90, 93], [1]),
+        ("xhigh", [-90, 90], []),
+    ],
+)
+def test_window_batches_mixed_numbers(
+    monkeypatch: pytest.MonkeyPatch, effort: str, rolls: list[int], offsets: list[int]
+) -> None:
+    """跨页交替送入 BGR 裁片，Advanced 仅在联合矫正页使用本地框，无候选时跳过识别。"""
+    originals = [_number_page()[0] for _ in rolls]
+    originals[1][56:74, 48:58] = (7, 29, 82)
+    items = [{"img_pil": Image.fromarray(pixels), "scale": 1.0} for pixels in originals]
+    monkeypatch.setattr(window, "get_config", lambda: SimpleNamespace(model=SimpleNamespace(page_rectification=True)))
+    monkeypatch.setattr(window, "load_images_from_pdf_bytes_range", Mock(return_value=items))
+    rec = Mock(return_value=[[("8", 0.55), ("089", 1.0)] * len(offsets)])
+    context = SimpleNamespace(layout_model=_number_layout(rolls), ocr_model=SimpleNamespace(ocr=rec))
+    state = window._prepare_pdf_window(
+        b"",
+        [None] * 4,
+        window._ProcessingWindow(1, 2, 2, 3),
+        page_count=4,
+        effort=effort,
+        parse_mode="ocr",
+        hybrid_model=context,
+    )
+    try:
+        assert [i for i, item in enumerate(items) if "block_crops" in item] == offsets
+        if not offsets:
+            rec.assert_not_called()
+            return
+        rec.assert_called_once()
+        assert rec.call_args.kwargs == {"det": False, "rec": True, "tqdm_enable": False}
+        (batch,) = rec.call_args.args
+        assert len(batch) == 2 * len(offsets)
+        for i, offset in enumerate(offsets):
+            ((box, plan),) = items[offset]["block_crops"].items()
+            x, y, r, d = box
+            np.testing.assert_array_equal(batch[2 * i], state.np_images[offset][y:d, x:r, ::-1])
+            np.testing.assert_array_equal(batch[2 * i + 1], originals[offset][50:80, 40:120, ::-1])
+            np.testing.assert_array_equal(plan.source, originals[offset][50:80, 40:120])
+    finally:
+        state.close()

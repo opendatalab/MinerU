@@ -86,6 +86,7 @@ if TYPE_CHECKING:
     from ....model.layout.pp_doclayout_v4_onnx import PPDocLayoutV4LayoutModelONNX
     from ....model.runtime.device_types import RuntimeDevice
     from ....model.runtime.hybrid import HybridLocalModelContext
+    from .block_crops import MixedOrientationCandidate
     from .rectify import RectifiedGeometry
 
 
@@ -439,6 +440,7 @@ def _predict_window_layout_and_rectify(
     parse_mode: Literal["txt", "ocr"],
     rectified_pages: dict[int, RectifiedGeometry] | None = None,
     effort: AnalyzeEffort = "medium",
+    mixed_candidates: list[MixedOrientationCandidate] | None = None,
 ) -> list[list[dict[str, Any]]]:
     """在裁图前同步矫正 OCR 页图和版面，复用一次推理的四角点。"""
     batch_size = min(8, BATCH_RATIO * LAYOUT_BASE_BATCH_SIZE)
@@ -446,7 +448,7 @@ def _predict_window_layout_and_rectify(
     if parse_mode != "ocr" or not supports_geometry or not get_config().model.page_rectification:
         return layout_model.batch_predict(images_pil_list, batch_size=batch_size)
 
-    from .block_crops import build_block_crops
+    from .block_crops import build_block_crops, collect_mixed_orientation_candidates
     from .rectify import keystone_deg, project_raw_layout_prediction, rectify_layout_page
 
     predictions = layout_model.batch_predict_with_geometry(images_pil_list, batch_size=batch_size)
@@ -481,6 +483,20 @@ def _predict_window_layout_and_rectify(
         if rectified is None:
             continue
 
+        # 联合变换被否决时仍可能保留直角旋转，页码回取不依赖局部拉平许可。
+        if mixed_candidates is not None and rectified.correction.rot90_k in {1, 3} and (effort != "xhigh" or joint):
+            mixed_candidates.extend(
+                collect_mixed_orientation_candidates(
+                    results[offset],
+                    raw,
+                    pixels,
+                    rectified,
+                    vlm=effort in {"high", "xhigh"},
+                    existing=image_dict.get("block_crops"),
+                    page_offset=offset,
+                )
+            )
+
         roll, conf, shear, kx, ky = page.warp_params
         logger.debug(
             "Rectified page {}: {} roll={:.2f} shear={:.2f} keystone={:.2f} conf={:.3f} {} -> {}",
@@ -495,6 +511,29 @@ def _predict_window_layout_and_rectify(
         )
 
     return results
+
+
+def _apply_mixed_orientation_block_crops(
+    candidates: list[MixedOrientationCandidate],
+    images_list: list[dict[str, Any]],
+    local_model_context: HybridLocalModelContext,
+) -> None:
+    """整窗一次识别成对裁片，按窗口内页号合并胜出的原图方案。"""
+    from ....model.ocr.image import rgb_to_bgr
+    from .block_crops import select_mixed_orientation_crops
+
+    try:
+        batch = []
+        for candidate in candidates:
+            assert candidate.plan.source is not None
+            batch.extend((rgb_to_bgr(candidate.current), rgb_to_bgr(candidate.plan.source)))
+        with basic_model_lock("rec"), stage_timer("pdf.block_orientation"):
+            ocr_out = local_model_context.ocr_model.ocr(batch, det=False, rec=True, tqdm_enable=False)
+        selected = select_mixed_orientation_crops(candidates, ocr_out[0] if ocr_out else [])
+        for offset, plans in selected.items():
+            images_list[offset].setdefault("block_crops", {}).update(plans)
+    finally:
+        candidates.clear()
 
 
 def _prepare_pdf_window(
@@ -515,6 +554,7 @@ def _prepare_pdf_window(
     images_pil_list = []
     np_images = []
     table_items = []
+    mixed_candidates: list[MixedOrientationCandidate] = []
     table_detections = None
     page_text_geometries: list[PDFPageTextGeometry | None] | None = None
     page_vector_geometries: list[PDFPageVectorGeometry | None] | None = None
@@ -555,7 +595,10 @@ def _prepare_pdf_window(
                 parse_mode=parse_mode,
                 rectified_pages=rectified_pages,
                 effort=effort,
+                mixed_candidates=mixed_candidates,
             )
+        if mixed_candidates:
+            _apply_mixed_orientation_block_crops(mixed_candidates, images_list, local_model_context)
 
         # 只按实际成功的联合矫正分流，纯直角旋转和原图继续使用 Advanced 版面。
         joint_pages = frozenset(
@@ -670,6 +713,7 @@ def _prepare_pdf_window(
         raise
     finally:
         table_items.clear()
+        mixed_candidates.clear()
 
 
 def _has_native_title_text(state: _WindowInputs, index: int, boxes: list[BBox]) -> bool:
