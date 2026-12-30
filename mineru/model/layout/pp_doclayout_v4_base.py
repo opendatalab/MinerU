@@ -776,6 +776,90 @@ class PPDocLayoutV4PostProcessor:
         return filtered_boxes
 
     @classmethod
+    def _merge_text_tails(cls, boxes: List[Dict]) -> List[Dict]:
+        """按最终阅读顺序吸收跨过同类正文或脚注下沿的重复末行，合并结果不再参与判断。"""
+        merged = []
+        pos = 0
+        while pos < len(boxes):
+            block = boxes[pos]
+            merged.append(block)
+            pos += 1
+            if pos == len(boxes) or block["label"] not in {"text", "footnote"}:
+                continue
+            tail = boxes[pos]
+            if tail["label"] != block["label"] or any(
+                cls._is_formula_box(box) or cls._is_formula_number_box(box) for box in (block, tail)
+            ):
+                continue
+            a, b = block["bbox"], tail["bbox"]
+            x_tol = max(4.0, 0.02 * (a[2] - a[0]))
+            if not (
+                a[1] < b[1] < a[3] < b[3]
+                and a[0] - x_tol <= b[0] < b[2] <= a[2] + x_tol
+                and min(a[2], b[2]) - max(a[0], b[0]) >= 0.85 * (b[2] - b[0])
+                and cls._calculate_overlap_ratio(a, b) > 0.5
+            ):
+                continue
+            union = cls._union_bbox(a, b)
+            if cls._calculate_bbox_area(union) <= 1.25 * cls._calculate_bbox_area(a):
+                merged[-1] = {**block, "bbox": union}
+                pos += 1
+        return merged
+
+    @classmethod
+    def _merge_split_table_orphans(cls, boxes: List[Dict]) -> List[Dict]:
+        """仅吸收相邻对齐表框之间偏离中线的窄小列内残行，允许同一张表连续断开。"""
+        result = boxes.copy()
+
+        def can_merge(first: Dict, mid: Dict, second: Dict) -> bool:
+            """排除错栏表格、左右贴边说明、居中标题及缝内的其他对象。"""
+            if first["label"] != "table" or mid["label"] not in {"text", "paragraph_title"} or second["label"] != "table":
+                return False
+            a, m, b = first["bbox"], mid["bbox"], second["bbox"]
+            if a[1] >= b[1] or any(cls._calculate_bbox_area(box) <= 0 for box in (a, m, b)):
+                return False
+            width = max(a[2] - a[0], b[2] - b[0])
+            height = m[3] - m[1]
+            x_tol = max(15.0, 0.05 * width)
+            y_tol = max(15.0, 0.75 * height)
+            left, right = min(a[0], b[0]), max(a[2], b[2])
+            if not (
+                abs(a[0] - b[0]) <= x_tol
+                and abs(a[2] - b[2]) <= x_tol
+                and -15 <= b[1] - a[3] <= 1.5 * height
+                and height <= 0.15 * min(a[3] - a[1], b[3] - b[1])
+                and m[1] >= a[3] - y_tol
+                and m[3] <= b[1] + y_tol
+                and m[2] - m[0] <= 0.15 * width
+                and m[0] - max(a[0], b[0]) > max(20.0, 0.05 * width)
+                and min(a[2], b[2]) - m[2] > max(20.0, 0.05 * width)
+                and abs((m[0] + m[2]) / 2 - (left + right) / 2) > 0.10 * width
+            ):
+                return False
+            band = (left, min(a[3], m[1]), right, max(b[1], m[3]))
+            return not any(
+                cls._calculate_intersection_area(box["bbox"], band)
+                for box in result
+                if box is not first and box is not mid and box is not second
+            )
+
+        i = 0
+        while i + 2 < len(result):
+            first, mid, second = result[i : i + 3]
+            if not can_merge(first, mid, second):
+                i += 1
+                continue
+            a, m, b = first["bbox"], mid["bbox"], second["bbox"]
+            result[i : i + 3] = [
+                {
+                    **first,
+                    "bbox": cls._union_bbox(cls._union_bbox(a, m), b),
+                    "score": max(float(first.get("score", 0.0)), float(second.get("score", 0.0))),
+                }
+            ]
+        return result
+
+    @classmethod
     def _apply_layout_post_process(
         cls,
         boxes: List[Dict],
@@ -828,6 +912,8 @@ class PPDocLayoutV4PostProcessor:
             cls._group_split_figure_row(processed_boxes, pair)
         if use_paddlex_filter_boxes:
             cls._order_nested_image_text(processed_boxes)
+            processed_boxes = cls._merge_text_tails(processed_boxes)
+            processed_boxes = cls._merge_split_table_orphans(processed_boxes)
         return cls._renumber_indices(processed_boxes)
 
     # ------------------------------------------------------------------

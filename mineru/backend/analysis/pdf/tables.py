@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
-from docvortex.analyzers.pdf import PDFTableRecoveryError, prepare_table_page, recover_table_region
+from docvortex.analyzers.pdf import PDFTablePage, PDFTableRecoveryError, prepare_table_page, recover_table_region
 from docvortex.analyzers.pdf import project_table_text as project_ocr_table_text
 from docvortex.assets import encode_crop_as_webp_data_uri
 from docvortex.assets import image_size as _normalize_page_size
@@ -20,13 +20,13 @@ from docvortex.assets import rotate_image_to_upright as _rotate_visual_block_ima
 from docvortex.document.pdf import PDFPage, PDFPageTextGeometry, PDFPageVectorGeometry, get_lines_from_chars
 from docvortex.geometry import bbox_center as _table_bbox_center
 from docvortex.geometry import bbox_to_quad as _medium_bbox_to_quad
-from docvortex.geometry import calculate_overlap_area_in_bbox1_area_ratio
+from docvortex.geometry import calculate_overlap_area_2_minbox_area_ratio, calculate_overlap_area_in_bbox1_area_ratio
 from docvortex.geometry import normalize_quarter_turn_angle as _normalize_visual_block_angle
 from docvortex.geometry import rotate_bbox as _rotate_medium_table_bbox
 from loguru import logger
 
 from ....model.ocr.image import mask_formula_regions_for_ocr_det, rgb_to_bgr
-from ....types import RAW_ALGORITHM, RAW_FORMULA_NUMBER, RAW_PHONETIC, BBox, BlockType
+from ....types import RAW_ALGORITHM, RAW_CAPTION, RAW_FORMULA_NUMBER, RAW_PHONETIC, BBox, BlockType
 from .constants import (
     BATCH_RATIO,
     OCR_DET_BASE_BATCH_SIZE,
@@ -39,6 +39,7 @@ from .model_inputs import (
     _basic_inline_math_parts,
     _bbox_to_pixel_bbox,
     _get_medium_table_virtual_image_bbox,
+    _normalize_layout_bbox_to_unit,
     _normalize_medium_content,
     _sidecar_bbox_to_page_bbox,
     _table_crop_bbox,
@@ -219,6 +220,374 @@ def _remove_native_table_formula_items(
     return removed_block_count, removed_layout_count
 
 
+_NativeLayout = list[tuple[str, BBox]]
+_HEADER_LABELS = {"header", "header_image"}
+_FOOTER_LABELS = {"footer", "footer_image", "number"}
+_TABLE_PROBE_BARRIERS = {
+    "table",
+    "image",
+    "chart",
+    "equation",
+    "code",
+    "algorithm",
+    "abstract",
+    "doc_title",
+    "figure_title",
+    "vision_footnote",
+    "header",
+    "footer",
+    "footnote",
+}
+_TABLE_PROBE_PROTECTED = (
+    _TABLE_PROBE_BARRIERS | _NATIVE_TABLE_FORMULA_LAYOUT_LABELS | _HEADER_LABELS | _FOOTER_LABELS | {"seal"}
+)
+
+
+def _horizontal_table_rules(table_page: PDFTablePage, layout: _NativeLayout) -> list[BBox]:
+    """以 PDF 点合并同一横线的重复描边，并排除页眉页脚分隔线。"""
+    width, height = table_page.page_size
+    lines = sorted(
+        (
+            line.bbox
+            for line in table_page.drawing_lines
+            if line.orientation == "horizontal" and line.bbox[2] - line.bbox[0] >= 0.30 * width
+        ),
+        key=lambda box: (box[1] + box[3], box[0]),
+    )
+    if len(lines) < 2:
+        return []
+
+    header = max((box[3] + 4 for label, box in layout if label in _HEADER_LABELS), default=0.0)
+    footer = min((box[1] - 4 for label, box in layout if label in _FOOTER_LABELS), default=height)
+    first_content = min((box[3] for label, box in layout if label not in _HEADER_LABELS), default=height)
+    last_content = max((box[1] for label, box in layout if label not in _FOOTER_LABELS), default=0.0)
+    rules: list[BBox] = []
+    for x, y, r, b in lines:
+        center = (y + b) / 2
+        merged = False
+        for i in range(len(rules) - 1, -1, -1):
+            left, top, right, bottom = rules[i]
+            if center - (top + bottom) / 2 > 2:
+                break
+            if x < right and r > left:
+                rules[i] = (min(x, left), min(y, top), max(r, right), max(b, bottom))
+                merged = True
+                break
+        if not merged:
+            rules.append((x, y, r, b))
+    return [
+        box
+        for box in rules
+        if header < (cy := (box[1] + box[3]) / 2) < footer
+        and (cy > 0.08 * height or first_content <= cy)
+        and (cy < 0.92 * height or last_content >= cy)
+    ]
+
+
+def _has_unassigned_table_text(table_page: PDFTablePage, bounds: BBox, layout: _NativeLayout) -> bool:
+    """只统计表带内尚未被版面覆盖的可见非空白字符。"""
+    count = 0
+    for char in table_page.geometry.chars:
+        if not char["char"].strip() or char.get("text_render_mode") in {3, 7}:
+            continue
+        x, y = _table_bbox_center(char["bbox"])
+        if not (bounds[0] <= x <= bounds[2] and bounds[1] <= y <= bounds[3]):
+            continue
+        if any(box[0] <= x <= box[2] and box[1] <= y <= box[3] for _, box in layout):
+            continue
+        count += 1
+        if count >= 10:
+            return True
+    return False
+
+
+def _vector_table_bands(table_page: PDFTablePage, layout: _NativeLayout) -> list[BBox]:
+    """按左右端点分组，跨越视觉或语义边界时断开，只保留有表格证据的横线带。"""
+    barriers = [box for label, box in layout if label in _TABLE_PROBE_BARRIERS]
+    groups: list[list[BBox]] = []
+    for rule in _horizontal_table_rules(table_page, layout):
+        group = next(
+            (g for g in reversed(groups) if abs(g[0][0] - rule[0]) <= 15 and abs(g[0][2] - rule[2]) <= 15),
+            None,
+        )
+        if group:
+            prev = group[-1]
+            gap = (min(prev[0], rule[0]), prev[3], max(prev[2], rule[2]), rule[1])
+            if not any(_table_bbox_intersection(box, gap) for box in barriers):
+                group.append(rule)
+                continue
+        groups.append([rule])
+
+    bands = []
+    for group in groups:
+        if len(group) < 2 or group[-1][3] - group[0][1] <= 20:
+            continue
+        x = min(rule[0] for rule in group)
+        r = max(rule[2] for rule in group)
+        y, b = group[0][1], group[-1][3]
+        bounds = (x, y, r, b)
+        anchored = any(
+            box[0] < r
+            and box[2] > x
+            and (
+                (label == "figure_title" and -4 <= y - box[3] <= 45) or (label == "vision_footnote" and -4 <= box[1] - b <= 45)
+            )
+            for label, box in layout
+        )
+        if len(group) >= 3 or anchored or _has_unassigned_table_text(table_page, bounds, layout):
+            bands.append(bounds)
+    return bands
+
+
+def _bracket_table_bounds(layout: _NativeLayout) -> list[BBox]:
+    """图题与图注之间至少有两个连续正文或段标题，且区间外没有其他内容侵入。"""
+    candidates = []
+    for start, (label, caption) in enumerate(layout):
+        if label != "figure_title":
+            continue
+        end = start + 1
+        while end < len(layout) and layout[end][0] in {"text", "paragraph_title"}:
+            end += 1
+        if end < start + 3 or end == len(layout) or layout[end][0] != "vision_footnote":
+            continue
+        boxes = [box for _, box in layout[start + 1 : end]]
+        bounds = (min(b[0] for b in boxes), caption[3], max(b[2] for b in boxes), layout[end][1][1])
+        if any(calculate_overlap_area_in_bbox1_area_ratio(box, bounds) <= 0.95 for box in boxes):
+            continue
+        if any(_table_bbox_intersection(box, bounds) for i, (_, box) in enumerate(layout) if i < start or i > end):
+            continue
+        candidates.append(bounds)
+    return candidates
+
+
+def _native_table_region(
+    bounds: BBox, page_size: tuple[int, int], native_size: tuple[float, float]
+) -> tuple[list[float], BBox, BBox] | None:
+    """让原生恢复范围覆盖原始点坐标和归一化后的表框，避免边缘字符被取整截掉。"""
+    x, y, r, b = bounds
+    width, height = native_size
+    sx, sy = page_size[0] / width, page_size[1] / height
+    unit_bbox = _normalize_layout_bbox_to_unit((x * sx, y * sy, r * sx, b * sy), page_size)
+    if unit_bbox is None:
+        return None
+    table_bbox = _bbox_to_pixel_bbox(unit_bbox, page_size)
+    rounded = _sidecar_bbox_to_page_bbox(unit_bbox, (width, height), 1.0)
+    if table_bbox is None or rounded is None:
+        return None
+    crop = (
+        max(0.0, min(x, rounded[0])),
+        max(0.0, min(y, rounded[1])),
+        min(width, max(r, rounded[2])),
+        min(height, max(b, rounded[3])),
+    )
+    return unit_bbox, table_bbox, crop
+
+
+def _native_table_probes(
+    page_blocks: list[dict[str, Any]], layout_res: list[dict[str, Any]], page_size: tuple[int, int], table_page: PDFTablePage
+) -> list[dict[str, Any]]:
+    """范围相近时优先探测横线带，恢复范围须覆盖归一化后的表框和待替换的正文。"""
+    width, height = table_page.page_size
+    sx, sy = page_size[0] / width, page_size[1] / height
+
+    def to_points(box: BBox) -> BBox:
+        """按实际渲染宽高还原坐标，兼容页图尺寸取整。"""
+        return (box[0] / sx, box[1] / sy, box[2] / sx, box[3] / sy)
+
+    layout = [(item.get("label") or item.get("type", ""), to_points(item["bbox"])) for item in layout_res]
+    blocks = [
+        (i, block["type"], to_points(box))
+        for i, block in enumerate(page_blocks)
+        if (box := _bbox_to_pixel_bbox(block.get("bbox"), page_size)) is not None
+    ]
+    protected = [box for label, box in layout if label in _TABLE_PROBE_PROTECTED]
+    protected.extend(box for _, kind, box in blocks if kind not in _NATIVE_TABLE_INTERNAL_TEXT_BLOCK_TYPES)
+    replaceable = [(i, box) for i, kind, box in blocks if kind in _NATIVE_TABLE_INTERNAL_TEXT_BLOCK_TYPES]
+
+    def make_probe(bounds: BBox) -> dict[str, Any] | None:
+        """拒绝切穿正文或覆盖外部对象的候选，仅为完整包住表内文字略扩裁图。"""
+        x, y, r, b = bounds
+        interior = (x + 1, y + 1, r - 1, b - 1)
+        if any(_table_bbox_intersection(box, interior) for box in protected):
+            return None
+        inner = [(i, box) for i, box in replaceable if _table_bbox_intersection(box, bounds)]
+        for _, box in inner:
+            if calculate_overlap_area_in_bbox1_area_ratio(box, bounds) < 0.85:
+                return None
+            x, y, r, b = min(x, box[0]), min(y, box[1]), max(r, box[2]), max(b, box[3])
+        region = _native_table_region((x, y, r, b), page_size, table_page.page_size)
+        if region is None:
+            return None
+        unit_bbox, table_bbox, crop = region
+        if any(_table_bbox_intersection(box, crop) != box for _, box in inner):
+            return None
+        if crop != bounds:
+            if max((bounds[0] - x) * sx, (bounds[1] - y) * sy, (r - bounds[2]) * sx, (b - bounds[3]) * sy) > 12:
+                return None
+            if any(_table_bbox_intersection(box, crop) != _table_bbox_intersection(box, bounds) for box in protected):
+                return None
+            if any(_table_bbox_intersection(box, crop) and not _table_bbox_intersection(box, bounds) for _, box in replaceable):
+                return None
+
+        if inner:
+            insert_at = inner[0][0]
+        else:
+            captions = [
+                (box[3], i)
+                for i, kind, box in blocks
+                if kind == RAW_CAPTION and -4 <= y - box[3] <= 45 and box[0] < r and box[2] > x
+            ]
+            insert_at = max(captions)[1] + 1 if captions else next((i for i, _, box in blocks if box[1] >= y), len(page_blocks))
+        table = {"type": BlockType.TABLE, "bbox": unit_bbox, "angle": 0}
+        return {
+            "table_block": table,
+            "table_bbox": table_bbox,
+            "point_bbox": crop,
+            "insert_at": insert_at,
+        }
+
+    def area(box: BBox) -> float:
+        """按实际恢复框的页面坐标比较候选面积。"""
+        return (box[2] - box[0]) * (box[3] - box[1])
+
+    vectors = {p["point_bbox"]: p for box in _vector_table_bands(table_page, layout) if (p := make_probe(box))}
+    probes = list(vectors.values())
+    for bounds in _bracket_table_bounds(layout):
+        probe = make_probe(bounds)
+        if probe is None or any(probe["point_bbox"] == other["point_bbox"] for other in probes):
+            continue
+        # 横线可能仅包住表头；先试完整范围，失败后仍可回退到横线带。
+        bracket = probe["point_bbox"]
+        for i, other in enumerate(probes):
+            box = other["point_bbox"]
+            if (
+                box in vectors
+                and area(box) < 0.85 * area(bracket)
+                and calculate_overlap_area_2_minbox_area_ratio(box, bracket) > 0.5
+            ):
+                probes.insert(i, probe)
+                break
+        else:
+            probes.append(probe)
+    return probes
+
+
+def _has_split_row_evidence(
+    table_page: PDFTablePage, a: BBox, b: BBox, *, vector_geometry: PDFPageVectorGeometry | None = None
+) -> bool:
+    """只认从上表延伸至下表的可见填色行或落在两表空隙内的可见字符。"""
+    left, right = min(a[0], b[0]), max(a[2], b[2])
+    # 原生表格矩形可能丢失填充色，优先从同页矢量路径排除白底和透明填充。
+    paths = getattr(vector_geometry, "path_infos", None)
+    for path in paths if paths is not None else table_page.rectangles:
+        if not getattr(path, "fill_visible", False):
+            continue
+        rgba = getattr(path, "fill_rgba", None)
+        if rgba is None:
+            if paths is not None:
+                continue
+        elif rgba[3] <= 0 or min(rgba[:3]) >= 248:
+            continue
+        for x, y, r, d in getattr(path, "rectangle_bboxes", None) or (path.bbox,):
+            if (
+                0 < d - y <= 60
+                and x >= left - 5
+                and r <= right + 5
+                and y < a[3] - 1
+                and a[3] + 1 < d <= b[3] + 2
+                and d >= b[1] - 2
+            ):
+                return True
+    if b[1] > a[3]:
+        for char in table_page.geometry.chars:
+            if not char["char"].strip() or char.get("text_render_mode") in {3, 7}:
+                continue
+            x, y = _table_bbox_center(char["bbox"])
+            if left < x < right and a[3] < y < b[1]:
+                return True
+    return False
+
+
+def _merge_split_native_tables(
+    page_blocks: list[dict[str, Any]],
+    layout_res: list[dict[str, Any]],
+    accepted_entries: list[dict[str, Any]],
+    page_size: tuple[int, int],
+    table_page: PDFTablePage,
+    *,
+    vector_geometry: PDFPageVectorGeometry | None = None,
+) -> None:
+    """在清理表内对象前按阅读顺序合表，只有结构守恒时才替换已接受的结果。"""
+    from docvortex.content.table import build_table_state_from_html
+
+    entries = {}
+    for entry in accepted_entries:
+        block = entry["table_block"]
+        if block["type"] == BlockType.TABLE and _normalize_visual_block_angle(block.get("angle", 0)) == 0:
+            entries[id(block)] = entry
+    width, height = table_page.page_size
+    sx, sy = page_size[0] / width, page_size[1] / height
+
+    barriers = [
+        item["bbox"]
+        for item in layout_res
+        if (item.get("label") or item.get("type")) not in _NATIVE_TABLE_FORMULA_LAYOUT_LABELS | {"table"}
+    ]
+
+    def try_merge(first: dict[str, Any], second: dict[str, Any]) -> bool:
+        """用同一份页面几何复核接缝及合并后的行列数，失败时保持两表原样。"""
+        a, b = first["point_bbox"], second["point_bbox"]
+        tol = max(8.0, 0.05 * max(a[2] - a[0], b[2] - b[0]))
+        if not (a[1] < b[1] and abs(a[0] - b[0]) <= tol and abs(a[2] - b[2]) <= tol and -6 <= b[1] - a[3] <= 20):
+            return False
+        left, right = min(a[0], b[0]), max(a[2], b[2])
+        seam = (left * sx, min(a[3], b[1]) * sy, right * sx, max(a[3], b[1]) * sy)
+        upper, lower = first["table_block"], second["table_block"]
+        if any(_table_bbox_intersection(box, seam) for box in barriers):
+            return False
+        for block in page_blocks:
+            if block is upper or block is lower:
+                continue
+            box = _bbox_to_pixel_bbox(block.get("bbox"), page_size)
+            if box is not None and _table_bbox_intersection(box, seam):
+                return False
+        if not _has_split_row_evidence(table_page, a, b, vector_geometry=vector_geometry):
+            return False
+        region = _native_table_region((left, a[1], right, max(a[3], b[3])), page_size, table_page.page_size)
+        if region is None:
+            return False
+        unit_bbox, table_bbox, crop = region
+        try:
+            result = recover_table_region(table_page, crop, angle=0)
+        except PDFTableRecoveryError:
+            return False
+        if result is None or result.confidence != 1.0 or not result.html.strip():
+            return False
+        s1 = build_table_state_from_html(upper["content"])
+        s2 = build_table_state_from_html(lower["content"])
+        merged = build_table_state_from_html(result.html)
+        if not (
+            s1 is not None
+            and s2 is not None
+            and merged is not None
+            and merged.total_cols == s1.total_cols == s2.total_cols >= 2
+            and len(merged.rows) == len(s1.rows) + len(s2.rows)
+        ):
+            return False
+        upper.update(bbox=unit_bbox, content=result.html)
+        first.update(table_bbox=table_bbox, point_bbox=crop)
+        return True
+
+    i = 0
+    while i + 1 < len(page_blocks):
+        first, second = entries.get(id(page_blocks[i])), entries.get(id(page_blocks[i + 1]))
+        if first is not None and second is not None and try_merge(first, second):
+            del page_blocks[i + 1]
+            accepted_entries.remove(second)
+        else:
+            i += 1
+
+
 def _apply_native_txt_table_priority(
     model_list: list[list[dict[str, Any]]],
     images_layout_res: list[list[dict[str, Any]]],
@@ -262,14 +631,8 @@ def _apply_native_txt_table_priority(
                 }
             )
 
-        if not table_entries:
-            continue
-
-        _mark_native_table_complex_entries(
-            table_entries,
-            page_blocks,
-            page_size,
-        )
+        if table_entries:
+            _mark_native_table_complex_entries(table_entries, page_blocks, page_size)
         for table_entry in table_entries:
             if table_entry["complex_reasons"]:
                 logger.debug(
@@ -279,7 +642,11 @@ def _apply_native_txt_table_priority(
                 )
         eligible_entries = [entry for entry in table_entries if not entry["complex_reasons"]]
         complex_fallbacks += len(table_entries) - len(eligible_entries)
-        if not eligible_entries:
+        # 普通正文页不提前物化字符和矢量；已有可恢复表格时复用同一份页面原语。
+        if not eligible_entries and not (
+            any(item.get("label") in {"figure_title", "vision_footnote"} for item in layout_res)
+            and any(block.get("type") in _NATIVE_TABLE_INTERNAL_TEXT_BLOCK_TYPES for block in page_blocks)
+        ):
             continue
 
         try:
@@ -294,7 +661,9 @@ def _apply_native_txt_table_priority(
             )
             if snapshot_entry is not None:
                 # 表格恢复仍消费其真实可变 geometry，但不提前把该兼容副本放进窗口正文缓存。
-                table_page = prepare_table_page(pdf_page, snapshot=snapshot_entry.get_full_snapshot(pdf_page))
+                full_snapshot = snapshot_entry.get_full_snapshot(pdf_page)
+                table_page = prepare_table_page(pdf_page, snapshot=full_snapshot)
+                vector_geometry = full_snapshot.vector_geometry
             else:
                 if vector_geometry is None:
                     vector_geometry = pdf_page.get_vector_geometry()
@@ -309,21 +678,31 @@ def _apply_native_txt_table_priority(
             native_page_size = table_page.page_size
             render_scale = float(image_dict.get("scale", 1.0) or 1.0)
         except Exception as exc:
-            errors += len(eligible_entries)
+            # 仅由孤立标注触发时，页面准备失败也要记录一次失败的探测。
+            if not eligible_entries:
+                total += 1
+            errors += len(eligible_entries) or 1
             logger.warning(
                 "Hybrid native table page primitives failed and kept model fallback: "
                 f"page_idx={page_idx}, tables={len(eligible_entries)}, error={exc}"
             )
             continue
 
+        eligible_entries.extend(_native_table_probes(page_blocks, layout_res, page_size, table_page))
         accepted_entries: list[dict[str, Any]] = []
         for table_entry in eligible_entries:
             table_block = table_entry["table_block"]
-            table_bbox = _sidecar_bbox_to_page_bbox(
-                table_block.get("bbox"),
-                native_page_size,
-                render_scale,
-            )
+            if "insert_at" in table_entry:
+                table_bbox = table_entry["point_bbox"]
+                # 表头横线带可能只覆盖一行，只有恢复成功的表格才能排除后续候选。
+                if any(
+                    calculate_overlap_area_2_minbox_area_ratio(table_bbox, entry["point_bbox"]) > 0.5
+                    for entry in accepted_entries
+                ):
+                    continue
+                total += 1
+            else:
+                table_bbox = _sidecar_bbox_to_page_bbox(table_block.get("bbox"), native_page_size, render_scale)
             if table_bbox is None:
                 rejected += 1
                 continue
@@ -344,7 +723,16 @@ def _apply_native_txt_table_priority(
                     f"Hybrid native table rejected and kept model fallback: page_idx={page_idx}, bbox={table_block.get('bbox')}"
                 )
                 continue
+            if "insert_at" in table_entry:
+                # 推断框没有模型表格兜底，只接受文字覆盖与结构评分均满分的多行多列表格。
+                from docvortex.content.table import build_table_state_from_html
+
+                state = build_table_state_from_html(result.html) if result.confidence == 1.0 else None
+                if state is None or len(state.rows) < 2 or state.total_cols < 2:
+                    rejected += 1
+                    continue
             table_block["content"] = result.html
+            table_entry["point_bbox"] = table_bbox
             accepted_entries.append(table_entry)
             accepted += 1
             logger.debug(
@@ -353,10 +741,22 @@ def _apply_native_txt_table_priority(
                 f"source={result.source}, confidence={result.confidence:.3f}"
             )
 
+        # 倒序插入已确认的表格，失败的试探框始终不会进入模型识别。
+        insertions = [entry for entry in accepted_entries if "insert_at" in entry]
+        for entry in sorted(insertions, key=lambda e: (e["insert_at"], e["table_bbox"][1]), reverse=True):
+            page_blocks.insert(entry["insert_at"], entry["table_block"])
+
+        # 公式只按原显式表格清理，避免合并顺序改变探测框的权限。统计仍按原始恢复尝试计数。
+        explicit_entries = [entry.copy() for entry in accepted_entries if "insert_at" not in entry]
+        if len(accepted_entries) >= 2:
+            _merge_split_native_tables(
+                page_blocks, layout_res, accepted_entries, page_size, table_page, vector_geometry=vector_geometry
+            )
+
         page_removed_formula_blocks, page_removed_formula_layout_items = _remove_native_table_formula_items(
             page_blocks,
             layout_res,
-            accepted_entries,
+            explicit_entries,
             page_size,
         )
         removed_formula_blocks += page_removed_formula_blocks

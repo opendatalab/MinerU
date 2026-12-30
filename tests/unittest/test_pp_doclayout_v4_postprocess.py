@@ -297,6 +297,79 @@ def test_nested_filter_preserves_partial_overlap_cross_labels_and_formula_class_
     assert PPDocLayoutV4PostProcessor._filter_nested_text_boxes(boxes) == boxes
 
 
+@pytest.mark.parametrize("label", ["footnote", "text"])
+def test_merge_partial_last_line_in_reading_order(processor: type[PPDocLayoutV4PostProcessor], label: str) -> None:
+    """复现 demo1 仅覆盖邮箱行 65.7% 的脚注，正文也用相同约束，保留下一段和原输入。"""
+    block = _layout_box(label, (122, 1840, 1515, 1925), index=1)
+    tail = _layout_box(label, (155, 1902, 725, 1937), index=2, score=0.54)
+    following = _layout_box(label, (122, 1950, 850, 2010), index=3)
+    boxes = [tail, following, block]
+    original = deepcopy(boxes)
+    assert processor._apply_layout_post_process(boxes) == [
+        dict(block, bbox=[122, 1840, 1515, 1937]),
+        dict(following, index=2),
+    ]
+    assert processor._apply_layout_post_process(boxes, use_paddlex_filter_boxes=False) == [block, tail, following]
+    assert boxes == original
+
+
+def test_text_tail_keeps_independent_lines_and_semantic_boundaries() -> None:
+    """跨栏、交叠不足、扩张过大、独立标题和非相邻框均不可套用末行规则。"""
+    first = _layout_box("text", (0, 0, 100, 100), index=1)
+    tail = _layout_box("text", (10, 85, 80, 110), index=2)
+    title = _layout_box("paragraph_title", (10, 85, 80, 110), index=2)
+    for boxes in (
+        [first, dict(tail, bbox=[10, 85, 105, 110])],
+        [first, dict(tail, bbox=[90, 85, 104, 110])],
+        [first, dict(tail, bbox=[0, 60, 104, 124])],
+        [first, dict(tail, bbox=[10, 90, 80, 110])],
+        [first, dict(tail, bbox=[10, 60, 80, 126])],
+        [first, title],
+        [first, dict(tail, cls_id=PP_DOCLAYOUT_V4_LABEL_TO_ID["formula_number"])],
+        [dict(title, bbox=first["bbox"], index=1), title],
+        [first, _layout_box("text", (150, 0, 250, 100), index=2), dict(tail, index=3)],
+    ):
+        assert PPDocLayoutV4PostProcessor._apply_layout_post_process(boxes) == boxes
+
+
+@pytest.mark.parametrize("label", ["text", "footnote"])
+def test_text_tail_allows_small_edge_jitter(label: str) -> None:
+    """左右小幅越界仍合并，合并框保留完整宽度。"""
+    for width, jitter in [(100, 1), (100, 2), (100, 4), (500, 10)]:
+        first = _layout_box(label, (20, 0, 20 + width, 100), index=1)
+        tail = _layout_box(label, (20 - jitter, 80, 20 + width + jitter, 110), index=2)
+        assert PPDocLayoutV4PostProcessor._apply_layout_post_process([first, tail]) == [
+            dict(first, bbox=[20 - jitter, 0, 20 + width + jitter, 110])
+        ]
+
+
+@pytest.mark.parametrize(
+    ("upper", "lower"),
+    [("text", "paragraph_title"), ("abstract", "text"), ("footnote", "figure_title"), ("text", "vision_footnote")],
+)
+def test_cross_label_tail_preserves_entire_overlap_strip(upper: str, lower: str) -> None:
+    """左侧窄框不能裁去上框右侧的正文或行内公式，也不应触发末行合并。"""
+    first = _layout_box(upper, (0, 0, 100, 100), index=1)
+    tail = _layout_box(lower, (10, 85, 40, 110), index=2)
+    boxes = [first, tail]
+    original = deepcopy(boxes)
+    process = PPDocLayoutV4PostProcessor._apply_layout_post_process
+    assert process(boxes) == original
+    assert process(boxes, use_paddlex_filter_boxes=False) == original
+    assert boxes == original
+
+
+def test_text_tail_merge_does_not_chain() -> None:
+    """合框新增的范围不能继续吸收第三行。"""
+    first = _layout_box("text", (0, 0, 100, 100), index=1)
+    tail = _layout_box("text", (0, 80, 40, 115), index=2)
+    third = _layout_box("text", (50, 100, 90, 125), index=3)
+    assert PPDocLayoutV4PostProcessor._apply_layout_post_process([first, tail, third]) == [
+        dict(first, bbox=[0, 0, 100, 115]),
+        dict(third, index=2),
+    ]
+
+
 def test_footnote_absorbs_only_its_nested_text(processor: type[PPDocLayoutV4PostProcessor]) -> None:
     """脚注仅吸收自身覆盖的重复文本，不删除脚注外的完整文本。"""
     boxes = [
@@ -956,3 +1029,93 @@ def test_smac_layout_removes_internal_note_and_restores_image_order(
         blocks = _build_vl_style_layout_blocks([result], [image])[0]
     assert [block["type"] for block in blocks[-4:]] == [BlockType.TEXT, BlockType.IMAGE, RAW_FOOTNOTE, BlockType.PAGE_NUMBER]
     assert blocks[-3]["bbox"] == [0.102, 0.664, 0.905, 0.898]
+
+
+def test_split_table_orphans_chain_only_with_filter_enabled() -> None:
+    """两处列内残行连为一表，保留首框属性和最高表格分数，不修改输入。"""
+    boxes = [
+        _layout_box("table", (30, 10, 430, 210), index=1, score=0.8),
+        _layout_box("paragraph_title", (95, 205, 120, 225), index=2, score=0.99),
+        _layout_box("table", (25, 226, 435, 426), index=3, score=0.95),
+        _layout_box("text", (340, 428, 365, 448), index=4),
+        _layout_box("table", (32, 450, 430, 650), index=5),
+        _layout_box("footer", (0, 680, 450, 700), index=6),
+    ]
+    original = deepcopy(boxes)
+    process = PPDocLayoutV4PostProcessor._apply_layout_post_process
+    assert process(boxes) == [dict(boxes[0], bbox=[25, 10, 435, 650], score=0.95), dict(boxes[-1], index=2)]
+    assert process(boxes, use_paddlex_filter_boxes=False) == original
+    assert boxes == original
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        "figure_title",
+        "vision_footnote",
+        "doc_title",
+        "header",
+        "footer",
+        "footnote",
+        "inline_formula",
+        "display_formula",
+        "formula_number",
+    ],
+)
+def test_split_table_respects_semantic_boundaries(label: str) -> None:
+    """位置和尺寸均吻合时也不能跨越标注、页边元素或公式。"""
+    boxes = [
+        _layout_box("table", (20, 10, 420, 210), index=1),
+        _layout_box(label, (90, 210, 110, 230), index=2),
+        _layout_box("table", (20, 230, 420, 430), index=3),
+    ]
+    assert PPDocLayoutV4PostProcessor._merge_split_table_orphans(boxes) == boxes
+
+
+@pytest.mark.parametrize(
+    "upper,note,lower",
+    [
+        ((40, 760), (660, 760), (40, 760)),
+        ((40, 744), (639, 739), (40, 780)),
+        ((40, 780), (81, 181), (76, 780)),
+    ],
+)
+def test_split_table_preserves_edge_aligned_annotation(
+    upper: tuple[int, int], note: tuple[int, int], lower: tuple[int, int]
+) -> None:
+    """来源说明只要贴近任一表格的左沿或右沿，就不能当成列内残行。"""
+    boxes = [
+        _layout_box("table", (upper[0], 40, upper[1], 300), index=1),
+        _layout_box("text", (note[0], 302, note[1], 330), index=2),
+        _layout_box("table", (lower[0], 334, lower[1], 594), index=3),
+    ]
+    assert PPDocLayoutV4PostProcessor._apply_layout_post_process(deepcopy(boxes)) == boxes
+
+
+def test_split_table_rejects_ambiguous_geometry_and_out_of_order_barriers() -> None:
+    """独立表头、宽行、错列、远隔及阅读顺序之外遮住接缝的对象都应保留。"""
+    first = _layout_box("table", (20, 10, 420, 210), index=1)
+    mid = _layout_box("text", (90, 210, 110, 230), index=2)
+    last = _layout_box("table", (20, 230, 420, 430), index=3)
+    merge = PPDocLayoutV4PostProcessor._merge_split_table_orphans
+    for bbox in (
+        [40, 210, 60, 230],
+        [170, 210, 190, 230],
+        [210, 210, 230, 230],
+        [90, 210, 151, 230],
+        [90, 200, 110, 231],
+        [90, 190, 110, 210],
+        [90, 226, 110, 246],
+        [410, 210, 430, 230],
+        [90, 210, 90, 230],
+    ):
+        boxes = [first, dict(mid, bbox=bbox), last]
+        assert merge(boxes) == boxes
+    for bbox in ([41, 230, 420, 430], [20, 230, 399, 430], [20, 241, 420, 430], [20, 194, 420, 430]):
+        boxes = [first, mid, dict(last, bbox=bbox)]
+        assert merge(boxes) == boxes
+    barrier = _layout_box("inline_formula", (310, 225, 345, 245), index=4)
+    for boxes in ([first, mid, last, barrier], [barrier, first, mid, last], [first, mid, barrier, last], [first, last]):
+        assert merge(boxes) == boxes
+    outside = dict(barrier, bbox=[420, 225, 450, 245])
+    assert merge([first, mid, last, outside]) == [dict(first, bbox=[20, 10, 420, 430]), outside]

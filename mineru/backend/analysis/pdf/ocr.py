@@ -41,6 +41,7 @@ class _OcrDetCrop:
     useful_list: list[Any]
     adjusted_mfdetrec_res: list[Any]
     page_ocr_res_list: list[dict[str, Any]]
+    block_index: int
     is_text: bool
     vertical_clockwise: bool = False
     inverse: np.ndarray | None = None
@@ -149,7 +150,7 @@ def _collect_ocr_det_crops(
         page_ocr_res_list: list[dict[str, Any]] = []
         ocr_res_list.append(page_ocr_res_list)
         img_height, img_width = np_image.shape[:2]
-        for res in page_results:
+        for block_index, res in enumerate(page_results):
             if res["type"] not in ocr_det_type:
                 continue
             x0 = max(0, int(res["bbox"][0] * img_width))
@@ -179,6 +180,7 @@ def _collect_ocr_det_crops(
                     useful_list=useful_list,
                     adjusted_mfdetrec_res=adjusted_mfdetrec_res,
                     page_ocr_res_list=page_ocr_res_list,
+                    block_index=block_index,
                     is_text=res["type"] == BlockType.TEXT,
                     inverse=inverse,
                     vertical_clockwise=(
@@ -232,10 +234,60 @@ def _append_ocr_det_result(
         vertical_clockwise=crop.vertical_clockwise,
         mapped_boxes=mapped,
     )
-    if recovered and need_rec_img:
-        for item in ocr_result_list:
+    for item in ocr_result_list:
+        item["_block_index"] = crop.block_index
+        if recovered and need_rec_img:
             item["_recovered"] = True
     crop.page_ocr_res_list.extend(ocr_result_list)
+
+
+def _deduplicate_ocr_lines(page: list[dict[str, Any]]) -> None:
+    """按面积、高度和原序择优，仅用保留行的原框抑制其他版面块的重复检测。"""
+    sources = [item.pop("_block_index") for item in page]
+    if len(set(sources)) < 2:
+        return
+
+    candidates = []
+    for i, item in enumerate(page):
+        bbox = item.get("bbox")
+        if bbox is None:
+            points = np.asarray(item["poly"]).reshape(-1, 2)
+            bbox = (*points.min(axis=0), *points.max(axis=0))
+        x, y, r, b = bbox
+        w, h = r - x, b - y
+        if w > 0 and h > 0:
+            candidates.append((w * h, h, i, x, y, r, b))
+
+    # 桶高取本页最大行高，相交行的上沿至多相隔一个桶。
+    bucket_height = max((row[1] for row in candidates), default=1)
+    kept = {}
+    dropped = set()
+    for row in sorted(candidates, key=lambda row: (-row[0], -row[1], row[2])):
+        area, h, i, x, y, r, b = row
+        bucket = int(y // bucket_height)
+        for neighbor in range(bucket - 1, bucket + 2):
+            for _, other_h, j, left, top, right, bottom in kept.get(neighbor, ()):
+                if sources[i] == sources[j]:
+                    continue
+                ih = min(b, bottom) - max(y, top)
+                iw = min(r, right) - max(x, left)
+                # 已保留框面积更大，但仍须覆盖当前行的宽度，避免多行框截掉行尾。
+                w, other_w = r - x, right - left
+                if (
+                    ih >= 0.75 * min(h, other_h)
+                    and ih >= 0.65 * max(h, other_h)
+                    and iw >= 0.90 * w
+                    and iw >= 0.75 * max(w, other_w)
+                    and iw * ih >= 0.85 * area
+                ):
+                    dropped.add(i)
+                    break
+            if i in dropped:
+                break
+        else:
+            kept.setdefault(bucket, []).append(row)
+    if dropped:
+        page[:] = [item for i, item in enumerate(page) if i not in dropped]
 
 
 def _ocr_det(
@@ -279,6 +331,8 @@ def _ocr_det(
             if dt_boxes_final:
                 ocr_res = [box.tolist() if hasattr(box, "tolist") else box for box in dt_boxes_final]
                 _append_ocr_det_result(crop, ocr_res, need_rec_img, recovered=recovered is not None)
+    for page in ocr_res_list:
+        _deduplicate_ocr_lines(page)
     return ocr_res_list
 
 

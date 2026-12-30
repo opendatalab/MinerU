@@ -461,6 +461,7 @@ def project_raw_layout_prediction(raw_prediction: dict[str, np.ndarray], matrix:
             raw_prediction["candidate_relative"],
             raw_prediction["candidate_successor"],
             DEFAULT_CLASS_THRESHOLDS,
+            retain_candidates=True,
         )
     original = raw_prediction["quads"]
     if not len(original):
