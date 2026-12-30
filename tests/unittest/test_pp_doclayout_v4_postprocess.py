@@ -319,14 +319,44 @@ def test_text_tail_keeps_independent_lines_and_semantic_boundaries() -> None:
     tail = _layout_box("text", (10, 85, 80, 110), index=2)
     title = _layout_box("paragraph_title", (10, 85, 80, 110), index=2)
     for boxes in (
-        [first, dict(tail, bbox=[10, 85, 101, 110])],
+        [first, dict(tail, bbox=[10, 85, 105, 110])],
+        [first, dict(tail, bbox=[90, 85, 104, 110])],
+        [first, dict(tail, bbox=[0, 60, 104, 124])],
         [first, dict(tail, bbox=[10, 90, 80, 110])],
         [first, dict(tail, bbox=[10, 60, 80, 126])],
         [first, title],
+        [first, dict(tail, cls_id=PP_DOCLAYOUT_V4_LABEL_TO_ID["formula_number"])],
         [dict(title, bbox=first["bbox"], index=1), title],
         [first, _layout_box("text", (150, 0, 250, 100), index=2), dict(tail, index=3)],
     ):
         assert PPDocLayoutV4PostProcessor._apply_layout_post_process(boxes) == boxes
+
+
+@pytest.mark.parametrize("label", ["text", "footnote"])
+def test_text_tail_allows_small_edge_jitter(label: str) -> None:
+    """左右小幅越界仍合并，合并框保留完整宽度。"""
+    for width, jitter in [(100, 1), (100, 2), (100, 4), (500, 10)]:
+        first = _layout_box(label, (20, 0, 20 + width, 100), index=1)
+        tail = _layout_box(label, (20 - jitter, 80, 20 + width + jitter, 110), index=2)
+        assert PPDocLayoutV4PostProcessor._apply_layout_post_process([first, tail]) == [
+            dict(first, bbox=[20 - jitter, 0, 20 + width + jitter, 110])
+        ]
+
+
+@pytest.mark.parametrize(
+    ("upper", "lower"),
+    [("text", "paragraph_title"), ("abstract", "text"), ("footnote", "figure_title"), ("text", "vision_footnote")],
+)
+def test_cross_label_tail_preserves_entire_overlap_strip(upper: str, lower: str) -> None:
+    """左侧窄框不能裁去上框右侧的正文或行内公式，也不应触发末行合并。"""
+    first = _layout_box(upper, (0, 0, 100, 100), index=1)
+    tail = _layout_box(lower, (10, 85, 40, 110), index=2)
+    boxes = [first, tail]
+    original = deepcopy(boxes)
+    process = PPDocLayoutV4PostProcessor._apply_layout_post_process
+    assert process(boxes) == original
+    assert process(boxes, use_paddlex_filter_boxes=False) == original
+    assert boxes == original
 
 
 def test_text_tail_merge_does_not_chain() -> None:

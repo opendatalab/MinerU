@@ -240,10 +240,12 @@ def txt_spans_extract(
             span.metadata["chars"] = []
             new_spans.append(span)
 
+    shadowed_ids: set[int] = set()
     need_ocr_spans = fill_char_in_spans(
         new_spans,
         page_all_chars,
         median_span_height,
+        shadowed_ids=shadowed_ids,
         tight_bboxes=tight_bboxes,
         origins=origins,
         detect_scripts=detect_scripts,
@@ -251,6 +253,8 @@ def txt_spans_extract(
         **({"_native_text": _native_text} if _native_text is not None else {}),
     )
 
+    if shadowed_ids:
+        spans[:] = [span for span in spans if id(span) not in shadowed_ids]
     need_ocr_spans.extend(vertical_ocr_spans)
     for span in need_ocr_spans:
         if POST_OCR_ANGLE_KEY in span.metadata:
@@ -770,6 +774,7 @@ def fill_char_in_spans(
     _native_text: Any = None,
     unicode_map_errors: frozenset[int] = frozenset(),
     full_height: bool = False,
+    shadowed_ids: set[int] | None = None,
 ) -> list[_AnalyzeSpan]:
     """以 tight-first、loose-fallback 将字符分配到 Span，并返回待 OCR Span。"""
     spans = sorted(spans, key=lambda x: x.bbox[1])
@@ -925,7 +930,42 @@ def fill_char_in_spans(
                 _save_post_ocr_fallback(span, POST_OCR_REASON_LOW_DENSITY, None)
             need_ocr_spans.append(span)
         del span.metadata["height"], span.metadata["width"]
-    return need_ocr_spans
+    if not need_ocr_spans:
+        return []
+
+    def has_native_char(box: BBox) -> bool:
+        """仅在疑似重复的空框内核对可见字形中心，避免吞掉相邻的位图行。"""
+        for char in all_chars:
+            if not char.get("char", "").strip() or char.get("text_render_mode") in {3, 7}:
+                continue
+            index = _char_geometry_key(char)
+            tight = _coerce_finite_bbox(tight_bboxes.get(index)) if index is not None else None
+            bbox = tight or _coerce_finite_bbox(char.get("bbox"))
+            if bbox is not None and _bbox_center_inside_span(bbox, box):
+                return True
+        return False
+
+    # 字符只能分给一个框。仅移除被相近行高的已填充框覆盖的空框，避免多行框吞掉独立行。
+    populated = [span for span in spans if span.content.strip()]
+    pending = []
+    for span in need_ocr_spans:
+        if (
+            not span.content.strip()
+            and span.metadata.get(POST_OCR_REASON_KEY)
+            not in {POST_OCR_REASON_PRIVATE_USE_TEXT, POST_OCR_REASON_UNICODE_MAP_ERROR}
+            and any(
+                min(span.bbox[3], other.bbox[3]) - max(span.bbox[1], other.bbox[1])
+                >= 0.65 * max(span.bbox[3] - span.bbox[1], other.bbox[3] - other.bbox[1])
+                and calculate_overlap_area_in_bbox1_area_ratio(span.bbox, other.bbox) >= 0.7
+                for other in populated
+            )
+            and has_native_char(span.bbox)
+        ):
+            if shadowed_ids is not None:
+                shadowed_ids.add(id(span))
+            continue
+        pending.append(span)
+    return pending
 
 
 LINE_STOP_FLAG = (

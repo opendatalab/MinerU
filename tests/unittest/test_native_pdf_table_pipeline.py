@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Literal
@@ -11,14 +12,16 @@ from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
+from docvortex.analyzers.pdf import PDFTablePage, PDFTableResult
 from docvortex.document.pdf import PDFDocument, PDFPageTextGeometry, PDFPageVectorGeometry
 from PIL import Image
+from reportlab.pdfgen.canvas import Canvas
 
 from mineru.backend.analysis.pdf import formulas as pdf_formulas
 from mineru.backend.analysis.pdf import layout as pdf_layout
 from mineru.backend.analysis.pdf import tables as pdf_tables
 from mineru.backend.analysis.pdf import window as pdf_window
-from mineru.types import RAW_FORMULA_NUMBER, BlockType
+from mineru.types import RAW_FORMULA_NUMBER, BBox, BlockType
 
 from mineru.backend.analysis.pdf import ocr as stage_ocr
 from mineru.backend.analysis.pdf.text import content as stage_text_content
@@ -413,17 +416,229 @@ def test_native_table_probe_rejection_preserves_blocks(monkeypatch: pytest.Monke
 
 
 def test_native_table_probe_skips_ambiguous_layouts() -> None:
-    """单次交叠、缺失图注、已有表格或阅读顺序外的公式都不应触发原生探测。"""
+    """单个正文、缺失图注、已有表格或区间外的公式都不能构成无框表候选。"""
     layout = _missed_table_layout()
     for items in (
-        layout[:6] + layout[-1:],
+        layout[:3] + layout[-1:],
         layout[:-1],
         layout[:5] + [{"label": "table", "bbox": [35, 72, 190, 115]}] + layout[6:],
         layout + [{"label": "inline_formula", "bbox": [25, 40, 45, 50]}],
+        layout[:2] + [dict(layout[2], bbox=[10, 18, 190, 58])] + layout[3:],
     ):
         with Image.new("RGB", (200, 200)) as image:
             blocks = pdf_layout._build_vl_style_layout_blocks([items], [image])[0]
-            assert pdf_tables._native_table_probes(blocks, items, image.size) == []
+            table_page = pdf_tables.prepare_table_page(_build_native_pdf_page())
+            assert pdf_tables._native_table_probes(blocks, items, image.size, table_page) == []
+
+
+@pytest.mark.parametrize("labels", [("text", "paragraph_title"), ("figure_title",), ("vision_footnote",)])
+def test_native_probe_keeps_ordinary_pages_lazy(monkeypatch: pytest.MonkeyPatch, labels: tuple[str, ...]) -> None:
+    """仅有正文或孤立标注时，不能提前打开原生字符、矢量或快照。"""
+    layout = [{"label": label, "bbox": [10, 10, 90, 30]} for label in labels]
+    page = _build_native_pdf_page()
+    prepare = MagicMock()
+    monkeypatch.setattr(pdf_tables, "prepare_table_page", prepare)
+    with Image.new("RGB", (100, 100)) as image:
+        blocks = pdf_layout._build_vl_style_layout_blocks([layout], [image])
+        summary = pdf_tables._apply_native_txt_table_priority(blocks, [layout], [page], [{"img_pil": image}], effort="medium")
+    assert summary == pdf_tables._NativeTablePrioritySummary()
+    prepare.assert_not_called()
+    page.get_vector_geometry.assert_not_called()
+    page.get_chars_with_geometry.assert_not_called()
+    page.get_snapshot.assert_not_called()
+
+
+@pytest.mark.parametrize("scale", [1, 2, 4])
+def test_real_vector_table_precedes_bracket_at_any_dpi(scale: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    """不同 DPI 下恢复框均包住越界正文，成功后不再尝试图题与图注之间的候选。"""
+    stream = BytesIO()
+    canvas = Canvas(stream, pagesize=(200, 200))
+    canvas.grid([20, 100, 180], [40, 100, 160])
+    for y in (65, 125):
+        canvas.drawString(30, y, "Hello")
+        canvas.drawString(120, y, "World")
+    canvas.save()
+    layout = [
+        {"label": label, "bbox": [v * scale for v in box]}
+        for label, box in [
+            ("figure_title", (20, 10, 180, 30)),
+            ("text", (18, 50, 175, 85)),
+            ("paragraph_title", (25, 110, 180, 150)),
+            ("vision_footnote", (20, 170, 180, 190)),
+        ]
+    ]
+    recover = MagicMock(wraps=pdf_tables.recover_table_region)
+    monkeypatch.setattr(pdf_tables, "recover_table_region", recover)
+    with PDFDocument(stream.getvalue()) as document, document.render_page(0, scale=scale).pil_image as image:
+        blocks = pdf_layout._build_vl_style_layout_blocks([layout], [image])[0]
+        caption, note = blocks[0], blocks[-1]
+        summary = pdf_tables._apply_native_txt_table_priority(
+            [blocks], [layout], [document[0]], [{"img_pil": image, "scale": scale}], effort="high"
+        )
+    recover.assert_called_once()
+    assert recover.call_args.args[1] == pytest.approx((18, 39.5, 180, 160.5))
+    assert recover.call_args.kwargs["angle"] == 0
+    assert summary == pdf_tables._NativeTablePrioritySummary(total=1, accepted=1, removed_internal_text=2)
+    assert len(blocks) == 3 and blocks[0] is caption and blocks[2] is note
+    assert blocks[1]["bbox"] == [0.09, 0.198, 0.9, 0.802]
+    assert blocks[1]["content"].count("<tr><td>Hello</td><td>World</td></tr>") == 2
+
+
+@pytest.mark.parametrize("rules", [(40, 70, 160), (40, 70), (40, 95)], ids=["full", "one-row", "two-rows"])
+def test_real_native_table_recovers_all_rows_and_sign(rules: tuple[int, ...], monkeypatch: pytest.MonkeyPatch) -> None:
+    """三线表须保留横线左侧的负号，横线仅包住前一行或两行时仍须优先恢复完整四行。"""
+    stream = BytesIO()
+    canvas = Canvas(stream, pagesize=(200, 200))
+    canvas.setFont("Helvetica", 9)
+    for y in rules:
+        canvas.line(20, 200 - y, 180, 200 - y)
+    rows = [("Value", "Item", "Cost"), ("-1500", "Apple", "50"), ("1700", "Banana", "40"), ("1200", "Mango", "30")]
+    layout = [{"label": "figure_title", "bbox": [20, 10, 180, 30]}]
+    for i, row in enumerate(rows):
+        y = 60 + i * 25
+        for x, value in zip((18, 80, 140), row, strict=True):
+            canvas.drawString(x, 200 - y, value)
+        layout.append({"label": "text", "bbox": [18, y - 10, 180, y + 3]})
+    layout.append({"label": "vision_footnote", "bbox": [20, 170, 180, 190]})
+    canvas.save()
+
+    recover = pdf_tables.recover_table_region
+    attempts: list[tuple[BBox, PDFTableResult | None]] = []
+
+    def record_recovery(page: PDFTablePage, bbox: BBox, *, angle: int) -> PDFTableResult | None:
+        """记录真实恢复结果，核对候选顺序和最终置信度。"""
+        result = recover(page, bbox, angle=angle)
+        attempts.append((bbox, result))
+        return result
+
+    monkeypatch.setattr(pdf_tables, "recover_table_region", record_recovery)
+    with PDFDocument(stream.getvalue()) as document, document.render_page(0, scale=1).pil_image as image:
+        blocks = pdf_layout._build_vl_style_layout_blocks([layout], [image])[0]
+        caption, note = blocks[0], blocks[-1]
+        summary = pdf_tables._apply_native_txt_table_priority(
+            [blocks], [layout], [document[0]], [{"img_pil": image}], effort="high"
+        )
+    assert summary == pdf_tables._NativeTablePrioritySummary(total=1, accepted=1, removed_internal_text=4)
+    ((bbox, result),) = attempts
+    assert bbox == pytest.approx((18, 39.5, 180, 160.5) if rules[-1] == 160 else (18, 30, 180, 170))
+    assert result is not None and result.confidence == 1.0
+    assert len(blocks) == 3 and blocks[0] is caption and blocks[-1] is note
+    assert blocks[1]["type"] == BlockType.TABLE
+    html = blocks[1]["content"]
+    assert "<td>-1500</td>" in html
+    assert html.count("<tr>") == len(rows)
+    assert all(f"<td>{value}</td>" in html for row in rows for value in row)
+
+
+def _rule_page(*ys: float) -> Any:
+    """构造以点为单位的横线和空字符几何，便于独立验证探测约束。"""
+    return SimpleNamespace(
+        page_size=(200, 200),
+        drawing_lines=[SimpleNamespace(orientation="horizontal", bbox=(20, y, 180, y)) for y in ys],
+        geometry=PDFPageTextGeometry(chars=[], tight_bboxes={}, origins={}),
+    )
+
+
+def test_probe_recovery_covers_outward_rounding() -> None:
+    """归一化向外取整时，恢复范围也必须覆盖最终用于删除正文的像素框。"""
+    (probe,) = pdf_tables._native_table_probes([], [], (400, 400), _rule_page(40.05, 80, 119.95))
+    assert probe["table_bbox"] == (40, 80, 360, 240)
+    assert probe["point_bbox"] == (20, 40, 180, 120)
+
+
+def test_rule_bands_exclude_margins_split_barriers_and_require_evidence() -> None:
+    """重复描边不算第三条线，页边分隔线不入表，两线表需标注或至少十个未归属字符。"""
+    page = _rule_page(10, 40, 41, 70, 110, 140, 160, 190)
+    layout = [("image", (30, 80, 150, 100))]
+    bands = pdf_tables._vector_table_bands
+    assert bands(page, layout) == [(20, 110, 180, 160)]
+    caption = ("figure_title", (30, 20, 150, 30))
+    assert bands(page, [caption, *layout]) == [(20, 40, 180, 70), (20, 110, 180, 160)]
+    margins = [("header_image", (0, 5, 200, 38)), ("number", (50, 163, 100, 175))]
+    assert bands(page, [*margins, *layout]) == []
+    page.geometry.chars.extend({"char": "A", "bbox": (30 + i, 45, 31 + i, 50)} for i in range(10))
+    assert len(bands(page, [("text", (30, 45, 31, 50)), *layout])) == 1
+    assert len(bands(page, layout)) == 2
+
+
+@pytest.mark.parametrize(
+    ("label", "box"),
+    [
+        ("inline_formula", (50, 60, 80, 80)),
+        ("abstract", (50, 60, 80, 80)),
+        ("text", (10, 60, 50, 80)),
+        ("text", (5, 60, 170, 80)),
+        ("figure_title", (20, 20, 140, 39)),
+    ],
+)
+def test_rule_band_rejects_unsafe_replacement(label: str, box: tuple[int, int, int, int]) -> None:
+    """不可替换对象、只覆盖局部的正文、超限扩张或扩张侵入图题时都不应探测。"""
+    layout = [{"label": label, "bbox": box}, {"label": "text", "bbox": [20, 37, 180, 100]}]
+    with Image.new("RGB", (200, 200)) as image:
+        blocks = pdf_layout._build_vl_style_layout_blocks([layout], [image])[0]
+        assert pdf_tables._native_table_probes(blocks, layout, image.size, _rule_page(40, 80, 120)) == []
+
+
+def test_explicit_table_shares_page_with_missed_vector_table(monkeypatch: pytest.MonkeyPatch) -> None:
+    """无图题时也能借用显式表的页面原语，三线表插在漏检区域的阅读位置。"""
+    layout = [
+        {"label": "table", "bbox": [20, 10, 180, 50]},
+        {"label": "text", "bbox": [20, 170, 180, 180]},
+    ]
+    html = "<table><tr><td>A</td><td>B</td></tr><tr><td>C</td><td>D</td></tr></table>"
+    prepare = MagicMock(return_value=_rule_page(80, 110, 140))
+    recover = MagicMock(side_effect=[None, SimpleNamespace(html=html, confidence=1.0, source="vector_grid")])
+    monkeypatch.setattr(pdf_tables, "prepare_table_page", prepare)
+    monkeypatch.setattr(pdf_tables, "recover_table_region", recover)
+    with Image.new("RGB", (200, 200)) as image:
+        blocks = pdf_layout._build_vl_style_layout_blocks([layout], [image])[0]
+        explicit, text = blocks
+        summary = pdf_tables._apply_native_txt_table_priority(
+            [blocks], [layout], [_build_native_pdf_page()], [{"img_pil": image}], effort="medium"
+        )
+    prepare.assert_called_once()
+    assert summary == pdf_tables._NativeTablePrioritySummary(total=2, accepted=1, rejected=1)
+    assert blocks == [explicit, {"type": BlockType.TABLE, "bbox": [0.1, 0.4, 0.9, 0.7], "content": html, "angle": 0}, text]
+    assert "content" not in explicit
+
+
+def test_probe_preparation_error_is_counted_without_mutation(monkeypatch: pytest.MonkeyPatch) -> None:
+    """仅有标注候选时，原语读取异常也须计入统计并完整保留正文。"""
+    layout = _missed_table_layout()
+    monkeypatch.setattr(pdf_tables, "prepare_table_page", MagicMock(side_effect=ValueError("geometry")))
+    with Image.new("RGB", (200, 200)) as image:
+        blocks = pdf_layout._build_vl_style_layout_blocks([layout], [image])[0]
+        original = deepcopy(blocks)
+        summary = pdf_tables._apply_native_txt_table_priority(
+            [blocks], [layout], [_build_native_pdf_page()], [{"img_pil": image}], effort="medium"
+        )
+    assert summary == pdf_tables._NativeTablePrioritySummary(total=1, errors=1)
+    assert blocks == original and layout == _missed_table_layout()
+
+
+def test_native_probe_inserts_multiple_tables_in_reading_order(monkeypatch: pytest.MonkeyPatch) -> None:
+    """版面顺序与横线顺序相反，漏掉整个表体时按图题插入，无框表按首个被替换块插入。"""
+    layout = [
+        {"label": "figure_title", "bbox": [20, 110, 180, 120]},
+        {"label": "text", "bbox": [20, 130, 180, 145]},
+        {"label": "text", "bbox": [20, 150, 180, 165]},
+        {"label": "vision_footnote", "bbox": [20, 170, 180, 180]},
+        {"label": "figure_title", "bbox": [20, 10, 180, 20]},
+        {"label": "vision_footnote", "bbox": [20, 90, 180, 100]},
+    ]
+    html = "<table><tr><td>A</td><td>B</td></tr><tr><td>C</td><td>D</td></tr></table>"
+    monkeypatch.setattr(pdf_tables, "prepare_table_page", MagicMock(return_value=_rule_page(30, 80)))
+    recover = MagicMock(return_value=SimpleNamespace(html=html, confidence=1.0, source="vector_grid"))
+    monkeypatch.setattr(pdf_tables, "recover_table_region", recover)
+    with Image.new("RGB", (200, 200)) as image:
+        blocks = pdf_layout._build_vl_style_layout_blocks([layout], [image])[0]
+        first, note, second, source = blocks[0], blocks[3], blocks[4], blocks[5]
+        summary = pdf_tables._apply_native_txt_table_priority(
+            [blocks], [layout], [_build_native_pdf_page()], [{"img_pil": image}], effort="high"
+        )
+    assert summary == pdf_tables._NativeTablePrioritySummary(total=2, accepted=2, removed_internal_text=2)
+    assert [block for block in blocks if block["type"] != BlockType.TABLE] == [first, note, second, source]
+    assert [blocks[i]["bbox"] for i in (1, 4)] == [[0.1, 0.6, 0.9, 0.85], [0.1, 0.15, 0.9, 0.4]]
 
 
 def test_medium_table_tasks_skip_native_html_and_keep_model_fallback() -> None:

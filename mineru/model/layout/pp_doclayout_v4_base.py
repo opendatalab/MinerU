@@ -792,11 +792,17 @@ class PPDocLayoutV4PostProcessor:
             ):
                 continue
             a, b = block["bbox"], tail["bbox"]
-            if not (a[0] <= b[0] < b[2] <= a[2] and a[1] < b[1] < a[3] < b[3]):
+            x_tol = max(4.0, 0.02 * (a[2] - a[0]))
+            if not (
+                a[1] < b[1] < a[3] < b[3]
+                and a[0] - x_tol <= b[0] < b[2] <= a[2] + x_tol
+                and min(a[2], b[2]) - max(a[0], b[0]) >= 0.85 * (b[2] - b[0])
+                and cls._calculate_overlap_ratio(a, b) > 0.5
+            ):
                 continue
-            # 横向完全包含时，外接框面积增幅等于高度增幅。
-            if b[3] - a[3] <= 0.25 * (a[3] - a[1]) and cls._calculate_overlap_ratio(a, b) > 0.5:
-                merged[-1] = {**block, "bbox": cls._union_bbox(a, b)}
+            union = cls._union_bbox(a, b)
+            if cls._calculate_bbox_area(union) <= 1.25 * cls._calculate_bbox_area(a):
+                merged[-1] = {**block, "bbox": union}
                 pos += 1
         return merged
 
