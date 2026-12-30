@@ -79,11 +79,11 @@ body:
       description: Select your actual version, or the target version if installation failed.
       # BEGIN MINERU_RECENT_RELEASES
       options:
+        - "4.5.8"
         - "4.5.7"
         - "4.5.6"
         - "4.5.5"
         - "4.5.4"
-        - "4.5.3"
         - "Other / development / unknown"
       default: 5
       # END MINERU_RECENT_RELEASES
