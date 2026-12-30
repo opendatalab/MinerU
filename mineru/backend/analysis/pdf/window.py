@@ -7,9 +7,9 @@ import asyncio
 import inspect
 import os
 from collections import deque
-from collections.abc import Callable, Iterator
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from collections.abc import Callable, Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor, wait as cf_wait
+from contextlib import ExitStack, nullcontext
 from contextvars import copy_context
 from dataclasses import dataclass
 from functools import partial
@@ -46,6 +46,7 @@ from ....model.runtime.execution import (
 )
 from ....utils.async_utils import drain_future, run_sync, sync_stop_event
 from ....model.runtime.memory import trim_process_heap
+from ....model.vlm.errors import is_fatal_engine_error
 from ..contracts import AnalyzeEffort
 from .constants import (
     BATCH_RATIO,
@@ -222,6 +223,20 @@ def _process_flash_ocr(
     return model_list
 
 
+def _resolve_basic_model(
+    local_model_context: HybridLocalModelContext,
+    attr: str,
+    group: Literal["layout", "formula", "table", "det", "rec", "seal"],
+) -> Any:
+    """读取可能惰性加载的本地模型；冷启动首次初始化时持有对应设备执行锁。"""
+    context_dict = getattr(local_model_context, "__dict__", None)
+    cached = context_dict.get(attr) if context_dict is not None else None
+    if cached is not None:
+        return cached
+    with basic_model_lock(group):
+        return getattr(local_model_context, attr)
+
+
 def _ocr_crop_options(images_list: list[dict[str, Any]]) -> dict[str, Any]:
     """没有局部裁片时保留普通 OCR 路径，窗口内按相对页号对齐。"""
     if any(item.get("block_crops") for item in images_list):
@@ -299,19 +314,26 @@ def _process_text_and_formulas(
                 from .block_crops import prepare_formula_crops
 
                 formula_inputs[i] = prepare_formula_crops(items, pixels, crops)
-        with basic_model_lock("formula"), stage_timer("pdf.formulas"):
-            images_formula_list = local_model_context.mfr_model.batch_predict(
-                formula_inputs,
-                np_images,
-                batch_size=BATCH_RATIO * MFR_BASE_BATCH_SIZE,
-                interline_enable=True,
+        with stage_timer("pdf.formulas"):
+            mfr_model = _resolve_basic_model(local_model_context, "mfr_model", "formula")
+            formula_lock = (
+                nullcontext()
+                if getattr(type(mfr_model), "_manages_basic_lock", False) is True
+                else basic_model_lock("formula")
             )
+            with formula_lock:
+                images_formula_list = mfr_model.batch_predict(
+                    formula_inputs,
+                    np_images,
+                    batch_size=BATCH_RATIO * MFR_BASE_BATCH_SIZE,
+                    interline_enable=True,
+                )
         del formula_inputs
 
     inline_formula_list, display_formula_list = _split_formula_results(images_formula_list)
     if effort == "medium":
         # 表格解析必须早于正文行填充，确保表内图片和行内公式只由表格模型消费一次。
-        with basic_model_lock("table"), stage_timer("pdf.table_recognition"):
+        with stage_timer("pdf.table_recognition"):
             _apply_medium_table_recognition(
                 local_model_context,
                 model_list,
@@ -332,7 +354,7 @@ def _process_text_and_formulas(
             images_pil_list,
         )
         # 使用ocr识别行间公式标号
-        with basic_model_lock("rec"), stage_timer("pdf.formula_numbers"):
+        with stage_timer("pdf.formula_numbers"):
             _apply_medium_formula_number_ocr(
                 local_model_context,
                 model_list,
@@ -591,19 +613,26 @@ def _prepare_pdf_window(
         if rectified_pages is None:
             rectified_pages = {}
         raw_predictions: list[dict[str, np.ndarray] | None] = []
-        with basic_model_lock("layout"), stage_timer("pdf.layout"):
-            images_layout_res = _predict_window_layout_and_rectify(
-                local_model_context.layout_model,
-                images_list,
-                images_pil_list,
-                np_images,
-                window=window,
-                parse_mode=parse_mode,
-                rectified_pages=rectified_pages,
-                effort=effort,
-                mixed_candidates=mixed_candidates,
-                raw_predictions=raw_predictions if effort in {"medium", "high"} else None,
+        with stage_timer("pdf.layout"):
+            layout_model = _resolve_basic_model(local_model_context, "layout_model", "layout")
+            layout_lock = (
+                nullcontext()
+                if getattr(type(layout_model), "_manages_basic_lock", False) is True
+                else basic_model_lock("layout")
             )
+            with layout_lock:
+                images_layout_res = _predict_window_layout_and_rectify(
+                    layout_model,
+                    images_list,
+                    images_pil_list,
+                    np_images,
+                    window=window,
+                    parse_mode=parse_mode,
+                    rectified_pages=rectified_pages,
+                    effort=effort,
+                    mixed_candidates=mixed_candidates,
+                    raw_predictions=raw_predictions if effort in {"medium", "high"} else None,
+                )
         if mixed_candidates:
             _apply_mixed_orientation_block_crops(mixed_candidates, images_list, local_model_context)
 
@@ -649,7 +678,7 @@ def _prepare_pdf_window(
                 table_layout = [page if i in joint_pages else [] for i, page in enumerate(images_layout_res)]
             table_items = _collect_table_items(table_layout, np_images, use_ocr_crop=effort in {"flash", "medium"})
             if table_items:
-                with basic_model_lock("table"), stage_timer("pdf.table_orientation"):
+                with stage_timer("pdf.table_orientation"):
                     table_detections = _apply_table_orientations(
                         table_items,
                         parse_mode,
@@ -781,6 +810,91 @@ def _has_native_title_text(state: _WindowInputs, index: int, boxes: list[BBox]) 
     return True
 
 
+_TABLES_FIRST_HEADSTART_SECONDS = 0.12
+
+
+def _page_table_area(blocks: Sequence[dict[str, Any]]) -> float:
+    """计算页面内待 VLM 识别表格的总归一化面积，用于优先排入大表避免尾部拖长。"""
+    area = 0.0
+    for block in blocks:
+        if block.get("type") != "table":
+            continue
+        bbox = block.get("bbox")
+        if isinstance(bbox, (list, tuple)) and len(bbox) == 4:
+            area += max(0.0, float(bbox[2]) - float(bbox[0])) * max(0.0, float(bbox[3]) - float(bbox[1]))
+    return area
+
+
+def _order_tables_first(indices: list[int], blocks_list: Sequence[Sequence[dict[str, Any]]]) -> tuple[list[int], bool]:
+    """将含表格页按表格面积降序排前，其余页保持原序，并返回是否存在待识别表格。"""
+    table_pages: list[tuple[float, int]] = []
+    other_pages: list[int] = []
+    for page_index in indices:
+        blocks = blocks_list[page_index] if page_index < len(blocks_list) else ()
+        area = _page_table_area(blocks)
+        if area > 0.0:
+            table_pages.append((area, page_index))
+        else:
+            other_pages.append(page_index)
+    if not table_pages:
+        return indices, False
+    table_pages.sort(key=lambda item: (-item[0], item[1]))
+    return [page_index for _, page_index in table_pages] + other_pages, True
+
+
+def _page_table_bboxes(blocks: Sequence[dict[str, Any]]) -> list[tuple[float, ...]] | None:
+    """提取排序后的页面表格归一化框签名；遇到异常非数值框返回 None 以触发安全重算。"""
+    boxes: list[tuple[float, ...]] = []
+    for block in blocks:
+        if block.get("type") != "table":
+            continue
+        bbox = block.get("bbox")
+        if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
+            return None
+        try:
+            boxes.append(tuple(float(v) for v in bbox))
+        except (TypeError, ValueError):
+            return None
+    boxes.sort()
+    return boxes
+
+
+def _table_bboxes_match(
+    predicted_blocks: Sequence[Sequence[dict[str, Any]]],
+    final_blocks: Sequence[Sequence[dict[str, Any]]],
+) -> bool:
+    """比较窗口逐页表格框集合是否与预估完全一致。"""
+    if len(predicted_blocks) != len(final_blocks):
+        return False
+    for predicted, final in zip(predicted_blocks, final_blocks, strict=True):
+        predicted_boxes = _page_table_bboxes(predicted)
+        final_boxes = _page_table_bboxes(final)
+        if predicted_boxes is None or final_boxes is None or predicted_boxes != final_boxes:
+            return False
+    return True
+
+
+def _vlm_supports_concurrent_requests(vlm_predictor: VlmPredictor | None) -> bool:
+    """仅当预测器显式声明 supports_concurrent_requests=True 时启用并发调度。"""
+    return vlm_predictor is not None and getattr(vlm_predictor, "supports_concurrent_requests", False) is True
+
+
+def _can_overlap_high_inline_vlm(
+    state: _WindowInputs,
+    *,
+    effort: AnalyzeEffort,
+    parse_mode: Literal["txt", "ocr"],
+    vlm_predictor: VlmPredictor | None,
+) -> bool:
+    """仅 Standard TXT、无超宽文本分支且后端支持多槽位并发时重叠主推理与行内识别。"""
+    return (
+        effort == "high"
+        and parse_mode == "txt"
+        and state.wide_text is None
+        and _vlm_supports_concurrent_requests(vlm_predictor)
+    )
+
+
 def _prepare_window_result(
     state: _WindowInputs,
     window_model_list: list[Any],
@@ -811,6 +925,13 @@ def _prepare_window_result(
             [_normalize_page_size(state.images_pil_list[i]) for i in indices],
         )
     if parse_mode == "txt" and effort in {"high", "xhigh"}:
+        if state.inline_recognition is not None and state.inline_outputs is not None:
+            if _table_bboxes_match(state.vl_style_layout_blocks, window_model_list):
+                return window_model_list
+            # 若最终表格归属与预估不一致，则关闭预识别切片并按最终版面重新准备。
+            state.inline_recognition.close()
+            state.inline_recognition = None
+            state.inline_outputs = None
         state.inline_recognition = prepare_inline_recognition(state.images_layout_res, window_model_list, state.images_pil_list)
         state.inline_outputs = []
     return window_model_list
@@ -879,7 +1000,7 @@ def _finish_pdf_window(
     if effort in {"medium", "high", "xhigh"}:
         local_pages = sorted(state.joint_pages) if effort == "xhigh" else range(len(window_model_list))
         if local_pages:
-            with basic_model_lock("seal"), stage_timer("pdf.seals"):
+            with stage_timer("pdf.seals"):
                 _apply_seal_ocr(
                     local_model_context, [window_model_list[i] for i in local_pages], [np_images[i] for i in local_pages]
                 )
@@ -911,10 +1032,15 @@ def _inference_batches(
     effort: AnalyzeEffort,
     parse_mode: Literal["txt", "ocr"],
     image_analysis: bool,
+    *,
+    tables_first: bool = False,
 ) -> Iterator[tuple[list[int], bool, dict[str, Any]]]:
-    """按版面来源分批，图片分析只跟随请求档位与调用参数，页号用于按原序回填。"""
+    """按版面来源分批；多槽位并发时 Standard 将含表格页排前减少尾部拖长，页号用于按原序回填。"""
     if effort == "high":
-        local_pages, vlm_pages = list(range(len(state.images_pil_list))), []
+        local_pages = list(range(len(state.images_pil_list)))
+        if tables_first:
+            local_pages, _ = _order_tables_first(local_pages, state.high_vlm_blocks)
+        vlm_pages: list[int] = []
     else:
         local_pages, vlm_pages = sorted(state.joint_pages), state.vlm_layout_pages()
     for indices, use_local in ((local_pages, True), (vlm_pages, False)):
@@ -931,8 +1057,8 @@ def _inference_batches(
         with ExitStack() as copies:
             # Standard 整窗走本地版面，只替换送去识别的副本，行内识别、印章和素材仍用原页。
             if effort == "high":
-                for i, retained in enumerate(state.retained_local_blocks):
-                    if not retained:
+                for offset, i in enumerate(indices):
+                    if i >= len(state.retained_local_blocks) or not state.retained_local_blocks[i]:
                         continue
                     masks = table_seal_masks(state.vl_style_layout_blocks[i], state.np_images[i])
                     if not masks:
@@ -942,7 +1068,7 @@ def _inference_batches(
                     for box, mask in masks.items():
                         with PILImage.fromarray(mask) as region:
                             image.paste((255, 255, 255), box, region)
-                    options["images"][i] = image
+                    options["images"][offset] = image
             if use_local:
                 for offset, i in enumerate(indices):
                     if crops := state.images_list[i].get("block_crops"):
@@ -950,6 +1076,116 @@ def _inference_batches(
 
                         options["images"][offset] = RecognitionPage(options["images"][offset], crops)
             yield indices, use_local, options
+
+
+def _run_overlapped_high_vlm_sync(
+    state: _WindowInputs,
+    vlm_predictor: VlmPredictor,
+    options: dict[str, Any],
+    *,
+    has_tables: bool,
+) -> list[Any]:
+    """在多槽位同步后端上重叠主 VLM 抽取与表外行内识别，退出前完整排空工作线程。"""
+    from .inline_recognition import prepare_inline_recognition
+
+    candidate_inline = prepare_inline_recognition(
+        state.images_layout_res, state.vl_style_layout_blocks, state.images_pil_list
+    )
+    if not candidate_inline.crops:
+        candidate_inline.close()
+        return vlm_predictor.batch_extract_with_layout(**options)
+
+    state.inline_recognition = candidate_inline
+    inline_images = candidate_inline.images
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="mineru-vlm-main") as pool:
+        main_future = pool.submit(copy_context().run, partial(vlm_predictor.batch_extract_with_layout, **options))
+        try:
+            if has_tables:
+                # 优先让表格页完成裁图、编码并占槽，防止短行内切片先填满队列拖慢大表。
+                done, _ = cf_wait((main_future,), timeout=_TABLES_FIRST_HEADSTART_SECONDS)
+                if done and main_future.exception() is not None:
+                    main_future.result()
+            with stage_timer("pdf.inline_vlm"):
+                inline_outputs = vlm_predictor.batch_recognize_text(inline_images)
+        except BaseException as primary:
+            main_future.cancel()
+            cf_wait((main_future,))
+            if not main_future.cancelled():
+                main_error = main_future.exception()
+                if (
+                    isinstance(primary, Exception)
+                    and not is_fatal_engine_error(primary)
+                    and isinstance(main_error, Exception)
+                    and is_fatal_engine_error(main_error)
+                ):
+                    raise main_error from primary
+            raise
+        pages = main_future.result()
+    state.inline_outputs = inline_outputs
+    return pages
+
+
+async def _run_overlapped_high_vlm_async(
+    state: _WindowInputs,
+    vlm_predictor: VlmPredictor,
+    options: dict[str, Any],
+    *,
+    has_tables: bool,
+) -> list[Any]:
+    """在原生异步后端上重叠主 VLM 抽取与表外行内识别，取消或异常时排空全部任务。"""
+    from .inline_recognition import prepare_inline_recognition
+
+    holder: list[InlineRecognitionBatch] = []
+
+    def prepare_inline() -> None:
+        """显式交接预裁切片所有权，避免准备阶段取消后丢失切片关闭。"""
+        holder.append(prepare_inline_recognition(state.images_layout_res, state.vl_style_layout_blocks, state.images_pil_list))
+
+    try:
+        await run_sync(prepare_inline)
+    finally:
+        if holder:
+            state.inline_recognition = holder[0]
+    candidate_inline = state.inline_recognition
+    assert candidate_inline is not None
+    if not candidate_inline.crops:
+        state.inline_recognition = None
+        await run_sync(candidate_inline.close)
+        return await vlm_predictor.aio_batch_extract_with_layout(**options)
+
+    inline_images = candidate_inline.images
+
+    async def recognize_inline() -> list[TextRecognitionResult]:
+        """独立计时行内识别任务，不混入主任务等待时间。"""
+        with stage_timer("pdf.inline_vlm"):
+            return await vlm_predictor.aio_batch_recognize_text(inline_images)
+
+    main_task = asyncio.create_task(vlm_predictor.aio_batch_extract_with_layout(**options))
+    inline_task: asyncio.Task[list[TextRecognitionResult]] | None = None
+    try:
+        if has_tables:
+            done, _ = await asyncio.wait((main_task,), timeout=_TABLES_FIRST_HEADSTART_SECONDS)
+            if done and not main_task.cancelled() and main_task.exception() is not None:
+                main_task.result()
+        inline_task = asyncio.create_task(recognize_inline())
+        pending: set[asyncio.Task[Any]] = {main_task, inline_task}
+        while pending:
+            done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                task.result()
+        state.inline_outputs = inline_task.result()
+        return main_task.result()
+    except BaseException as primary:
+        tasks = [task for task in (main_task, inline_task) if task is not None]
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        results = await drain_future(asyncio.gather(*tasks, return_exceptions=True))
+        if isinstance(primary, Exception) and not is_fatal_engine_error(primary):
+            for item in results:
+                if isinstance(item, Exception) and is_fatal_engine_error(item):
+                    raise item from primary
+        raise
 
 
 def _process_pdf_window(
@@ -984,20 +1220,30 @@ def _process_pdf_window(
         if effort in {"high", "xhigh"}:
             if vlm_predictor is None:
                 raise ValueError("VLM predictor is required for high/xhigh")
+            concurrent_vlm = _vlm_supports_concurrent_requests(vlm_predictor)
+            overlap_inline = _can_overlap_high_inline_vlm(
+                state, effort=effort, parse_mode=parse_mode, vlm_predictor=vlm_predictor
+            )
             result = [[] for _ in state.images_pil_list]
-            for indices, use_local, options in _inference_batches(state, effort, parse_mode, image_analysis):
+            for indices, use_local, options in _inference_batches(
+                state, effort, parse_mode, image_analysis, tables_first=concurrent_vlm
+            ):
                 if state.wide_text is not None:
                     if state.wide_text.fill(vlm_predictor.batch_recognize_text(state.wide_text.images)):
                         options["not_extract_list"] = ["text"]
                     state.wide_text.close()
                 if use_local:
-                    pages = vlm_predictor.batch_extract_with_layout(**options)
+                    if overlap_inline:
+                        has_tables = any(_page_table_area(blocks) > 0.0 for blocks in options["blocks_list"])
+                        pages = _run_overlapped_high_vlm_sync(state, vlm_predictor, options, has_tables=has_tables)
+                    else:
+                        pages = vlm_predictor.batch_extract_with_layout(**options)
                 else:
                     pages = vlm_predictor.batch_two_step_extract(**options)
                 for index, page in zip(indices, pages, strict=True):
                     result[index] = page
         result = _prepare_window_result(state, result, effort=effort, parse_mode=parse_mode)
-        if state.inline_recognition is not None and state.inline_recognition.crops:
+        if state.inline_recognition is not None and state.inline_recognition.crops and not state.inline_outputs:
             with stage_timer("pdf.inline_vlm"):
                 state.inline_outputs = vlm_predictor.batch_recognize_text(state.inline_recognition.images)
         with local_model_stage(hybrid_model.device):
@@ -1106,20 +1352,30 @@ async def aio_process_pdf_windows(
                 await _run_window_prepare(prepare, render_session)
             finally:
                 state = holder[0] if holder else None
+            concurrent_vlm = _vlm_supports_concurrent_requests(vlm_predictor)
+            overlap_inline = _can_overlap_high_inline_vlm(
+                state, effort=effort, parse_mode=parse_mode, vlm_predictor=vlm_predictor
+            )
             result = [[] for _ in state.images_pil_list]
-            for indices, use_local, options in _inference_batches(state, effort, parse_mode, image_analysis):
+            for indices, use_local, options in _inference_batches(
+                state, effort, parse_mode, image_analysis, tables_first=concurrent_vlm
+            ):
                 if state.wide_text is not None:
                     if state.wide_text.fill(await vlm_predictor.aio_batch_recognize_text(state.wide_text.images)):
                         options["not_extract_list"] = ["text"]
                     state.wide_text.close()
                 if use_local:
-                    pages = await vlm_predictor.aio_batch_extract_with_layout(**options)
+                    if overlap_inline:
+                        has_tables = any(_page_table_area(blocks) > 0.0 for blocks in options["blocks_list"])
+                        pages = await _run_overlapped_high_vlm_async(state, vlm_predictor, options, has_tables=has_tables)
+                    else:
+                        pages = await vlm_predictor.aio_batch_extract_with_layout(**options)
                 else:
                     pages = await vlm_predictor.aio_batch_two_step_extract(**options)
                 for index, page in zip(indices, pages, strict=True):
                     result[index] = page
             result = await run_sync(_prepare_window_result, state, result, effort=effort, parse_mode=parse_mode)
-            if state.inline_recognition is not None and state.inline_recognition.crops:
+            if state.inline_recognition is not None and state.inline_recognition.crops and not state.inline_outputs:
                 with stage_timer("pdf.inline_vlm"):
                     state.inline_outputs = await vlm_predictor.aio_batch_recognize_text(state.inline_recognition.images)
             model_list.extend(
@@ -1264,6 +1520,7 @@ def _process_basic_windows(
     windows: list[_ProcessingWindow],
     decision: RuntimeDevice,
     hybrid_model: HybridLocalModelContext,
+    parse_mode: Literal["txt", "ocr"],
     image_analysis: bool,
     rectified_pages: dict[int, RectifiedGeometry] | None,
 ) -> list[list[dict[str, Any]]]:
@@ -1296,7 +1553,7 @@ def _process_basic_windows(
                         window,
                         page_count=page_count,
                         effort="medium",
-                        parse_mode="ocr",
+                        parse_mode=parse_mode,
                         image_analysis=image_analysis,
                         hybrid_model=hybrid_model,
                         vlm_predictor=None,
@@ -1364,11 +1621,11 @@ def process_pdf_windows(
     windows = _build_processing_windows(page_count, configured_window_size)
     _log_processing_window_plan(page_count, configured_window_size, len(windows))
 
-    if windows and effort == "medium" and parse_mode == "ocr" and hybrid_model is not None:
+    if windows and effort == "medium" and parse_mode in {"ocr", "txt"} and hybrid_model is not None:
         decision = basic_window_device()
         if decision is not None and decision.model_device == hybrid_model.device:
             return _process_basic_windows(
-                file_bytes, document, windows, decision, hybrid_model, image_analysis, rectified_pages
+                file_bytes, document, windows, decision, hybrid_model, parse_mode, image_analysis, rectified_pages
             )
 
     for window in windows:

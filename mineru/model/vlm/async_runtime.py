@@ -127,6 +127,11 @@ class AsyncVlmPredictor:
             and self._runtime_handle.supports_health_probe
         )
 
+    @property
+    def supports_concurrent_requests(self) -> bool:
+        """原生异步 HTTP/vLLM 运行时在并发额度大于一时支持同窗口并发请求。"""
+        return self.max_concurrency > 1
+
     def require_ready(self, *, allow_unavailable: bool = False) -> None:
         """统一缓存和提交边界的判断，异常退出的循环视为明确死亡。"""
         self.lifecycle.require_ready(allow_unavailable=allow_unavailable)

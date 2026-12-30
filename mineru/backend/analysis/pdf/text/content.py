@@ -17,6 +17,7 @@ from PIL import Image
 
 from .....model.ocr.image import rotate_vertical_crop_if_needed
 from .....model.ocr.results import OcrConfidence
+from .....model.runtime.execution import basic_model_lock
 from .....types import BBox, BlockType, ContentType
 from ..constants import (
     CODE_CONTENT_BLOCK_TYPES,
@@ -414,12 +415,13 @@ def _apply_window_post_ocr(
 
     if not img_crop_list:
         return
-    ocr_res_list = run_ocr_inference(
-        local_model_context.ocr_model.ocr,
-        img_crop_list,
-        det=False,
-        tqdm_enable=True,
-    )[0]
+    with basic_model_lock("rec"):
+        ocr_res_list = run_ocr_inference(
+            local_model_context.ocr_model.ocr,
+            img_crop_list,
+            det=False,
+            tqdm_enable=True,
+        )[0]
     if len(ocr_res_list) != len(need_ocr_spans):
         raise ValueError(
             f"Hybrid post-OCR result count mismatch: ocr_res_list={len(ocr_res_list)}, need_ocr_spans={len(need_ocr_spans)}"

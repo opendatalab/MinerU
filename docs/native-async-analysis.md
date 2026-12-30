@@ -26,9 +26,9 @@ PDF 的 high/xhigh 分析在使用本地 vLLM 或远程 HTTP 时，通过常驻�
 - 本地 LMDeploy、MLX、llama.cpp、Flash/basic 和非 PDF 保持受控线程回退。
   取消这些路径需要等待在途同步阶段结束，不承诺立即中断模型计算。
 
-### Basic PDF OCR 双窗口调度
+### Basic PDF 双窗口调度
 
-只有强制 OCR 或自动分类为 OCR 的 Basic PDF 使用双窗口。同步批量仍按文件顺序处理，
+Basic PDF（含 OCR 与原生文本模式）使用双窗口调度。同步批量仍按文件顺序处理，
 异步批量与多个 API 任务共用同一进程、同一设备的两个名额。`MINERU_MAX_CONCURRENT_WINDOWS` 控制调度策略。
 
 - 默认 `auto` 在 Windows 和 Linux 选中 NVIDIA 或 AMD GPU、macOS 选中 Torch MPS 时允许双窗口。

@@ -154,12 +154,43 @@ def test_auto_excludes_other_devices(monkeypatch: pytest.MonkeyPatch, platform: 
     assert execution.basic_window_device() is None
 
 
-@pytest.mark.parametrize(("effort", "mode"), [("flash", "ocr"), ("high", "ocr"), ("xhigh", "ocr"), ("medium", "txt")])
-def test_only_basic_ocr(monkeypatch: pytest.MonkeyPatch, effort: str, mode: str) -> None:
-    """其他档位和 Basic 原生文本不检查双窗口，也不创建线程池。"""
+@pytest.mark.parametrize(
+    ("effort", "mode"),
+    [("flash", "ocr"), ("flash", "txt"), ("high", "ocr"), ("high", "txt"), ("xhigh", "ocr"), ("xhigh", "txt")],
+)
+def test_only_basic_uses_dual_windows(monkeypatch: pytest.MonkeyPatch, effort: str, mode: str) -> None:
+    """Basic 以外的档位不检查双窗口，也不创建线程池。"""
     monkeypatch.setattr(window, "basic_window_device", Mock(side_effect=AssertionError))
     monkeypatch.setattr(window, "_process_pdf_window", Mock(return_value=[[]]))
     assert _parse(65, effort=effort, parse_mode=mode) == [[], []]
+
+
+def test_basic_txt_uses_dual_windows_and_shares_capacity(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Basic 原生文本同样启用双窗口并共享双槽并发，透传 parse_mode='txt'。"""
+    state = execution._device_execution("mps")
+    guard = threading.Lock()
+    gate = threading.Barrier(2, timeout=5)
+    observed: list[int] = []
+    modes: list[str] = []
+
+    def process(_source: bytes, _doc: _PDF, part: window._ProcessingWindow, **opts: Any) -> list[Any]:
+        """核对 Basic TXT 并发进入两窗并保留页序。"""
+        with guard:
+            observed.append(len(state.active))
+            modes.append(opts["parse_mode"])
+            first_pair = len(observed) <= 2
+        if first_pair:
+            gate.wait()
+        return [[part.index]]
+
+    monkeypatch.setattr(window, "PDFDocument", _PDF)
+    monkeypatch.setattr(window, "_process_pdf_window", process)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(_parse, 65, parse_mode="txt") for _ in range(2)]
+        assert [f.result(timeout=10) for f in futures] == [[[0], [1]], [[0], [1]]]
+    assert max(observed) == 2
+    assert set(modes) == {"txt"}
+    assert not state.active and not state.waiting
 
 
 @pytest.mark.parametrize("count", [1, 64, 65, 128, 129, 257])
@@ -532,3 +563,451 @@ def test_dml_decoder_upload_and_webgpu_are_mutually_exclusive() -> None:
             assert started.wait(5) and not called.wait(0.05)
         worker.result(timeout=5)
     assert called.is_set()
+
+
+def test_local_model_stage_does_not_block_document_lifecycle() -> None:
+    """独占推理阶段不阻塞其他文档登记与非终态释放，同时保持同线程重入和跨线程互斥。"""
+    cleanup = Mock()
+    acquired = threading.Event()
+    released = threading.Event()
+    second_stage_entered = threading.Event()
+
+    def lifecycle() -> None:
+        """其他文档在独占阶段期间仍可完成 acquire/release，不触发回收。"""
+        execution.acquire_document("mps")
+        acquired.set()
+        execution.release_document("mps", cleanup)
+        released.set()
+
+    def competing_stage() -> None:
+        """另一线程的独占阶段必须等待原持有者完全退出。"""
+        with execution.local_model_stage("mps"):
+            second_stage_entered.set()
+
+    execution.acquire_document("mps")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        with execution.local_model_stage("mps"):
+            with execution.local_model_stage("mps"):
+                doc_future = pool.submit(lifecycle)
+                assert acquired.wait(5) and released.wait(5)
+                doc_future.result(timeout=5)
+                stage_future = pool.submit(competing_stage)
+                assert not second_stage_entered.wait(0.05)
+            assert not second_stage_entered.wait(0.05)
+        stage_future.result(timeout=5)
+        assert second_stage_entered.is_set()
+    cleanup.assert_not_called()
+    execution.release_document("mps", cleanup)
+    cleanup.assert_called_once_with("mps")
+
+
+def test_release_document_cleanup_serializes_acquire_and_recovers_on_error() -> None:
+    """终态回收释放状态锁并阻止新文档交错，即使清理抛错也能恢复可登记状态。"""
+    cleanup_started = threading.Event()
+    allow_cleanup_finish = threading.Event()
+    acquired = threading.Event()
+
+    def failing_cleanup(_device: str) -> None:
+        cleanup_started.set()
+        assert allow_cleanup_finish.wait(5)
+        raise RuntimeError("cleanup boom")
+
+    def next_doc() -> None:
+        execution.acquire_document("mps")
+        acquired.set()
+
+    execution.acquire_document("mps")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        rel_future = pool.submit(execution.release_document, "mps", failing_cleanup)
+        assert cleanup_started.wait(5)
+        acq_future = pool.submit(next_doc)
+        assert not acquired.wait(0.05)
+        allow_cleanup_finish.set()
+        with pytest.raises(RuntimeError, match="cleanup boom"):
+            rel_future.result(timeout=5)
+        acq_future.result(timeout=5)
+        assert acquired.is_set()
+    execution.release_document("mps", lambda _device: None)
+
+
+def test_window_post_ocr_uses_rec_lock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Basic TXT 窗口后置 OCR 在双窗口并发下必须持有正文识别锁。"""
+    import numpy as np
+
+    from mineru.backend.analysis.pdf.text.content import _apply_window_post_ocr
+    from mineru.backend.analysis.pdf.text.models import _AnalyzeLine, _AnalyzeSpan
+
+    state = execution._device_execution("cuda:0")
+    rec = threading.Lock()
+    monkeypatch.setitem(state.models, "rec", rec)
+
+    def recognize(*_args: Any, **_kwargs: Any) -> list[list[tuple[str, float]]]:
+        assert rec.locked()
+        return [[("ok", 0.99)]]
+
+    context = Mock()
+    context.ocr_model.ocr.side_effect = recognize
+    span = _AnalyzeSpan(type="text", bbox=(0, 0, 40, 16), content="", image=np.zeros((16, 40, 3), dtype=np.uint8))
+    page_lines = {0: [_AnalyzeLine(bbox=(0, 0, 40, 16), spans=[span])]}
+    with execution.basic_window_slot(_CUDA, threading.Event(), 1):
+        _apply_window_post_ocr(context, [page_lines])
+    context.ocr_model.ocr.assert_called_once()
+    assert span.content == "ok" and not rec.locked()
+
+
+def test_formula_number_ocr_crops_before_bgr_and_uses_rec_lock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """公式编号识别跳过无编号页、先裁图再转通道，且仅在实际 OCR 阶段持有 rec 锁。"""
+    import numpy as np
+
+    from mineru.backend.analysis.pdf import formulas
+    from mineru.types import RAW_FORMULA_NUMBER
+
+    state = execution._device_execution("cuda:0")
+    rec = threading.Lock()
+    monkeypatch.setitem(state.models, "rec", rec)
+
+    bgr_shapes: list[tuple[int, ...]] = []
+    real_rgb_to_bgr = formulas.rgb_to_bgr
+
+    def tracking_rgb_to_bgr(img: np.ndarray) -> np.ndarray:
+        assert not rec.locked()
+        bgr_shapes.append(img.shape)
+        return real_rgb_to_bgr(img)
+
+    monkeypatch.setattr(formulas, "rgb_to_bgr", tracking_rgb_to_bgr)
+
+    received_crops: list[np.ndarray] = []
+
+    def recognize(crops: list[np.ndarray], **_kwargs: Any) -> list[list[tuple[str, float]]]:
+        assert rec.locked()
+        received_crops.extend(crops)
+        return [[("(1)", 0.99)]]
+
+    context = Mock()
+    context.ocr_model.ocr.side_effect = recognize
+
+    empty_page = np.zeros((200, 150, 3), dtype=np.uint8)
+    page_with_num = np.zeros((200, 150, 3), dtype=np.uint8)
+    page_with_num[20:40, 90:120] = [10, 20, 30]
+    block = {"type": RAW_FORMULA_NUMBER, "bbox": [0.6, 0.1, 0.8, 0.2]}
+
+    with execution.basic_window_slot(_CUDA, threading.Event(), 1):
+        formulas._apply_medium_formula_number_ocr(context, [[], [block]], [empty_page, page_with_num])
+
+    assert bgr_shapes == [(20, 30, 3)]
+    assert len(received_crops) == 1 and tuple(received_crops[0][0, 0]) == (30, 20, 10)
+    assert block["content"] == "(1)" and not rec.locked()
+
+
+def test_seal_ocr_skips_lock_when_empty_and_locks_when_present(monkeypatch: pytest.MonkeyPatch) -> None:
+    """无印章时不申请 seal 锁也不触发模型懒加载，有印章时仅在推理期间持有 seal 锁。"""
+    import numpy as np
+
+    from mineru.backend.analysis.pdf.ocr import _apply_seal_ocr
+    from mineru.types import BlockType
+
+    state = execution._device_execution("cuda:0")
+    seal_lock = threading.Lock()
+    monkeypatch.setitem(state.models, "seal", seal_lock)
+
+    class _NoSealContext:
+        @property
+        def seal_model(self) -> Any:
+            raise AssertionError("seal_model should not be loaded when there are no seals")
+
+    page = np.zeros((100, 100, 3), dtype=np.uint8)
+    with execution.basic_window_slot(_CUDA, threading.Event(), 1):
+        _apply_seal_ocr(_NoSealContext(), [[{"type": BlockType.TEXT, "bbox": [0.1, 0.1, 0.5, 0.2]}]], [page])
+    assert not seal_lock.locked()
+
+    def seal_ocr(_img: np.ndarray) -> list[list[tuple[Any, tuple[str, float]]]]:
+        assert seal_lock.locked()
+        return [[(None, ("SEAL", 0.99))]]
+
+    context = Mock()
+    context.seal_model.ocr.side_effect = seal_ocr
+    seal_block = {"type": BlockType.IMAGE, "sub_type": "seal", "bbox": [0.1, 0.1, 0.4, 0.4]}
+    with execution.basic_window_slot(_CUDA, threading.Event(), 1):
+        _apply_seal_ocr(context, [[seal_block]], [page])
+    assert seal_block["content"] == "SEAL" and not seal_lock.locked()
+
+
+@pytest.mark.torch
+def test_layout_mfr_det_hold_basic_model_lock_only_around_device_forward(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Torch 版面、公式与检测在双窗口下只在设备前向和回读期间持锁，预处理和后处理均在锁外。"""
+    import numpy as np
+
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("transformers", minversion="5.25.1")
+    from PIL import Image
+
+    from mineru.model._internal.pytorchocr.infer.predict_det import TextDetector
+    from mineru.model.layout.pp_doclayout_v4 import PPDocLayoutV4LayoutModel
+    from mineru.model.mfr.pp_formulanet.predict_formula import FormulaRecognizer
+
+    state = execution._device_execution("cuda:0")
+    layout_lock, formula_lock, det_lock = threading.Lock(), threading.Lock(), threading.Lock()
+    monkeypatch.setitem(state.models, "layout", layout_lock)
+    monkeypatch.setitem(state.models, "formula", formula_lock)
+    monkeypatch.setitem(state.models, "det", det_lock)
+
+    # 1. PPDocLayoutV4LayoutModel
+    layout = object.__new__(PPDocLayoutV4LayoutModel)
+    layout.device = "cpu"
+    layout.use_paddlex_filter_boxes = False
+
+    def fake_pre(_img: Any) -> tuple[Any, tuple[int, int]]:
+        assert not layout_lock.locked()
+        return torch.zeros((3, 8, 8)), (100, 100)
+
+    def fake_forward(*, pixel_values: Any) -> Any:
+        assert layout_lock.locked()
+        batch = pixel_values.shape[0]
+        return SimpleNamespace(
+            logits=torch.full((batch, 1, 25), -10.0),
+            pred_boxes=torch.zeros((batch, 1, 10)),
+            relative_order_logits=torch.zeros((batch, 1, 1)),
+            successor_order_logits=torch.zeros((batch, 1, 1)),
+            warp_params=None,
+        )
+
+    def fake_build(prediction: dict[str, Any], image_size: tuple[int, int], **_kwargs: Any) -> Any:
+        assert not layout_lock.locked()
+        return SimpleNamespace(boxes=[], raw_prediction=prediction, warp_params=None)
+
+    layout.model = fake_forward
+    monkeypatch.setattr(layout, "_preprocess_single_image", fake_pre)
+    monkeypatch.setattr(layout, "_build_page_prediction", fake_build)
+
+    # 2. FormulaRecognizer
+    mfr = object.__new__(FormulaRecognizer)
+    mfr.device = torch.device("cpu")
+    mfr.ocr_inference_dtype = torch.float32
+
+    def fake_decode(*, imgs: list[np.ndarray]) -> list[np.ndarray]:
+        assert not formula_lock.locked()
+        return imgs
+
+    def fake_to_batch(*, imgs: list[np.ndarray]) -> list[np.ndarray]:
+        assert not formula_lock.locked()
+        return [np.zeros((len(imgs), 1, 16, 16), dtype=np.float32)]
+
+    mfr.pre_tfs = {
+        "UniMERNetImgDecode": fake_decode,
+        "UniMERNetTestTransform": fake_decode,
+        "LatexImageFormat": fake_decode,
+        "ToBatch": fake_to_batch,
+    }
+
+    def fake_mfr_net(batch_data: Any) -> Any:
+        assert formula_lock.locked()
+        return torch.zeros((batch_data.shape[0], 2), dtype=torch.int64)
+
+    def fake_mfr_post(preds: np.ndarray) -> list[str]:
+        assert not formula_lock.locked()
+        return ["x" for _ in range(len(preds))]
+
+    mfr.net = fake_mfr_net
+    mfr.post_op = fake_mfr_post
+
+    # 3. TextDetector
+    det = object.__new__(TextDetector)
+    det.device = "cpu"
+    det.det_algorithm = "DB"
+    det._to_inference_dtype = lambda tensor: tensor
+
+    def fake_det_net(inp: Any) -> dict[str, Any]:
+        assert det_lock.locked()
+        return {"maps": torch.zeros((inp.shape[0], 1, 4, 4))}
+
+    def fake_det_post(preds: dict[str, np.ndarray], *_args: Any) -> list[np.ndarray]:
+        assert not det_lock.locked()
+        return [np.zeros((0, 4, 2), dtype=np.float32) for _ in range(len(preds["maps"]))]
+
+    det.net = fake_det_net
+    monkeypatch.setattr(det, "_postprocess_det_batch", fake_det_post)
+
+    with execution.basic_window_slot(_CUDA, threading.Event(), 1), Image.new("RGB", (100, 100)) as img:
+        assert len(layout.batch_predict_with_geometry([img, img], batch_size=1)) == 2
+        page_img = np.zeros((32, 32, 3), dtype=np.uint8)
+        mfr_out = mfr.batch_predict(
+            [[{"label": "inline_formula", "bbox": [0, 0, 16, 16]}, {"label": "inline_formula", "bbox": [1, 1, 17, 17]}]],
+            [page_img],
+            batch_size=1,
+        )
+        assert [item["latex"] for item in mfr_out[0]] == ["x", "x"]
+        det_items = [(0, np.zeros((3, 4, 4), dtype=np.float32), np.array([4, 4, 1.0, 1.0]), (4, 4, 3))]
+        det_out, _ = det._batch_process_preprocessed(det_items)
+        assert len(det_out) == 1
+    assert not layout_lock.locked() and not formula_lock.locked() and not det_lock.locked()
+
+
+@pytest.mark.torch
+def test_cold_lazy_mfr_model_init_holds_mps_lock_and_warm_batches_narrow_lock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """冷启动惰性加载 mfr_model 必须持有 MPS 执行锁，缓存命中后预处理与后处理保持在锁外。"""
+    from functools import cached_property
+
+    import numpy as np
+    from PIL import Image
+
+    torch = pytest.importorskip("torch")
+    from mineru.backend.analysis.pdf.text import content as text_content
+    from mineru.model.mfr.pp_formulanet.predict_formula import FormulaRecognizer
+
+    state = execution._device_execution("mps")
+    mps_lock = threading.Lock()
+    monkeypatch.setitem(state.models, "mps", mps_lock)
+    monkeypatch.setattr(text_content, "_fill_window_block_content_and_lines", lambda *_args, **_kwargs: [[]])
+
+    init_locked: list[bool] = []
+    pre_locked: list[bool] = []
+    net_locked: list[bool] = []
+    post_locked: list[bool] = []
+
+    class _LazyMfrContext:
+        @cached_property
+        def mfr_model(self) -> FormulaRecognizer:
+            init_locked.append(mps_lock.locked())
+            model = object.__new__(FormulaRecognizer)
+            model.device = torch.device("cpu")
+            model.ocr_inference_dtype = torch.float32
+
+            def fake_decode(*, imgs: list[np.ndarray]) -> list[np.ndarray]:
+                pre_locked.append(mps_lock.locked())
+                return imgs
+
+            def fake_identity(*, imgs: list[np.ndarray]) -> list[np.ndarray]:
+                return imgs
+
+            def fake_to_batch(*, imgs: list[np.ndarray]) -> list[np.ndarray]:
+                return [np.zeros((len(imgs), 1, 16, 16), dtype=np.float32)]
+
+            model.pre_tfs = {
+                "UniMERNetImgDecode": fake_decode,
+                "UniMERNetTestTransform": fake_identity,
+                "LatexImageFormat": fake_identity,
+                "ToBatch": fake_to_batch,
+            }
+
+            def fake_net(batch_data: Any) -> Any:
+                net_locked.append(mps_lock.locked())
+                return torch.zeros((batch_data.shape[0], 2), dtype=torch.int64)
+
+            def fake_post(preds: np.ndarray) -> list[str]:
+                post_locked.append(mps_lock.locked())
+                return ["x" for _ in range(len(preds))]
+
+            model.net = fake_net
+            model.post_op = fake_post
+            return model
+
+    context = _LazyMfrContext()
+    layout_res = [[{"label": "inline_formula", "bbox": [0, 0, 16, 16]}]]
+    with execution.basic_window_slot(_MPS, threading.Event(), 1), Image.new("RGB", (32, 32)) as pil_img:
+        page_img = np.zeros((32, 32, 3), dtype=np.uint8)
+        for _ in range(2):
+            window._process_text_and_formulas(
+                [{"img_pil": pil_img, "scale": 1.0}],
+                [None],
+                [[]],
+                "txt",
+                "medium",
+                context,
+                layout_res,
+                np_images=[page_img],
+            )
+
+    assert init_locked == [True]
+    assert pre_locked == [False, False]
+    assert net_locked == [True, True]
+    assert post_locked == [False, False]
+    assert not mps_lock.locked()
+
+
+@pytest.mark.parametrize("self_locking", [True, False])
+def test_weak_ocr_recovery_respects_det_and_rec_mps_locks(monkeypatch: pytest.MonkeyPatch, self_locking: bool) -> None:
+    """弱 OCR 复核在 MPS 双窗口下按检测器锁能力窄化 det 锁，并始终持 rec 锁识别。"""
+    import numpy as np
+
+    from mineru.backend.analysis.pdf import ocr_recovery
+    from mineru.model.layout.pp_doclayout_v4_base import PP_DOCLAYOUT_V4_LABEL_TO_ID
+
+    state = execution._device_execution("mps")
+    mps_lock = threading.Lock()
+    monkeypatch.setitem(state.models, "mps", mps_lock)
+
+    det_entry_locked: list[bool] = []
+    det_forward_locked: list[bool] = []
+    rec_locked: list[bool] = []
+
+    def _box_points() -> np.ndarray:
+        return np.array([[[22, 22], [44, 22], [44, 34], [22, 34]]], dtype=np.float32)
+
+    class _SelfLockingDetector:
+        _manages_basic_lock = True
+
+        def batch_predict(self, crops: list[np.ndarray], _batch_size: int, **_kwargs: Any) -> list[tuple[np.ndarray, float]]:
+            det_entry_locked.append(mps_lock.locked())
+            with execution.basic_model_lock("det"):
+                det_forward_locked.append(mps_lock.locked())
+            return [(_box_points(), 0.0) for _ in crops]
+
+    class _ExternalLockDetector:
+        def batch_predict(self, crops: list[np.ndarray], _batch_size: int, **_kwargs: Any) -> list[tuple[np.ndarray, float]]:
+            det_entry_locked.append(mps_lock.locked())
+            det_forward_locked.append(mps_lock.locked())
+            return [(_box_points(), 0.0) for _ in crops]
+
+    def recognize(lines: list[np.ndarray], **_kwargs: Any) -> list[list[tuple[str, float]]]:
+        rec_locked.append(mps_lock.locked())
+        return [[("AB", 0.95) for _ in lines]]
+
+    detector = _SelfLockingDetector() if self_locking else _ExternalLockDetector()
+    context = SimpleNamespace(ocr_model=SimpleNamespace(text_detector=detector, ocr=recognize))
+    quad = np.array([[[10.0, 10.0], [60.0, 10.0], [60.0, 40.0], [10.0, 40.0]]], dtype=np.float32)
+    raw = {
+        "candidate_labels": np.array([PP_DOCLAYOUT_V4_LABEL_TO_ID["text"]], dtype=np.int64),
+        "candidate_scores": np.array([0.3], dtype=np.float32),
+        "candidate_quads": quad,
+    }
+    pages: list[list[dict[str, Any]]] = [[]]
+    image = np.full((100, 100, 3), 255, dtype=np.uint8)
+
+    with execution.basic_window_slot(_MPS, threading.Event(), 1):
+        ocr_recovery.recover_weak_ocr_text_blocks(pages, [raw], [image], context)
+
+    assert det_entry_locked == [not self_locking]
+    assert det_forward_locked == [True]
+    assert rec_locked == [True]
+    assert len(pages[0]) == 1 and pages[0][0]["label"] == "text"
+    assert not mps_lock.locked()
+
+
+def test_mixed_orientation_block_crops_holds_mps_rec_lock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """直角旋转页码回取仅在 OCR 识别阶段持有 MPS rec 锁，并释放候选引用。"""
+    import numpy as np
+
+    from mineru.backend.analysis.pdf.block_crops import BlockCrop, MixedOrientationCandidate
+
+    state = execution._device_execution("mps")
+    mps_lock = threading.Lock()
+    monkeypatch.setitem(state.models, "mps", mps_lock)
+
+    rec_locked: list[bool] = []
+
+    def recognize(_batch: list[np.ndarray], **_kwargs: Any) -> list[list[tuple[str, float]]]:
+        rec_locked.append(mps_lock.locked())
+        return [[("?", 0.2), ("12", 0.98)]]
+
+    plan = BlockCrop(np.eye(3, dtype=np.float64), (20, 10), np.full((10, 20, 3), 255, dtype=np.uint8))
+    candidates = [MixedOrientationCandidate(0, (0, 0, 10, 20), np.full((20, 10, 3), 255, dtype=np.uint8), plan)]
+    images_list: list[dict[str, Any]] = [{}]
+    context = SimpleNamespace(ocr_model=SimpleNamespace(ocr=recognize))
+
+    with execution.basic_window_slot(_MPS, threading.Event(), 1):
+        window._apply_mixed_orientation_block_crops(candidates, images_list, context)
+
+    assert rec_locked == [True]
+    assert candidates == []
+    assert images_list[0]["block_crops"][(0, 0, 10, 20)] is plan
+    assert not mps_lock.locked()

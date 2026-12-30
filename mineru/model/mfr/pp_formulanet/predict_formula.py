@@ -1,4 +1,5 @@
 # Copyright (c) Opendatalab. All rights reserved.
+from contextlib import closing
 import json
 import math
 import os
@@ -12,6 +13,9 @@ from loguru import logger
 from tqdm import tqdm
 
 from ..._internal.pytorchocr.base_ocr_v20 import BaseOCRV20
+from ..._internal.pytorchocr.modeling.backbones.pphgnetv2_eval import optimize_pphgnetv2_formula_eval
+from ...ocr.batching import prepare_batches
+from ...runtime.execution import basic_model_lock
 
 from ..plus_m_lite import DRAFT_FILE, LiteVocabulary
 from ..utils import build_mfr_batch_groups
@@ -49,6 +53,8 @@ def _load_lite_weights(path: str) -> dict[str, torch.Tensor]:
 
 
 class FormulaRecognizer(BaseOCRV20):
+    _manages_basic_lock = True
+
     def __init__(
         self,
         weight_dir: str | os.PathLike[str],
@@ -79,6 +85,8 @@ class FormulaRecognizer(BaseOCRV20):
             super(FormulaRecognizer, self).__init__(network_config)
         self.net.load_state_dict(weights, strict=True, assign=True)
         del weights
+        self.net.eval()
+        optimize_pphgnetv2_formula_eval(self.net.backbone)
         self.net.head.draft = FormulaDraft(Path(weight_dir) / DRAFT_FILE)
         self.net.head.use_growing_cache = True
         self.device = torch.device(device) if isinstance(device, str) else device
@@ -112,6 +120,8 @@ class FormulaRecognizer(BaseOCRV20):
             "LatexImageFormat": LatexImageFormat(),
             "ToBatch": ToBatch(),
         }
+        # 提前物化只读灰度表，避免后台预处理线程首次并发初始化 cached_property。
+        _ = self.pre_tfs["UniMERNetTestTransform"]._gray_values
 
         self.post_op = UniMERNetDecode(
             character_list=data["PostProcess"]["character_dict"], original_ids=original_ids
@@ -245,25 +255,33 @@ class FormulaRecognizer(BaseOCRV20):
             tail_group = batch_groups.pop()
             batch_groups[-1].extend(tail_group)
 
-        rec_formula = []
-        with torch.inference_mode():
-            with tqdm(total=len(sorted_images), desc="MFR Predict") as pbar:
-                for batch_group in batch_groups:
-                    # CPU 和设备端均只保留当前批次的归一化输入。
-                    batch_imgs = self.pre_tfs["UniMERNetImgDecode"](
-                        imgs=sorted_images[batch_group[0]:batch_group[-1] + 1]
-                    )
-                    batch_imgs = self.pre_tfs["UniMERNetTestTransform"](imgs=batch_imgs)
-                    batch_imgs = self.pre_tfs["LatexImageFormat"](imgs=batch_imgs)
-                    inp = self.pre_tfs["ToBatch"](imgs=batch_imgs)[0]
-                    del batch_imgs
-                    batch_data = torch.from_numpy(inp).to(
-                        device=self.device, dtype=self.ocr_inference_dtype
-                    )
-                    batch_preds = self.net(batch_data).cpu().numpy()
-                    rec_formula += self.post_op(batch_preds)
-                    del inp, batch_data, batch_preds
+        def prepare(batch_group: list[int]) -> np.ndarray:
+            """在 CPU 线程完成去白边、缩放和归一化，仅保留当前预取批输入。"""
+            batch_imgs = self.pre_tfs["UniMERNetImgDecode"](
+                imgs=sorted_images[batch_group[0] : batch_group[-1] + 1]
+            )
+            batch_imgs = self.pre_tfs["UniMERNetTestTransform"](imgs=batch_imgs)
+            batch_imgs = self.pre_tfs["LatexImageFormat"](imgs=batch_imgs)
+            return self.pre_tfs["ToBatch"](imgs=batch_imgs)[0]
+
+        prefetch = torch.device(self.device).type in {"cuda", "mps"} and len(batch_groups) >= 2
+        raw_preds: list[np.ndarray] = []
+        with torch.inference_mode(), tqdm(total=len(sorted_images), desc="MFR Predict") as pbar:
+            with closing(prepare_batches(batch_groups, prepare, prefetch=prefetch)) as prepared:
+                for batch_group, inp in zip(batch_groups, prepared, strict=True):
+                    with basic_model_lock("formula"):
+                        batch_data = torch.from_numpy(inp).to(
+                            device=self.device, dtype=self.ocr_inference_dtype
+                        )
+                        raw_preds.append(self.net(batch_data).cpu().numpy())
+                        del batch_data
+                    del inp
                     pbar.update(len(batch_group))
+
+        rec_formula: list[str] = []
+        for batch_preds in raw_preds:
+            rec_formula += self.post_op(batch_preds)
+        del raw_preds
 
         unsorted_results = [""] * len(rec_formula)
         for new_idx, latex in enumerate(rec_formula):

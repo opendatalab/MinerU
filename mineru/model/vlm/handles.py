@@ -73,6 +73,11 @@ class RuntimeHandle:
         return self._probe_engine is not None or self._aio_probe_engine is not None
 
     @property
+    def supports_concurrent_requests(self) -> bool:
+        """无串行锁的多槽位后端允许在同窗口内并发重叠主推理与行内识别。"""
+        return self.execution_lock is None and self.backend in {"llama-cpp-engine", "lmdeploy-engine"}
+
+    @property
     def owners(self) -> set[RuntimeOwner]:
         """向缓存暴露唯一状态中的宿主集合。"""
         return self.lifecycle.owners

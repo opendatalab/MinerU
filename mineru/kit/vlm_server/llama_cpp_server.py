@@ -23,6 +23,7 @@ from ...model.runtime.llama_device import DEFAULT_GPU_THREADS, LlamaSelection, d
 DEFAULT_PORT = "30000"
 DEFAULT_N_GPU_LAYERS = 99
 DEFAULT_N_PARALLEL = 4
+DEFAULT_DARWIN_N_PARALLEL = 12
 # 日志级别不注入：保持 llama-server 自身默认（INFO），否则启动横幅里的
 # 监听地址/端口等关键信息会被 WARN 阈值压掉。
 # 与 mineru_llama_cpp.engine._VALID_UNICODE_GRAMMAR 同款：作为服务端默认 grammar，
@@ -64,6 +65,7 @@ THREAD_FLAGS = ("-t", "--threads")
 ROUTER_SOURCE_FLAGS = ("--models-dir", "--models-preset")
 ROUTER_SOURCE_ENV = ("LLAMA_ARG_MODELS_DIR", "LLAMA_ARG_MODELS_PRESET")
 KV_UNIFIED_FLAGS = ("-kvu", "--kv-unified", "-no-kvu", "--no-kv-unified")
+KV_UNIFIED_PER_SLOT_FLAGS = ("--kv-unified-per-slot",)
 SPECIAL_FLAGS = ("-sp", "--special")
 # 值为凭据的旗标，启动横幅打印前脱敏；--api-key-file 等是路径不是凭据，不脱敏。
 SECRET_VALUE_FLAGS = ("--api-key", "-hft", "--hf-token")
@@ -281,16 +283,48 @@ def _apply_device_policy(args: list[str], selection: LlamaSelection) -> None:
             args.append("--mmproj-offload")
 
 
+def _is_explicit_cpu(args: list[str]) -> bool:
+    """判断用户是否通过 CLI 或环境变量将主模型显式固定为纯 CPU。"""
+    layers = _flag_value(args, "--n-gpu-layers", "-ngl", "--gpu-layers") or os.environ.get("LLAMA_ARG_N_GPU_LAYERS")
+    devices = _flag_value(args, "--device", "-dev") or os.environ.get("LLAMA_ARG_DEVICE")
+    return layers == "0" or devices == "none" or os.environ.get("MINERU_LLAMA_CPP_BACKEND") == "cpu"
+
+
+def _last_kv_unified_flag(args: list[str]) -> bool | None:
+    """按 llama.cpp 后出现优先规则解析 CLI 上的 kv-unified 开关。"""
+    choice: bool | None = None
+    for arg in args:
+        if arg in {"-kvu", "--kv-unified"}:
+            choice = True
+        elif arg in {"-no-kvu", "--no-kv-unified"}:
+            choice = False
+    return choice
+
+
+def _use_darwin_unified_kv(args: list[str], selection: LlamaSelection) -> bool:
+    """macOS Metal GPU 默认启用 unified KV 与单槽上限，避免硬分区浪费显存与带宽。"""
+    if sys.platform != "darwin" or selection.device == "cpu" or _is_explicit_cpu(args):
+        return False
+    cli_choice = _last_kv_unified_flag(args)
+    if cli_choice is not None:
+        return cli_choice
+    kv_env = os.environ.get("LLAMA_ARG_KV_UNIFIED")
+    if kv_env and kv_env not in _LLAMA_TRUTHY_ENV_VALUES:
+        return False
+    return True
+
+
 def _apply_thread_policy(args: list[str], selection: LlamaSelection) -> None:
     """仅补 GPU 主模型的生成线程数，批处理默认继承；用户 CLI/env 优先。"""
     if _has_arg(args, *THREAD_FLAGS) or _has_env("LLAMA_ARG_THREADS"):
+        return
+    if _is_explicit_cpu(args):
         return
     threads = default_llama_threads(selection)
     if selection.reason == "explicit_projector":
         # _apply_device_policy 已把 CPU 主模型的各种显式选择规范化为 ngl=0。
         # CPU 主模型 + GPU 投影仍保留主模型的自动线程数。
-        if _flag_value(args, "--n-gpu-layers", "-ngl", "--gpu-layers") != "0":
-            threads = DEFAULT_GPU_THREADS
+        threads = DEFAULT_GPU_THREADS
     if threads is not None:
         args.extend(["--threads", str(threads)])
 
@@ -365,15 +399,23 @@ def main() -> None:
     selection = _device_policy(args)
     _apply_device_policy(args, selection)
     _apply_thread_policy(args, selection)
+    use_unified_kv = _use_darwin_unified_kv(args, selection)
     user_defined_parallel = _has_arg(args, *PARALLEL_FLAGS) or _has_env("LLAMA_ARG_N_PARALLEL")
     user_defined_ctx = _has_arg(args, "-c", "--ctx-size") or _has_env("LLAMA_ARG_CTX_SIZE")
+    user_defined_kv_unified = _has_arg(args, *KV_UNIFIED_FLAGS) or _has_env("LLAMA_ARG_KV_UNIFIED")
+    user_defined_kv_per_slot = _has_arg(args, *KV_UNIFIED_PER_SLOT_FLAGS) or _has_env("LLAMA_ARG_KV_UNIFIED_PER_SLOT")
+    n_ctx_train = _read_gguf_context_length(model_path) if model_path is not None else 0
+    # macOS Metal unified KV 仅在未手工限定总上下文且可确立单槽上限（读到训练上下文或用户显式指定）
+    # 时放开 12 槽，避免共享 KV 池未按 n_parallel × per_slot 扩容而出现超卖。
+    darwin_high_parallel = use_unified_kv and not user_defined_ctx and (n_ctx_train > 0 or user_defined_kv_per_slot)
+    default_parallel = DEFAULT_DARWIN_N_PARALLEL if darwin_high_parallel else DEFAULT_N_PARALLEL
     if not user_defined_parallel:
         # 硬分区并发默认只在能保证每 slot 容量时注入：官方模型对与用户 -m 文件
         # 都会做训练上下文 ×N 换算；非文件来源（-hf/--model-url/-dr/router/env）
         # 读不到 GGUF，--ctx-size 0（默认）只装一份训练上下文，硬分区会把每
         # slot 砍成 1/N——此时不注入，保持 server 默认单 slot 全量上下文。
         if model_path is not None:
-            args.extend(["--parallel", str(DEFAULT_N_PARALLEL)])
+            args.extend(["--parallel", str(default_parallel)])
     if not _has_arg(args, "-ngl", "--gpu-layers", "--n-gpu-layers") and not _has_env("LLAMA_ARG_N_GPU_LAYERS"):
         args.extend(["--n-gpu-layers", str(DEFAULT_N_GPU_LAYERS)])
     # mmproj_use_gpu = (n_gpu_layers > 0)：纯 CPU（ngl=0）时 mmproj 也不上 GPU；
@@ -386,21 +428,22 @@ def main() -> None:
             mmproj_use_gpu = True
         if not mmproj_use_gpu:
             args.append("--no-mmproj-offload")
-    # EngineCore 用 kv_unified=false 的硬分区 KV（每 slot 私有 n_ctx_seq，互不侵占，
-    # 见 engine_core.cpp 的注释）；llama-server 默认 unified=enabled，需显式关闭，
-    # 并同步关闭 idle-slot RAM 缓存（EngineCore 的 cache_idle_slots=false / cache_ram_mib=0）。
-    if not _has_arg(args, *KV_UNIFIED_FLAGS) and not _has_env("LLAMA_ARG_KV_UNIFIED"):
-        args.append("--no-kv-unified")
+    # Linux/Windows 对齐 EngineCore 的 kv_unified=false 硬分区；macOS Metal 启用
+    # --kv-unified 配合 --kv-unified-per-slot（不压低 --ctx-size，由 server 按 n_parallel × per_slot 分配完整共享池）。
+    if not user_defined_kv_unified:
+        args.append("--kv-unified" if use_unified_kv else "--no-kv-unified")
     if not _has_arg(args, "--cache-ram", "-cram") and not _has_env("LLAMA_ARG_CACHE_RAM"):
         args.extend(["--cache-ram", "0"])
 
-    # 总上下文 = n_ctx_seq(默认 0 → 训练上下文，读 GGUF) × n_parallel，复刻
-    # EngineCore 的 params_.n_ctx = n_ctx_seq * n_parallel；server 的 --ctx-size
-    # 是总量且默认 0 只含一份训练上下文，分区后每 slot 会缩水成 1/N。
-    # 用户自定义并发或上下文任一项时不再换算，容量交由用户决定。
-    if model_path is not None and not user_defined_ctx and not user_defined_parallel:
-        n_ctx_train = _read_gguf_context_length(model_path)
-        if n_ctx_train > 0:
+    # 用户自定义并发或上下文任一项时不再换算，容量交由用户决定：
+    # - macOS unified KV：仅注入 --kv-unified-per-slot <n_ctx_train>，不传 --ctx-size，
+    #   由 llama-server 自动将共享池扩容至 n_parallel × n_ctx_train，保证并发长表绝不超卖。
+    # - 其余平台硬分区 KV：显式传 --ctx-size <n_ctx_train × DEFAULT_N_PARALLEL>。
+    if model_path is not None and not user_defined_ctx and not user_defined_parallel and n_ctx_train > 0:
+        if use_unified_kv:
+            if not user_defined_kv_per_slot:
+                args.extend(["--kv-unified-per-slot", str(n_ctx_train)])
+        else:
             args.extend(["--ctx-size", str(n_ctx_train * DEFAULT_N_PARALLEL)])
 
     _exec_server(args, selection)

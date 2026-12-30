@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 
+from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -159,13 +160,29 @@ def _collect_ocr_det_crops(
             y1 = min(img_height, int(res["bbox"][3] * img_height))
             if x1 <= x0 or y1 <= y0:
                 continue
-            _set_temp_pixel_bbox(res, [x0, y0, x1, y1])
-            try:
-                new_image, useful_list = crop_img(res, np_image, crop_paste_x=50, crop_paste_y=50)
-            finally:
-                _restore_normalized_bbox(res)
+            if (
+                isinstance(np_image, np.ndarray)
+                and np_image.dtype == np.uint8
+                and np_image.ndim == 3
+                and np_image.shape[2] == 3
+            ):
+                # 一步分配带白边的 BGR 裁片，避免 crop_img 与 rgb_to_bgr 两次整图拷贝。
+                paste_x, paste_y = 50, 50
+                crop_w = x1 - x0
+                crop_h = y1 - y0
+                new_w = crop_w + paste_x * 2
+                new_h = crop_h + paste_y * 2
+                bgr_image = np.full((new_h, new_w, 3), 255, dtype=np_image.dtype)
+                bgr_image[paste_y : paste_y + crop_h, paste_x : paste_x + crop_w] = np_image[y0:y1, x0:x1, 2::-1]
+                useful_list = [paste_x, paste_y, x0, y0, x1, y1, new_w, new_h]
+            else:
+                _set_temp_pixel_bbox(res, [x0, y0, x1, y1])
+                try:
+                    new_image, useful_list = crop_img(res, np_image, crop_paste_x=50, crop_paste_y=50)
+                finally:
+                    _restore_normalized_bbox(res)
+                bgr_image = rgb_to_bgr(new_image)  # type: ignore
             adjusted_mfdetrec_res = get_adjusted_mfdetrec_res(page_mfd_res, useful_list)
-            bgr_image = rgb_to_bgr(new_image)  # type: ignore
             plan = block_crops[i].get((x0, y0, x1, y1)) if block_crops else None
             inverse = None
             if plan is not None:
@@ -173,7 +190,7 @@ def _collect_ocr_det_crops(
                     bgr_image, adjusted_mfdetrec_res, plan, useful_list[0]
                 )
             else:
-                bgr_image = mask_formula_regions_for_ocr_det(bgr_image, adjusted_mfdetrec_res)
+                bgr_image = mask_formula_regions_for_ocr_det(bgr_image, adjusted_mfdetrec_res, in_place=True)
             crops.append(
                 _OcrDetCrop(
                     bgr_image=bgr_image,
@@ -314,8 +331,14 @@ def _ocr_det(
         if rescore_empty:
             recovered_boxes = {i: None for i, crop in enumerate(crops) if crop.is_text and not crop.adjusted_mfdetrec_res}
         # 正文和行内图片遮罩复核共用检测与识别模型，只在实际推理期间互斥。
-        with basic_model_lock("det"):
-            batch_results = local_model_context.ocr_model.text_detector.batch_predict(
+        detector = local_model_context.ocr_model.text_detector
+        det_lock = (
+            nullcontext()
+            if getattr(type(detector), "_manages_basic_lock", False) is True
+            else basic_model_lock("det")
+        )
+        with det_lock:
+            batch_results = detector.batch_predict(
                 batch_images,
                 det_batch_size,
                 tqdm_enable=True,
@@ -471,26 +494,27 @@ def _apply_seal_ocr(
     if not seal_tasks:
         return
 
-    seal_model = local_model_context.seal_model
-    for block_item, seal_crop_bgr in tqdm(
-        seal_tasks,
-        total=len(seal_tasks),
-        desc="OCR-seal",
-    ):
-        seal_ocr_results = seal_model.ocr(seal_crop_bgr)
-        seal_ocr_result = seal_ocr_results[0] if seal_ocr_results else []
+    with basic_model_lock("seal"):
+        seal_model = local_model_context.seal_model
+        for block_item, seal_crop_bgr in tqdm(
+            seal_tasks,
+            total=len(seal_tasks),
+            desc="OCR-seal",
+        ):
+            seal_ocr_results = seal_model.ocr(seal_crop_bgr)
+            seal_ocr_result = seal_ocr_results[0] if seal_ocr_results else []
 
-        seal_texts = []
-        for seal_item in seal_ocr_result or []:
-            if not isinstance(seal_item, (list, tuple)) or len(seal_item) != 2:
-                continue
-            rec_result = seal_item[1]
-            if not isinstance(rec_result, (list, tuple)) or not rec_result:
-                continue
-            seal_text = _normalize_medium_content(rec_result[0])
-            if seal_text:
-                seal_texts.append(seal_text)
+            seal_texts = []
+            for seal_item in seal_ocr_result or []:
+                if not isinstance(seal_item, (list, tuple)) or len(seal_item) != 2:
+                    continue
+                rec_result = seal_item[1]
+                if not isinstance(rec_result, (list, tuple)) or not rec_result:
+                    continue
+                seal_text = _normalize_medium_content(rec_result[0])
+                if seal_text:
+                    seal_texts.append(seal_text)
 
-        seal_content = "\n".join(seal_texts)
-        if seal_content:
-            block_item["content"] = seal_content
+            seal_content = "\n".join(seal_texts)
+            if seal_content:
+                block_item["content"] = seal_content
