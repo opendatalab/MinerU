@@ -2,6 +2,16 @@
 
 本文档记录 MinerU 项目的版本更新历史、主要能力演进和重要兼容性变动。
 
+## 4.5.8
+
+- **混合方向扫描件。** 横放的表格转正后，MinerU 会回到原图核对疑似被转歪的页码，减少将正向页码 `089` 误读为 `680` 的情况。[#6003](https://github.com/opendatalab/MinerU/issues/6003)
+- **PDF 表格。** 利用表格线、行底色和文字位置找回漏检的表格，修复部分表格被拆成两段或末行落在表格外的问题。
+- **正文和标题。** 减少相邻段落或分栏交界处的重复文字。扫描件解析时，利用 OCR 复核容易漏掉的正文和小标题。
+
+使用 WebUI 时，请将 `mineru` 和 `mineru-webui` 一起升级到 4.5.8。
+
+[完整变更](https://github.com/opendatalab/MinerU/compare/mineru-4.5.7-released...mineru-4.5.8-released)
+
 ## 4.5.7
 
 现在可以直接将现代 WPS Office 文档、Apple iWork 单文件和 LaTeX 源码转成 Markdown 和结构化数据，无需先转成 PDF。

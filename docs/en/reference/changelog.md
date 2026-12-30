@@ -2,6 +2,16 @@
 
 This document records the release history of MinerU, including major capability changes, compatibility updates, and notable fixes.
 
+## 4.5.8
+
+- **Scans with mixed orientations.** After rotating a sideways table upright, MinerU checks page numbers that may have turned sideways against the original scan. This helps prevent an upright `089` from being read as `680`. [#6003](https://github.com/opendatalab/MinerU/issues/6003)
+- **PDF tables.** MinerU uses ruling lines, row shading and text positions to recover missed tables, reconnect split sections and bring detached rows back into the table.
+- **Text and headings.** Reduced duplicate text where adjacent paragraphs or columns overlap. On scans, MinerU uses OCR to check for missed paragraphs and subheadings.
+
+If you use the WebUI, upgrade both `mineru` and `mineru-webui` to 4.5.8.
+
+[Full changes](https://github.com/opendatalab/MinerU/compare/mineru-4.5.7-released...mineru-4.5.8-released)
+
 ## 4.5.7
 
 Convert modern WPS Office documents, single-file Apple iWork documents and LaTeX source directly to Markdown and structured data without first creating a PDF.
