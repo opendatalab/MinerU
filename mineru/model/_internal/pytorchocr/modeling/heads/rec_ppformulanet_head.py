@@ -1203,7 +1203,7 @@ class PPFormulaNet_Head(UniMERNetHead):
         if sequence is not None:
             from .formula_draft import DraftDecodeSegment
 
-            segment = DraftDecodeSegment(self, projected, tokens, cache, start, end, sequence)
+            segment = DraftDecodeSegment(self, projected, tokens, cache, start, end, sequence, dynamic_kv=not use_graph)
             if use_graph:
                 with cuda_graph_capture_slot() as allowed:
                     if allowed:
@@ -1224,19 +1224,21 @@ class PPFormulaNet_Head(UniMERNetHead):
             else:
                 graph.replay()
             if n == self.max_seq_len:
-                tokens[:, n].masked_fill_(segment.finished[:, 0] > n, self.eos_token_id)
+                segment.tokens[:, n].masked_fill_(segment.finished[:, 0] > n, self.eos_token_id)
                 segment.finished.clamp_max_(n)
             elif n >= _TAIL_INTERVAL and n % _REPEAT_WINDOW == 0:
-                history = tokens[:, max(1, n + 1 - REPEAT_HISTORY) : n + 1]
+                history = segment.tokens[:, max(1, n + 1 - REPEAT_HISTORY) : n + 1]
                 repeated = _repeating_rows(history, self.eos_token_id, self.pad_token_id)
                 if repeated:
-                    tokens[repeated, n] = self.eos_token_id
+                    segment.tokens[repeated, n] = self.eos_token_id
                     segment.finished[repeated, 0] = n
             if sequence is not None or n in (1, 2, 4) or n % 8 == 0 or n == end:
-                last = int(segment.finished.max().item())
+                segment.sync_to_parent()
+                last = int(segment.all_finished.max().item())
                 if last <= n:
                     return last, (), None
-        active = (segment.finished[:, 0] > end).nonzero().flatten()
+        segment.sync_to_parent()
+        active = (segment.all_finished[:, 0] > end).nonzero().flatten()
         return end, segment.prefix(), active
 
     def _decode_segment(

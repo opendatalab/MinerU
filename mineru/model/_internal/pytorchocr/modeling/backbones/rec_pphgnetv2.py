@@ -1606,7 +1606,12 @@ class PPHGNetV2_B6_Formula(nn.Module):
         num_channels = pixel_values.shape[1]
         if num_channels == 1:
             pixel_values = torch.repeat_interleave(pixel_values, repeats=3, dim=1)
-        pphgnet_b6_output = self.pphgnet_b6(pixel_values)
+        if not self.training and pixel_values.device.type == "mps":
+            from .pphgnetv2_eval import run_mps_bucketed
+
+            pphgnet_b6_output = run_mps_bucketed(self.pphgnet_b6, pixel_values)
+        else:
+            pphgnet_b6_output = self.pphgnet_b6(pixel_values)
         b, c, h, w = pphgnet_b6_output.shape
         pphgnet_b6_output = pphgnet_b6_output.reshape([b, c, h * w]).permute(
             0, 2, 1

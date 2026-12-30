@@ -40,7 +40,7 @@ class _StaticCache(GrowingLayerCache):
 
 
 class StaticDecodeSegment(ABC):
-    """固定当前段的批次和缓存地址，缩批仍交给原生成循环。"""
+    """固定当前段的批次和缓存地址，非录图路径可按块扩容并收缩活跃行。"""
 
     width = 1
     padding = 0
@@ -53,6 +53,9 @@ class StaticDecodeSegment(ABC):
         cache: Sequence[GrowingLayerCache],
         start: int,
         end: int,
+        *,
+        dynamic_kv: bool = False,
+        initial_capacity: int | None = None,
     ) -> None:
         """首段计算一次交叉注意力投影，续写时直接沿用筛选后的 KV。"""
         self.head = head
@@ -65,15 +68,36 @@ class StaticDecodeSegment(ABC):
         self.start = start
         self.end = end
         self.layers = []
-        capacity = (end if not start else head.max_seq_len) + self.padding
+        full_capacity = (end if not start else head.max_seq_len) + self.padding
+        self._full_capacity = full_capacity
+        self._dynamic_kv = dynamic_kv
+        if dynamic_kv:
+            base_cap = initial_capacity if initial_capacity is not None else 64
+            if start:
+                capacity = min(full_capacity, max(base_cap, ((start + self.width + 63) // 64) * 64))
+            else:
+                capacity = min(full_capacity, max(self.width, base_cap))
+        else:
+            capacity = full_capacity
+        self._kv_cap = capacity
+        self._max_pos_bound = start
+        self._full_buffers: list[tuple[torch.Tensor, torch.Tensor]] | None = [] if (dynamic_kv and start) else None
         self.mask = projected.new_full((1 if self.width == 1 else batch, 1, self.width, capacity), -torch.inf)
         self.mask[..., :start].zero_()
         for layer, prior in zip(head.decoder.model.decoder.layers, cache, strict=True):
             if start:
-                key, value = prior.buffers
+                full_key, full_value = prior.buffers
                 # select_rows 的尾部由 empty 分配，即使掩码为负无穷也不能让 NaN 进入注意力。
-                key[:, :, start:].zero_()
-                value[:, :, start:].zero_()
+                if dynamic_kv:
+                    full_key[:, :, start:capacity].zero_()
+                    full_value[:, :, start:capacity].zero_()
+                    assert self._full_buffers is not None
+                    self._full_buffers.append((full_key, full_value))
+                    key, value = full_key[:, :, :capacity], full_value[:, :, :capacity]
+                else:
+                    full_key[:, :, start:].zero_()
+                    full_value[:, :, start:].zero_()
+                    key, value = full_key, full_value
                 cross_k, cross_v = prior[2:]
             else:
                 shape = (*prior[0].shape[:2], capacity, prior[0].shape[-1])
@@ -82,6 +106,39 @@ class StaticDecodeSegment(ABC):
                 cross_k = attn._shape(attn.k_proj(projected), -1, len(tokens))
                 cross_v = attn._shape(attn.v_proj(projected), -1, len(tokens))
             self.layers.append(_StaticCache((key, value, cross_k, cross_v), self.indices))
+
+    def grow_kv_cache(self, needed: int) -> None:
+        """非录图路径按块扩展自注意力 KV 容量，减少短公式的无效带宽读取。"""
+        if needed <= self._kv_cap or self._kv_cap >= self._full_capacity:
+            return
+        new_cap = min(self._full_capacity, max(self._kv_cap * 2, ((needed + 63) // 64) * 64))
+        old_cap = self._kv_cap
+        for index, layer_cache in enumerate(self.layers):
+            ck, cv = layer_cache[2:]
+            if self._full_buffers is not None:
+                fk, fv = self._full_buffers[index]
+                fk[:, :, old_cap:new_cap].zero_()
+                fv[:, :, old_cap:new_cap].zero_()
+                key, value = fk[:, :, :new_cap], fv[:, :, :new_cap]
+            else:
+                old_k, old_v = layer_cache[:2]
+                shape = (*old_k.shape[:2], new_cap, old_k.shape[-1])
+                key, value = old_k.new_zeros(shape), old_v.new_zeros(shape)
+                key[:, :, :old_cap].copy_(old_k)
+                value[:, :, :old_cap].copy_(old_v)
+            self.layers[index] = _StaticCache((key, value, ck, cv), self.indices)
+        new_mask = self.mask.new_full((*self.mask.shape[:-1], new_cap), -torch.inf)
+        new_mask[..., :old_cap].copy_(self.mask)
+        self.mask = new_mask
+        self._kv_cap = new_cap
+
+    @property
+    def all_finished(self) -> torch.Tensor:
+        """返回与原批行号对齐的完成轮次向量。"""
+        return self.finished
+
+    def sync_to_parent(self) -> None:
+        """单步路径直接原地更新，无需额外同步。"""
 
     @abstractmethod
     def step(self) -> None:
@@ -120,6 +177,11 @@ class StaticDecodeSegment(ABC):
 
     def prefix(self) -> list[GrowingLayerCache]:
         """向原有缩批逻辑仅暴露有效前缀，保留续写缓冲的所有权。"""
+        if self._full_buffers is not None:
+            return [
+                GrowingLayerCache((fk[:, :, : self.end], fv[:, :, : self.end], ck, cv), (fk, fv))
+                for (fk, fv), (_, _, ck, cv) in zip(self._full_buffers, self.layers, strict=True)
+            ]
         return [GrowingLayerCache((k[:, :, : self.end], v[:, :, : self.end], ck, cv), (k, v)) for k, v, ck, cv in self.layers]
 
 

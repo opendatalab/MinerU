@@ -13,6 +13,7 @@ from loguru import logger
 from tqdm import tqdm
 
 from ..._internal.pytorchocr.base_ocr_v20 import BaseOCRV20
+from ..._internal.pytorchocr.modeling.backbones.pphgnetv2_eval import optimize_pphgnetv2_formula_eval
 from ...ocr.batching import prepare_batches
 from ...runtime.execution import basic_model_lock
 
@@ -84,6 +85,8 @@ class FormulaRecognizer(BaseOCRV20):
             super(FormulaRecognizer, self).__init__(network_config)
         self.net.load_state_dict(weights, strict=True, assign=True)
         del weights
+        self.net.eval()
+        optimize_pphgnetv2_formula_eval(self.net.backbone)
         self.net.head.draft = FormulaDraft(Path(weight_dir) / DRAFT_FILE)
         self.net.head.use_growing_cache = True
         self.device = torch.device(device) if isinstance(device, str) else device
@@ -117,6 +120,8 @@ class FormulaRecognizer(BaseOCRV20):
             "LatexImageFormat": LatexImageFormat(),
             "ToBatch": ToBatch(),
         }
+        # 提前物化只读灰度表，避免后台预处理线程首次并发初始化 cached_property。
+        _ = self.pre_tfs["UniMERNetTestTransform"]._gray_values
 
         self.post_op = UniMERNetDecode(
             character_list=data["PostProcess"]["character_dict"], original_ids=original_ids
@@ -264,8 +269,8 @@ class FormulaRecognizer(BaseOCRV20):
             # 提前物化灰度查找表，避免预取线程首次访问 cached_property 产生竞态。
             _ = test_transform._gray_values
 
-        prefetch = torch.device(self.device).type in {"cuda", "mps"}
-        rec_formula = []
+        prefetch = torch.device(self.device).type in {"cuda", "mps"} and len(batch_groups) >= 2
+        raw_preds: list[np.ndarray] = []
         with torch.inference_mode(), tqdm(total=len(sorted_images), desc="MFR Predict") as pbar:
             with closing(prepare_batches(batch_groups, prepare, prefetch=prefetch)) as prepared:
                 for batch_group, inp in zip(batch_groups, prepared, strict=True):
@@ -273,11 +278,15 @@ class FormulaRecognizer(BaseOCRV20):
                         batch_data = torch.from_numpy(inp).to(
                             device=self.device, dtype=self.ocr_inference_dtype
                         )
-                        batch_preds = self.net(batch_data).cpu().numpy()
+                        raw_preds.append(self.net(batch_data).cpu().numpy())
                         del batch_data
-                    rec_formula += self.post_op(batch_preds)
-                    del inp, batch_preds
+                    del inp
                     pbar.update(len(batch_group))
+
+        rec_formula: list[str] = []
+        for batch_preds in raw_preds:
+            rec_formula += self.post_op(batch_preds)
+        del raw_preds
 
         unsorted_results = [""] * len(rec_formula)
         for new_idx, latex in enumerate(rec_formula):
