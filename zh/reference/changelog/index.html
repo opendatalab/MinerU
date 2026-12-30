@@ -1388,6 +1388,17 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#458" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        4.5.8
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#457" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2578,6 +2589,17 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#458" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        4.5.8
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#457" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3741,6 +3763,14 @@
 
 <div><h1 id="_1">更新日志<a class="headerlink" href="#_1" title="Permanent link">¶</a></h1>
 <p>本文档记录 MinerU 项目的版本更新历史、主要能力演进和重要兼容性变动。</p>
+<h2 id="458">4.5.8<a class="headerlink" href="#458" title="Permanent link">¶</a></h2>
+<ul>
+<li><strong>混合方向扫描件。</strong> 横放的表格转正后，MinerU 会回到原图核对疑似被转歪的页码，减少将正向页码 <code>089</code> 误读为 <code>680</code> 的情况。<a href="https://github.com/opendatalab/MinerU/issues/6003">#6003</a></li>
+<li><strong>PDF 表格。</strong> 利用表格线、行底色和文字位置找回漏检的表格，修复部分表格被拆成两段或末行落在表格外的问题。</li>
+<li><strong>正文和标题。</strong> 减少相邻段落或分栏交界处的重复文字。扫描件解析时，利用 OCR 复核容易漏掉的正文和小标题。</li>
+</ul>
+<p>使用 WebUI 时，请将 <code>mineru</code> 和 <code>mineru-webui</code> 一起升级到 4.5.8。</p>
+<p><a href="https://github.com/opendatalab/MinerU/compare/mineru-4.5.7-released...mineru-4.5.8-released">完整变更</a></p>
 <h2 id="457">4.5.7<a class="headerlink" href="#457" title="Permanent link">¶</a></h2>
 <p>现在可以直接将现代 WPS Office 文档、Apple iWork 单文件和 LaTeX 源码转成 Markdown 和结构化数据，无需先转成 PDF。</p>
 <ul>
@@ -4699,7 +4729,7 @@ pip<span class="w"> </span>install<span class="w"> </span>-U<span class="w"> </s
       
     
   
-  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 88968, "forks": 7190, "version": "mineru-4.5.6-released", "updated_at": "2026-12-29T17:09:07Z"}</script>
+  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 89294, "forks": 7206, "version": "mineru-4.5.7-released", "updated_at": "2026-12-30T12:29:04Z"}</script>
   <script src="../../../javascripts/repo-stats.js" defer></script>
 
   </body>

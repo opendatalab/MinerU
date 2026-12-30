@@ -1388,6 +1388,17 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#458" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        4.5.8
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#457" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2578,6 +2589,17 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#458" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        4.5.8
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#457" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3741,6 +3763,14 @@
 
 <div><h1 id="changelog">Changelog<a class="headerlink" href="#changelog" title="Permanent link">¶</a></h1>
 <p>This document records the release history of MinerU, including major capability changes, compatibility updates, and notable fixes.</p>
+<h2 id="458">4.5.8<a class="headerlink" href="#458" title="Permanent link">¶</a></h2>
+<ul>
+<li><strong>Scans with mixed orientations.</strong> After rotating a sideways table upright, MinerU checks page numbers that may have turned sideways against the original scan. This helps prevent an upright <code>089</code> from being read as <code>680</code>. <a href="https://github.com/opendatalab/MinerU/issues/6003">#6003</a></li>
+<li><strong>PDF tables.</strong> MinerU uses ruling lines, row shading and text positions to recover missed tables, reconnect split sections and bring detached rows back into the table.</li>
+<li><strong>Text and headings.</strong> Reduced duplicate text where adjacent paragraphs or columns overlap. On scans, MinerU uses OCR to check for missed paragraphs and subheadings.</li>
+</ul>
+<p>If you use the WebUI, upgrade both <code>mineru</code> and <code>mineru-webui</code> to 4.5.8.</p>
+<p><a href="https://github.com/opendatalab/MinerU/compare/mineru-4.5.7-released...mineru-4.5.8-released">Full changes</a></p>
 <h2 id="457">4.5.7<a class="headerlink" href="#457" title="Permanent link">¶</a></h2>
 <p>Convert modern WPS Office documents, single-file Apple iWork documents and LaTeX source directly to Markdown and structured data without first creating a PDF.</p>
 <ul>
@@ -4687,7 +4717,7 @@ pip<span class="w"> </span>install<span class="w"> </span>-U<span class="w"> </s
       
     
   
-  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 88968, "forks": 7190, "version": "mineru-4.5.6-released", "updated_at": "2026-12-29T17:09:07Z"}</script>
+  <script id="__repo_stats" type="application/json">{"repository": "opendatalab/MinerU", "stars": 89294, "forks": 7206, "version": "mineru-4.5.7-released", "updated_at": "2026-12-30T12:29:04Z"}</script>
   <script src="../../javascripts/repo-stats.js" defer></script>
 
   </body>
