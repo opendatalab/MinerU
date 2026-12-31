@@ -164,6 +164,15 @@ def _build_pdf_analysis_result(
     from .text.inline_images import INLINE_IMAGE_GROUP
 
     assert state.document is not None
+    # 表单值不在页面内容流中，各档位都看不到；规范化前按 widget 位置补回。
+    # 矫正页的坐标系已改变，跳过以免把值插到错误位置。
+    from .form_fields import append_pdf_form_field_blocks
+
+    append_pdf_form_field_blocks(
+        state.document.bytes,
+        model_list,
+        skip_pages=set(rectified_pages or {}),
+    )
     # 规范化会删除 angle 并过滤无效块，先按对象保存裁图方向，再按最终索引登记。
     angles = {id(block): block.get("angle", 0) for page in model_list for block in page}
     _normalize_pdf_model_list(model_list)

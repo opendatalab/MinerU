@@ -52,6 +52,7 @@ dependencies = [
     "httpx",
     "pillow>=13.0.0",
     "pypdfium2>=5.13.0,<6",
+    "pypdf>=5.6.0,<7.3",
     "PyYAML>=6.0.1,<7",
     "packaging",
     "modelscope>=1.39.1",
@@ -111,7 +112,7 @@ full = [
     "qwen-vl-utils>=0.0.14,<1 ; sys_platform == 'win32'",
 ]
 webui = [
-    "mineru-webui==4.5.8",
+    "mineru-webui==4.5.6",
 ]
 all = [
     "mineru[full,webui]",
