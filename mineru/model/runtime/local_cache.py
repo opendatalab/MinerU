@@ -97,8 +97,14 @@ def get_local_model(cache: dict[object, LocalModelResource], key: object, factor
         discarded.clear()
 
 
-def release_local_owner(cache: dict[object, LocalModelResource], owner: RuntimeOwner) -> None:
-    """撤销应用租约并递归释放无其它持有者的模型，垃圾回收不持有初始化锁。"""
+def has_local_owner(cache: dict[object, LocalModelResource], owner: RuntimeOwner) -> bool:
+    """检查应用当前是否持有本地模型缓存租约，不触发任何加载或回收。"""
+    with LOCAL_MODEL_CACHE_LOCK:
+        return any(owner in resource.owners for resource in cache.values())
+
+
+def release_local_owner(cache: dict[object, LocalModelResource], owner: RuntimeOwner) -> bool:
+    """撤销应用租约并递归释放无其它持有者的模型，返回是否实际释放了模型实例。"""
     owner.close()
     discarded: list[object] = []
     with LOCAL_MODEL_CACHE_LOCK:
@@ -108,6 +114,8 @@ def release_local_owner(cache: dict[object, LocalModelResource], owner: RuntimeO
     if discarded:
         discarded.clear()
         gc.collect()
+        return True
+    return False
 
 
 __all__ = [
@@ -115,6 +123,7 @@ __all__ = [
     "LocalModelResource",
     "current_local_resource",
     "get_local_model",
+    "has_local_owner",
     "local_resource_scope",
     "release_local_owner",
 ]

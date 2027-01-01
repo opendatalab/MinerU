@@ -13,7 +13,7 @@ from ...utils.logger import configure_global_log_level
 from ...utils.server import run_server
 from ...utils.stdio import configure_standard_streams
 from ...utils.update_check import cli_update_check
-from ...parser.execution_limits import DEFAULT_TASK_TIMEOUT_SECONDS
+from ...parser.execution_limits import DEFAULT_TASK_TIMEOUT_SECONDS, MODEL_IDLE_TIMEOUT_ENV
 from ..commands._base import RuntimeCommand
 from ..errors import exit_with_message
 from .app import create_app
@@ -45,6 +45,13 @@ def router_cmd(
         envvar="MINERU_API_RETENTION_SECONDS",
         help=t("Terminal retention seconds (default 86400; 0 disables collection)"),
     ),
+    model_idle_timeout: int | None = typer.Option(
+        None,
+        "--model-idle-timeout",
+        min=0,
+        envvar=MODEL_IDLE_TIMEOUT_ENV,
+        help=t("Idle seconds before unloading cached models (default 0; 0 disables unloading)"),
+    ),
     preload_models: bool = typer.Option(False, "--preload-models", help=t("Preload models in managed workers")),
     admin_api_key: str | None = typer.Option(
         None,
@@ -73,6 +80,7 @@ def router_cmd(
             worker_concurrency=worker_concurrency,
             preload_models=preload_models,
             retention_seconds=retention_seconds,
+            model_idle_timeout_seconds=model_idle_timeout,
             admin_api_key=admin_api_key,
             task_timeout_seconds=task_timeout,
         )

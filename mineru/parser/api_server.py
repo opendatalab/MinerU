@@ -71,7 +71,15 @@ from .page_range import (
     format_page_range as _compact_page_numbers,
 )
 from .process_control import ManagedProcessControlWatcher
-from .execution_limits import DEFAULT_TASK_TIMEOUT_SECONDS, ExecutionLease, ExecutionReporter, validate_timeout
+from .execution_limits import (
+    DEFAULT_MODEL_IDLE_TIMEOUT_SECONDS,
+    DEFAULT_TASK_TIMEOUT_SECONDS,
+    MODEL_IDLE_TIMEOUT_ENV,
+    ExecutionLease,
+    ExecutionReporter,
+    resolve_model_idle_timeout_seconds,
+    validate_timeout,
+)
 from .server_tiers import model_tier_for_server_tiers, parse_server_tier, resolve_server_tiers
 from .url_source import UrlSourceTransport
 from .tier import (
@@ -802,6 +810,7 @@ class ExecutionStore:
         self, concurrency: int = 1, retention_seconds: int = 86400, *,
         task_timeout_seconds: float = DEFAULT_TASK_TIMEOUT_SECONDS,
         execution_reporter: ExecutionReporter | None = None,
+        model_idle_timeout_seconds: float = DEFAULT_MODEL_IDLE_TIMEOUT_SECONDS,
     ) -> None:
         """初始化本应用执行状态、准备限流与解析信号量。"""
         self.retention_seconds = retention_seconds
@@ -819,9 +828,90 @@ class ExecutionStore:
         self.runtime_owner = RuntimeOwner()
         self.task_timeout_seconds = validate_timeout(task_timeout_seconds, "task_timeout_seconds")
         self.execution_reporter = execution_reporter
+        self.model_idle_timeout_seconds = resolve_model_idle_timeout_seconds(model_idle_timeout_seconds)
+        self._last_activity = time.monotonic()
+        self._idle_state_changed = asyncio.Event()
+        self._runtime_maintenance_lock = asyncio.Lock()
+        self._idle_unload_task: asyncio.Task[None] | None = None
         self._execution_leases: dict[str, ExecutionLease] = {}
         self._deadline_task: asyncio.Task[None] | None = None
         self._timeout_error: ErrorDetail | None = None
+
+    def mark_activity(self) -> None:
+        """记录最近一次任务或模型预加载活动，并唤醒空闲卸载监控重新计算期限。"""
+        self._last_activity = time.monotonic()
+        self._idle_state_changed.set()
+
+    async def _wait_for_idle_unload(self) -> None:
+        """等待正在进行的空闲卸载收尾，避免新任务与旧权重在显存中重叠。"""
+        while self._idle_unload_task is not None:
+            unload_task = self._idle_unload_task
+            await asyncio.shield(unload_task)
+
+    async def _unload_idle_models(self) -> None:
+        """在确认空闲且无健康探测并发时轮换应用租约，并异步释放旧模型缓存。"""
+        unload_task: asyncio.Task[None] | None = None
+        async with self._runtime_maintenance_lock:
+            if (
+                self._closing
+                or self._tasks
+                or self._idle_unload_task is not None
+                or self.runtime_owner.engine_error is not None
+            ):
+                return
+            if time.monotonic() - self._last_activity < self.model_idle_timeout_seconds:
+                return
+            from ..model.runtime.ownership import has_runtime_owner_models, release_runtime_owner
+
+            if not has_runtime_owner_models(self.runtime_owner):
+                return
+            old_owner = self.runtime_owner
+            self.runtime_owner = RuntimeOwner()
+
+            async def _release() -> None:
+                """在锁外释放旧租约模型；记录卸载结果但不因回收异常终止服务。"""
+                try:
+                    released = await run_sync(release_runtime_owner, old_owner)
+                    if released:
+                        logger.info(
+                            "Unloaded idle cached models after %gs of inactivity",
+                            self.model_idle_timeout_seconds,
+                        )
+                except Exception:
+                    logger.exception("Failed to unload idle cached models")
+                finally:
+                    self._idle_unload_task = None
+
+            unload_task = asyncio.create_task(_release(), name="mineru-model-idle-release")
+            self._idle_unload_task = unload_task
+        if unload_task is not None:
+            await asyncio.shield(unload_task)
+
+    async def watch_idle_unload(self) -> None:
+        """事件驱动地监控空闲时长，达到阈值后自动卸载当前应用的缓存模型。"""
+        timeout = self.model_idle_timeout_seconds
+        if timeout <= 0:
+            return
+        from ..model.runtime.ownership import has_runtime_owner_models
+
+        while not self._closing:
+            self._idle_state_changed.clear()
+            if (
+                self._tasks
+                or self._idle_unload_task is not None
+                or self.runtime_owner.engine_error is not None
+                or not has_runtime_owner_models(self.runtime_owner)
+            ):
+                await self._idle_state_changed.wait()
+                continue
+            remaining = (self._last_activity + timeout) - time.monotonic()
+            if remaining > 0:
+                try:
+                    await asyncio.wait_for(self._idle_state_changed.wait(), timeout=remaining)
+                except asyncio.TimeoutError:
+                    pass
+                continue
+            await self._unload_idle_models()
 
     def _begin_execution(self, rec: _ExecutionRecord) -> None:
         """取得解析名额后计时；排队、上传及模型预加载不消耗执行预算。"""
@@ -908,6 +998,7 @@ class ExecutionStore:
         if self._closing:
             raise_api_error(503, code="server_shutting_down", message="Server is shutting down")
         self._completion_events[rec.id] = asyncio.Event()
+        self.mark_activity()
 
         async def run_owned() -> None:
             """准备输入不占解析名额，等待解析时仍限制准备任务数以控制内存。"""
@@ -926,6 +1017,8 @@ class ExecutionStore:
                 else:
                     await self._semaphore.acquire()
                     acquired = True
+                if rec.status == "pending" and not self._closing:
+                    await self._wait_for_idle_unload()
                 if rec.status == "pending" and not self._closing:
                     self._begin_execution(rec)
                     await operation()
@@ -959,6 +1052,7 @@ class ExecutionStore:
                         rec.status = "failed"
             _discard_unfinished_output(rec)
             self._record_usage(rec)
+            self.mark_activity()
             self._completion_events[rec.id].set()
 
         task = asyncio.create_task(run_owned(), name=f"mineru-job-{rec.id}")
@@ -979,6 +1073,7 @@ class ExecutionStore:
     async def shutdown(self) -> None:
         """停止接单并等待所有任务清理，再释放应用持有的推理运行时。"""
         self._closing = True
+        self._idle_state_changed.set()
         if self._deadline_task is not None:
             self._deadline_task.cancel()
         tasks = list(self._tasks.items())
@@ -994,6 +1089,9 @@ class ExecutionStore:
                 await asyncio.gather(self._deadline_task, return_exceptions=True)
             await drain_future(asyncio.gather(*(task for _, task in tasks), return_exceptions=True))
         finally:
+            unload_task = self._idle_unload_task
+            if unload_task is not None:
+                await drain_future(asyncio.gather(unload_task, return_exceptions=True))
             from ..model.runtime.ownership import release_runtime_owner
 
             await run_sync(release_runtime_owner, self.runtime_owner)
@@ -1016,6 +1114,7 @@ class ExecutionStore:
         )
         self._executions[execution_id] = rec
         self._jobs_created += 1
+        self.mark_activity()
         return rec
 
     def collect_expired(self) -> None:
@@ -1857,24 +1956,25 @@ def _probe_initialized_engines(owner: RuntimeOwner) -> None:
 
 async def _refresh_engine_health(store: ExecutionStore) -> bool:
     """刷新一次健康并返回是否仍可继续探测；未加载 VLM 时不创建工作线程。"""
-    owner = store.runtime_owner
-    try:
-        if owner.has_engine_health_probe:
-            await run_sync(_probe_initialized_engines, owner)
-    except EngineNotReadyError:
-        owner.set_engine_unavailable(_ENGINE_HEALTH_MONITOR, None)
-    except Exception as exc:
-        if is_fatal_engine_error(exc):
-            store.fail_engine(str(exc))
+    async with store._runtime_maintenance_lock:
+        owner = store.runtime_owner
+        try:
+            if owner.has_engine_health_probe:
+                await run_sync(_probe_initialized_engines, owner)
+        except EngineNotReadyError:
+            owner.set_engine_unavailable(_ENGINE_HEALTH_MONITOR, None)
+        except Exception as exc:
+            if is_fatal_engine_error(exc):
+                store.fail_engine(str(exc))
+                return False
+            logger.exception("Runtime health monitoring failed")
+            owner.set_engine_unavailable(_ENGINE_HEALTH_MONITOR, str(exc) or type(exc).__name__)
+        else:
+            owner.set_engine_unavailable(_ENGINE_HEALTH_MONITOR, None)
+        if owner.engine_error is not None:
+            store.fail_engine(owner.engine_error)
             return False
-        logger.exception("Runtime health monitoring failed")
-        owner.set_engine_unavailable(_ENGINE_HEALTH_MONITOR, str(exc) or type(exc).__name__)
-    else:
-        owner.set_engine_unavailable(_ENGINE_HEALTH_MONITOR, None)
-    if owner.engine_error is not None:
-        store.fail_engine(owner.engine_error)
-        return False
-    return True
+        return True
 
 
 async def _monitor_engine_health(store: ExecutionStore) -> None:
@@ -1917,6 +2017,7 @@ def create_app(
     retention_seconds: int | None = None,
     task_timeout_seconds: float = DEFAULT_TASK_TIMEOUT_SECONDS,
     execution_reporter: ExecutionReporter | None = None,
+    model_idle_timeout_seconds: float | None = None,
 ) -> FastAPI:
     """Create a FastAPI application implementing the MinerU v1 REST API.
 
@@ -1956,6 +2057,7 @@ def create_app(
     """
     task_timeout_seconds = validate_timeout(task_timeout_seconds, "task_timeout_seconds")
     retention_seconds = resolve_retention_seconds(retention_seconds)
+    resolved_model_idle_timeout_seconds = resolve_model_idle_timeout_seconds(model_idle_timeout_seconds)
     vlm_config = (vlm_config if vlm_config is not None else get_config().model.vlm).model_copy(deep=True)
     server_tiers = resolve_server_tiers(tiers, vlm_config=vlm_config)
     model_tier = model_tier_for_server_tiers(server_tiers)
@@ -1995,6 +2097,7 @@ def create_app(
         application.state.task_store.start()
         collection_task: asyncio.Task[None] | None = None
         engine_health_task: asyncio.Task[None] | None = None
+        idle_unload_task: asyncio.Task[None] | None = None
 
         async def collect_loop() -> None:
             """每五分钟扫描，先清理终态元数据，再释放无引用文件。"""
@@ -2005,11 +2108,11 @@ def create_app(
 
         if retention_seconds:
             collection_task = asyncio.create_task(collect_loop(), name="mineru-api-retention")
-        token = runtime_owner.set(execution_store.runtime_owner)
         try:
             file_store.collect_expired()
             if _preload_tier is not None:
                 logger.info("Initializing VLM client and local models for startup tier %s", _preload_tier)
+                token = runtime_owner.set(execution_store.runtime_owner)
                 try:
                     preload_result = await run_sync(
                         _preload_server_models,
@@ -2031,12 +2134,21 @@ def create_app(
                         _preload_tier,
                         preload_result.engine,
                     )
+                finally:
+                    runtime_owner.reset(token)
+                execution_store.mark_activity()
             # 预加载后先发布真实健康状态，不能在首次后台探测完成前短暂宣称可用。
             if await _refresh_engine_health(execution_store):
                 engine_health_task = asyncio.create_task(_monitor_engine_health(execution_store), name="mineru-engine-health")
+            if execution_store.model_idle_timeout_seconds > 0:
+                idle_unload_task = asyncio.create_task(
+                    execution_store.watch_idle_unload(), name="mineru-model-idle-unload"
+                )
             yield
         finally:
-            runtime_owner.reset(token)
+            if idle_unload_task is not None:
+                idle_unload_task.cancel()
+                await drain_future(asyncio.gather(idle_unload_task, return_exceptions=True))
             if engine_health_task is not None:
                 engine_health_task.cancel()
                 await drain_future(asyncio.gather(engine_health_task, return_exceptions=True))
@@ -2126,6 +2238,7 @@ def create_app(
     ExecutionStore(
         concurrency=concurrency, retention_seconds=retention_seconds,
         task_timeout_seconds=task_timeout_seconds, execution_reporter=execution_reporter,
+        model_idle_timeout_seconds=resolved_model_idle_timeout_seconds,
     ).install(application.state)
     application.add_middleware(GZipMiddleware, minimum_size=1000)
 
@@ -2284,6 +2397,13 @@ class _OptionalDirectoryPath(click.ParamType):
 @click.option("--task-timeout", default=DEFAULT_TASK_TIMEOUT_SECONDS, type=click.IntRange(min=1),
               help="Maximum execution seconds per file, excluding queue time (default: 3600).")
 @click.option(
+    "--model-idle-timeout",
+    default=None,
+    type=click.IntRange(min=0),
+    envvar=MODEL_IDLE_TIMEOUT_ENV,
+    help="Idle seconds before unloading cached models (default 0; 0 disables unloading).",
+)
+@click.option(
     "--max-url-bytes",
     default=_MAX_URL_BYTES_DEFAULT,
     type=int,
@@ -2339,6 +2459,7 @@ def main(
     log_level: str | None,
     retention_seconds: int | None = None,
     task_timeout: int = DEFAULT_TASK_TIMEOUT_SECONDS,
+    model_idle_timeout: int | None = None,
 ) -> None:
     """合并显式 VLM 参数后启动 MinerU v1 REST API 服务，不修改全局配置。"""
     configure_standard_streams()
@@ -2390,6 +2511,7 @@ def main(
             retention_seconds=retention_seconds,
             task_timeout_seconds=task_timeout,
             execution_reporter=control_watcher,
+            model_idle_timeout_seconds=model_idle_timeout,
         )
     except ParseServerStartupError as exc:
         if control_watcher is not None:

@@ -468,7 +468,12 @@ class ModelSingleton:
         if unavailable is not None:
             raise unavailable
 
-    def release_owner(self, owner: RuntimeOwner) -> None:
+    def has_owner(self, owner: RuntimeOwner) -> bool:
+        """检查应用当前是否持有已缓存的 VLM 运行时租约。"""
+        with self._lock:
+            return any(owner in predictor.owners for predictor in self._models.values())
+
+    def release_owner(self, owner: RuntimeOwner) -> bool:
         """排空该应用文档后撤销全部后端租约，保留其它应用和独立解析持有的实例。"""
         owner.close()
         with self._lock:
@@ -478,6 +483,7 @@ class ModelSingleton:
                 if not predictor.owners and not predictor.pinned:
                     closing.append(self._detach(key, predictor))
         self._close_detached(closing)
+        return bool(closing)
 
     def shutdown(self) -> None:
         """等待已开始的初始化收尾，撤销缓存后在锁外排空运行时。"""

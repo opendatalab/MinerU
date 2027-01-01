@@ -25,7 +25,12 @@ from ...parser.process_control import ManagedProcessControl
 from ...parser.managed_temp import create_managed_temp_dir
 from ...parser.process_tree import process_group_options, stop_process_tree
 from ...parser.windows_process_job import WindowsProcessJob, create_process_job
-from ...parser.execution_limits import DEFAULT_TASK_TIMEOUT_SECONDS, validate_timeout
+from ...parser.execution_limits import (
+    DEFAULT_TASK_TIMEOUT_SECONDS,
+    MODEL_IDLE_TIMEOUT_ENV,
+    resolve_model_idle_timeout_seconds,
+    validate_timeout,
+)
 from ...tasks.contracts import ErrorDetail
 from ...tasks.errors import ApiServerError
 from ...types import SERVER_STARTUP_TIERS, TIERS, ServerStartupTier, Tier
@@ -196,6 +201,7 @@ class RouterSettings:
     worker_concurrency: int = 1
     preload_models: bool = False
     retention_seconds: int | None = None
+    model_idle_timeout_seconds: int | None = None
     worker_refresh_interval_seconds: float = DEFAULT_WORKER_REFRESH_INTERVAL_SECONDS
     admin_api_key: str | None = field(default=None, repr=False)
     task_timeout_seconds: float = DEFAULT_TASK_TIMEOUT_SECONDS
@@ -207,6 +213,10 @@ class RouterSettings:
     def __post_init__(self) -> None:
         """校验 worker tier、并发数和刷新间隔。"""
         object.__setattr__(self, "retention_seconds", resolve_retention_seconds(self.retention_seconds))
+        resolved_idle_timeout = resolve_model_idle_timeout_seconds(self.model_idle_timeout_seconds)
+        if not resolved_idle_timeout.is_integer():
+            raise ValueError("model_idle_timeout_seconds must be a non-negative integer")
+        object.__setattr__(self, "model_idle_timeout_seconds", int(resolved_idle_timeout))
         object.__setattr__(self, "upstream_urls", tuple(dict.fromkeys(normalize_base_url(url) for url in self.upstream_urls)))
         object.__setattr__(self, "admin_api_key", (self.admin_api_key or "").strip() or None)
         if self.worker_tier not in SERVER_STARTUP_TIERS:
@@ -249,6 +259,7 @@ class RouterSettings:
     def apply_to_env(self) -> None:
         """把 Router 配置写入 reload 子进程可读取的环境变量。"""
         os.environ["MINERU_API_RETENTION_SECONDS"] = str(self.retention_seconds)
+        os.environ[MODEL_IDLE_TIMEOUT_ENV] = str(self.model_idle_timeout_seconds)
         os.environ["MINERU_ROUTER_UPSTREAM_URLS_JSON"] = json.dumps(list(self.upstream_urls))
         os.environ["MINERU_ROUTER_LOCAL_GPUS"] = self.local_gpus
         os.environ["MINERU_ROUTER_WORKER_HOST"] = self.worker_host
@@ -302,6 +313,8 @@ class ManagedLocalWorker:
             str(int(self.settings.task_timeout_seconds)),
             "--retention-seconds",
             str(self.settings.retention_seconds),
+            "--model-idle-timeout",
+            str(self.settings.model_idle_timeout_seconds),
             "--log-level",
             "warning",
             *(["--preload-models"] if self.settings.preload_models else []),
