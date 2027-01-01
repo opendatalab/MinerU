@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import builtins
 import importlib
+import os
 import sys
 from collections.abc import Iterator
 from importlib.metadata import PackageNotFoundError
@@ -279,3 +280,64 @@ def test_api_preload_retains_health_failure_without_engine_death(
         assert app.state.execution_store.runtime_owner.engine_error is None
     local_models.assert_not_called()
     initialize.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("device", "initial_method", "expected_method"),
+    [
+        ("npu", None, "spawn"),
+        ("npu:0", None, "spawn"),
+        ("npu", "fork", "fork"),
+        ("cuda", None, None),
+        ("cpu", None, None),
+    ],
+)
+def test_configure_vllm_runtime_env_sets_spawn_only_for_npu(
+    monkeypatch: pytest.MonkeyPatch,
+    device: str,
+    initial_method: str | None,
+    expected_method: str | None,
+) -> None:
+    """NPU 默认补齐 VLLM_WORKER_MULTIPROC_METHOD=spawn，并保留用户显式覆盖与非 NPU 行为。"""
+    monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
+    if initial_method is None:
+        monkeypatch.delenv("VLLM_WORKER_MULTIPROC_METHOD", raising=False)
+    else:
+        monkeypatch.setenv("VLLM_WORKER_MULTIPROC_METHOD", initial_method)
+
+    engine_utils.configure_vllm_runtime_env(device=device)
+
+    assert os.getenv("OMP_NUM_THREADS") == "1"
+    assert os.getenv("VLLM_WORKER_MULTIPROC_METHOD") == expected_method
+
+
+def test_standalone_server_configures_npu_spawn_before_vllm_import(
+    monkeypatch: pytest.MonkeyPatch,
+    dependency_versions: dict[str, str],
+    tmp_path: Path,
+    standalone_server: ModuleType,
+) -> None:
+    """独立 vLLM 服务在 NPU 模式下必须在导入 vllm 前完成 spawn 与线程环境配置。"""
+    vllm_server = standalone_server
+    dependency_versions.update(vllm="0.30.0", transformers="5.22.0")
+    observed_env: dict[str, str | None] = {}
+
+    def entrypoint() -> None:
+        observed_env["OMP_NUM_THREADS"] = os.getenv("OMP_NUM_THREADS")
+        observed_env["VLLM_WORKER_MULTIPROC_METHOD"] = os.getenv("VLLM_WORKER_MULTIPROC_METHOD")
+
+    for name in ("vllm", "vllm.entrypoints", "vllm.entrypoints.cli", "vllm.entrypoints.cli.main"):
+        monkeypatch.setitem(sys.modules, name, ModuleType(name))
+    monkeypatch.setattr(sys.modules["vllm.entrypoints.cli.main"], "main", entrypoint, raising=False)
+    monkeypatch.setattr(engine_utils, "get_device", lambda: "npu:0")
+    monkeypatch.setattr(type(vllm_server.MINERU_2_5_PRO_2605_1_2B), "ensure", MagicMock(return_value=tmp_path))
+    monkeypatch.setattr(vllm_server, "enable_custom_logits_processors", lambda: False)
+    monkeypatch.setattr(vllm_server, "set_default_gpu_memory_utilization", lambda: 0.8)
+    monkeypatch.delenv("MINERU_VLLM_DEVICE", raising=False)
+    monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
+    monkeypatch.delenv("VLLM_WORKER_MULTIPROC_METHOD", raising=False)
+    monkeypatch.setattr(sys, "argv", ["mineru-openai-server", "--host", "127.0.0.1"])
+
+    vllm_server.main()
+
+    assert observed_env == {"OMP_NUM_THREADS": "1", "VLLM_WORKER_MULTIPROC_METHOD": "spawn"}

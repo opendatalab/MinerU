@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import sys
 import threading
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
@@ -340,6 +342,7 @@ def test_real_model_factory_constructs_async_llm_on_owner_loop(
     modules["vllm.config"].CompilationConfig = EngineArgs
     modules["vllm.engine.arg_utils"].AsyncEngineArgs = EngineArgs
     modules["vllm.v1.engine.async_llm"].AsyncLLM = Engine
+    monkeypatch.delitem(sys.modules, "mineru.model.vlm.vllm_formula", raising=False)
     for name, module in modules.items():
         monkeypatch.setitem(sys.modules, name, module)
     monkeypatch.setattr(runtime.ModelSingleton, "_models", {})
@@ -483,3 +486,67 @@ def test_ordinary_runtime_error_does_not_latch(native_runtime: AsyncVlmPredictor
     with pytest.raises(ValueError):
         asyncio.run(native_runtime._acall(invalid))
     assert native_runtime.batch_two_step_extract([1]) == [1]
+
+
+def test_native_async_runtime_configures_npu_spawn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """嵌入式 vllm-async-engine 在 NPU 上初始化引擎前自动设置 spawn。"""
+    from mineru.model.vlm import runtime
+
+    observed: dict[str, str | None] = {}
+
+    class EngineArgs:
+        """仅记录实例化参数。"""
+
+        def __init__(self, **kwargs: object) -> None:
+            self.options = kwargs
+
+    class Engine:
+        """记录引擎创建时的进程环境变量。"""
+
+        @classmethod
+        def from_engine_args(cls, args: EngineArgs) -> Any:
+            observed["VLLM_WORKER_MULTIPROC_METHOD"] = os.getenv("VLLM_WORKER_MULTIPROC_METHOD")
+            observed["OMP_NUM_THREADS"] = os.getenv("OMP_NUM_THREADS")
+            return cls()
+
+        def shutdown(self) -> None:
+            """无状态关闭桩。"""
+
+    modules = {
+        name: ModuleType(name)
+        for name in [
+            "vllm",
+            "vllm.config",
+            "vllm.engine",
+            "vllm.engine.arg_utils",
+            "vllm.v1",
+            "vllm.v1.engine",
+            "vllm.v1.engine.async_llm",
+        ]
+    }
+    modules["vllm.config"].CompilationConfig = EngineArgs
+    modules["vllm.engine.arg_utils"].AsyncEngineArgs = EngineArgs
+    modules["vllm.v1.engine.async_llm"].AsyncLLM = Engine
+    monkeypatch.delitem(sys.modules, "mineru.model.vlm.vllm_formula", raising=False)
+    for name, module in modules.items():
+        monkeypatch.setitem(sys.modules, name, module)
+    monkeypatch.setattr(runtime, "ensure_vllm_transformers_compatibility", lambda: None)
+    monkeypatch.setattr(runtime.ModelSingleton, "_models", {})
+    monkeypatch.setattr(runtime, "get_device", lambda: "npu")
+    monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
+    monkeypatch.delenv("VLLM_WORKER_MULTIPROC_METHOD", raising=False)
+    monkeypatch.setattr(runtime, "mod_kwargs_by_device_type", lambda kwargs, **options: kwargs)
+    monkeypatch.setattr(runtime, "enable_custom_logits_processors", lambda: False)
+    monkeypatch.setattr(runtime, "set_default_gpu_memory_utilization", lambda: 0.8)
+    monkeypatch.setattr(runtime, "MinerUClient", lambda **kwargs: _AsyncClient())
+
+    manager = runtime.ModelSingleton()
+    try:
+        predictor = manager.get_model("vllm-async-engine", "/mock/model", None)
+        assert predictor.batch_two_step_extract([1]) == [1]
+    finally:
+        manager.shutdown()
+
+    assert observed == {"VLLM_WORKER_MULTIPROC_METHOD": "spawn", "OMP_NUM_THREADS": "1"}

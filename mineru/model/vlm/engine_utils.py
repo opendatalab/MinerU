@@ -289,3 +289,15 @@ def _apply_engine_config(kwargs: dict[str, Any], config: dict[str, Any], vllm_mo
             _add_engine_kwarg_if_missing(kwargs, "compilation_config", compilation_config)
         else:
             _add_engine_kwarg_if_missing(kwargs, key, value)
+
+
+def configure_vllm_runtime_env(device: str | None = None) -> None:
+    """在导入和启动 vLLM 前按设备设置必要的进程环境变量。"""
+    if os.getenv("OMP_NUM_THREADS") is None:
+        os.environ["OMP_NUM_THREADS"] = "1"
+
+    resolved_device = get_device() if device is None else device
+    device_family = resolved_device.strip().lower().partition(":")[0]
+    if device_family == "npu" and os.getenv("VLLM_WORKER_MULTIPROC_METHOD") is None:
+        # NPU 设备探测/初始化后使用 fork 会导致 vLLM EngineCore 子进程失败，默认切换为 spawn。
+        os.environ["VLLM_WORKER_MULTIPROC_METHOD"] = "spawn"

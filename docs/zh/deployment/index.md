@@ -44,7 +44,7 @@
 
 2. **选择运行环境**
 
-    原生文档可直接使用基础包。部署模型推理时，按目标设备选择[扩展模块](../quick_start/extension_modules.md)或 [NVIDIA Docker 镜像](../quick_start/docker_deployment.md)。多 GPU 设备分配见 [GPU 与引擎参数](../usage/advanced_cli_parameters.md)。
+    原生文档可直接使用基础包。部署模型推理时，按目标设备选择[扩展模块](../quick_start/extension_modules.md)、[NVIDIA Docker 镜像](../quick_start/docker_deployment.md)或[昇腾 NPU 部署指南](ascend.md)。多 GPU 设备分配见 [GPU 与引擎参数](../usage/advanced_cli_parameters.md)。
 
 3. **准备模型**
 

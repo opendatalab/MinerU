@@ -114,6 +114,7 @@ nav:
       - Extension Modules: quick_start/extension_modules.md
       - Models and Configuration: usage/model_source.md
       - Docker Deployment: quick_start/docker_deployment.md
+      - Ascend NPU Deployment: deployment/ascend.md
       - Router Deployment: deployment/router.md
       - GPU and Engine Parameters: usage/advanced_cli_parameters.md
   - Reference:
@@ -152,6 +153,7 @@ plugins:
             Quick Start: 快速入门
             Extension Modules: 扩展模块安装
             Docker Deployment: Docker 部署
+            Ascend NPU Deployment: 昇腾 NPU 部署
             Deployment: 部署与运维
             Router Deployment: Router 部署
             Usage: 使用指南

@@ -2,6 +2,9 @@
 
 以下 12 个平台保留已有适配方案，**仅适用于 MinerU <4**。主线 4.0 的依赖、模型和命令变更不自动扩展这些平台的兼容范围。
 
+!!! tip "MinerU 4.x 华为昇腾 NPU 部署"
+    如需在 Ascend 910B 或 Ascend 950PR 上部署 MinerU 4.x，请参阅[昇腾 NPU 部署指南](../deployment/ascend.md)。
+
 9 个专用 Dockerfile 的 MinerU 依赖为原 extras 与 `>=3.4.0,<4`。例如：
 
 ```bash

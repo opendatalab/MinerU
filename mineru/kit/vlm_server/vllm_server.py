@@ -1,8 +1,8 @@
 # Copyright (c) Opendatalab. All rights reserved.
-import os
 import sys
 
 from ...model.vlm.engine_utils import (
+    configure_vllm_runtime_env,
     enable_custom_logits_processors,
     ensure_vllm_transformers_compatibility,
     mod_kwargs_by_device_type,
@@ -17,6 +17,8 @@ def main() -> None:
         ensure_vllm_transformers_compatibility()
     except RuntimeError:
         raise SystemExit(1) from None
+
+    configure_vllm_runtime_env()
 
     from vllm.entrypoints.cli.main import main as vllm_main
 
@@ -66,9 +68,6 @@ def main() -> None:
 
     # 重构参数，将模型路径作为位置参数
     sys.argv = [sys.argv[0]] + ["serve", model_path] + args
-
-    if os.getenv("OMP_NUM_THREADS") is None:
-        os.environ["OMP_NUM_THREADS"] = "1"
 
     # 启动vllm服务器
     print(f"start vllm server: {sys.argv}")
