@@ -3,16 +3,34 @@
 from __future__ import annotations
 
 import math
+import os
 from dataclasses import dataclass
 from typing import Protocol
 
 DEFAULT_TASK_TIMEOUT_SECONDS = 3600
+DEFAULT_MODEL_IDLE_TIMEOUT_SECONDS = 0
+MODEL_IDLE_TIMEOUT_ENV = "MINERU_MODEL_IDLE_TIMEOUT_SECONDS"
 
 
 def validate_timeout(value: float, name: str) -> float:
     """拒绝布尔值、非有限值和非正数，Python 调用允许精确到小数秒。"""
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
         raise ValueError(f"{name} must be a finite positive number")
+    return float(value)
+
+
+def resolve_model_idle_timeout_seconds(value: float | None = None) -> float:
+    """显式参数优先于环境变量；零禁用空闲自动卸载，负数和非有限值立即报错。"""
+    if value is None:
+        raw = os.environ.get(MODEL_IDLE_TIMEOUT_ENV)
+        if raw is None:
+            return float(DEFAULT_MODEL_IDLE_TIMEOUT_SECONDS)
+        try:
+            value = float(raw)
+        except ValueError as exc:
+            raise ValueError(f"{MODEL_IDLE_TIMEOUT_ENV} must be a finite non-negative number") from exc
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+        raise ValueError("model_idle_timeout_seconds must be a finite non-negative number")
     return float(value)
 
 
@@ -41,4 +59,12 @@ class ExecutionReporter(Protocol):
         ...
 
 
-__all__ = ["DEFAULT_TASK_TIMEOUT_SECONDS", "ExecutionLease", "ExecutionReporter", "validate_timeout"]
+__all__ = [
+    "DEFAULT_MODEL_IDLE_TIMEOUT_SECONDS",
+    "DEFAULT_TASK_TIMEOUT_SECONDS",
+    "ExecutionLease",
+    "ExecutionReporter",
+    "MODEL_IDLE_TIMEOUT_ENV",
+    "resolve_model_idle_timeout_seconds",
+    "validate_timeout",
+]

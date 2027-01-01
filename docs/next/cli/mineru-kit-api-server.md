@@ -133,6 +133,11 @@ OCR 模式通过每次 `POST /v1/tasks` 请求的 `ocr_mode` 设置，可选 `au
 `--task-timeout` 控制每个文件的实际执行期限，默认 `3600` 秒，必须为正整数；Python 工厂对应 `task_timeout_seconds`。计时从取得执行名额开始，包含解析和产物打包，不包含上传、排队、下载及启动预加载。
 超时后任务进入失败终态、服务拒绝继续接单；独立 API 不自行杀死宿主，由部署方重建。Router 托管模式另有父进程监督，即使 API 事件循环或取消清理挂起，也能回收整个 worker 并恢复。
 
+### 空闲自动卸载模型
+
+`--model-idle-timeout`（对应环境变量 `MINERU_MODEL_IDLE_TIMEOUT_SECONDS`、Python 工厂参数 `model_idle_timeout_seconds`）控制无在途任务时自动卸载缓存模型的空闲时长，默认 `0`（禁用）。
+设为正数后，服务在完成最后一笔任务（或启动预加载）且持续空闲满该秒数时，会自动释放该应用持有的本地小模型与 VLM 运行时并回收可用设备缓存；若启用了 `MINERU_MALLOC_TRIM`，还会一并尝试归还 Linux 空闲堆页。卸载期间服务保持健康；新请求到达时会等待正在进行的卸载收尾，再按需懒加载模型继续解析。
+
 ### 服务日志级别
 
 `mineru-kit api-server`、`mineru-api` 和 `python -m mineru.parser.api_server` 均支持 `--log-level`，

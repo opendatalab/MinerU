@@ -4,7 +4,7 @@ import click
 import typer
 
 from ...parser import api_server as parser_api_server
-from ...parser.execution_limits import DEFAULT_TASK_TIMEOUT_SECONDS
+from ...parser.execution_limits import DEFAULT_TASK_TIMEOUT_SECONDS, MODEL_IDLE_TIMEOUT_ENV
 from ...utils.i18n import t
 from ...utils.logger import configure_global_log_level
 from ...utils.stdio import configure_standard_streams
@@ -28,6 +28,13 @@ def api_server_cmd(
     concurrency: int = typer.Option(1, "--concurrency", help=t("Maximum concurrent parse jobs")),
     task_timeout: int = typer.Option(
         DEFAULT_TASK_TIMEOUT_SECONDS, "--task-timeout", min=1, help=t("Maximum execution seconds per file")
+    ),
+    model_idle_timeout: int | None = typer.Option(
+        None,
+        "--model-idle-timeout",
+        min=0,
+        envvar=MODEL_IDLE_TIMEOUT_ENV,
+        help=t("Idle seconds before unloading cached models (default 0; 0 disables unloading)"),
     ),
     url_timeout: int = typer.Option(60, "--url-timeout", help=t("Timeout for URL source downloads")),
     allow_http_source: bool = typer.Option(False, "--allow-http-source", help=t("Allow URL sources to use plain HTTP")),
@@ -81,6 +88,7 @@ def api_server_cmd(
                 str(concurrency),
                 "--task-timeout",
                 str(task_timeout),
+                *(["--model-idle-timeout", str(model_idle_timeout)] if model_idle_timeout is not None else []),
                 "--url-timeout",
                 str(url_timeout),
                 "--tier",

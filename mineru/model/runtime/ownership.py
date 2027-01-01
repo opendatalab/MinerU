@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import gc
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -140,30 +141,59 @@ def runtime_initialization_scope() -> Iterator[None]:
         owner.release_initialization()
 
 
-def release_runtime_owner(owner: RuntimeOwner) -> None:
-    """排空已接纳文档后释放所有模型池，某个池失败也继续清理其余资源。"""
-    owner.close()
+def has_runtime_owner_models(owner: RuntimeOwner) -> bool:
+    """检查指定应用当前是否持有任何缓存的 VLM 或本地模型实例。"""
     from .hybrid import AtomModelSingleton, HybridLocalModelContextSingleton
     from ..vlm.runtime import ModelSingleton
 
+    return (
+        ModelSingleton().has_owner(owner)
+        or HybridLocalModelContextSingleton().has_owner(owner)
+        or AtomModelSingleton().has_owner(owner)
+    )
+
+
+def release_runtime_owner(owner: RuntimeOwner) -> bool:
+    """排空已接纳文档后释放所有模型池，某个池失败也继续清理其余资源。"""
+    owner.close()
+    from .hybrid import AtomModelSingleton, HybridLocalModelContextSingleton
+    from .memory import reclaim_device_cache
+    from ..vlm.runtime import ModelSingleton
+
     first_error: BaseException | None = None
-    for release in (
-        ModelSingleton().release_owner,
-        HybridLocalModelContextSingleton().release_owner,
-        AtomModelSingleton().release_owner,
+    released_vlm = False
+    released_local = False
+    for is_vlm, release in (
+        (True, ModelSingleton().release_owner),
+        (False, HybridLocalModelContextSingleton().release_owner),
+        (False, AtomModelSingleton().release_owner),
     ):
         try:
-            release(owner)
+            released = bool(release(owner))
+            if is_vlm:
+                released_vlm = released_vlm or released
+            else:
+                released_local = released_local or released
+        except BaseException as exc:
+            if first_error is None:
+                first_error = exc
+    if released_vlm and not released_local:
+        gc.collect()
+    if released_vlm or released_local:
+        try:
+            reclaim_device_cache()
         except BaseException as exc:
             if first_error is None:
                 first_error = exc
     if first_error is not None:
         raise first_error
+    return released_vlm or released_local
 
 
 __all__ = [
     "RuntimeOwner",
     "current_runtime_owner",
+    "has_runtime_owner_models",
     "release_runtime_owner",
     "runtime_document_scope",
     "runtime_initialization_scope",

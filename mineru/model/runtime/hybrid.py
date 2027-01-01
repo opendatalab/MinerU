@@ -22,6 +22,7 @@ from .local_cache import (
     LocalModelResource,
     current_local_resource,
     get_local_model,
+    has_local_owner,
     local_resource_scope,
     release_local_owner,
 )
@@ -230,9 +231,13 @@ class AtomModelSingleton:
 
         return get_local_model(self._models, key, initialize)
 
-    def release_owner(self, owner: RuntimeOwner) -> None:
+    def has_owner(self, owner: RuntimeOwner) -> bool:
+        """检查应用当前是否直接持有原子模型缓存租约。"""
+        return has_local_owner(self._models, owner)
+
+    def release_owner(self, owner: RuntimeOwner) -> bool:
         """释放应用直接持有的原子模型，仍被其它上下文引用的依赖继续保留。"""
-        release_local_owner(self._models, owner)
+        return release_local_owner(self._models, owner)
 
 
 @stage_timer("model.initialize")
@@ -357,9 +362,13 @@ class HybridLocalModelContextSingleton:
 
         return get_local_model(self._models, decision, initialize)
 
-    def release_owner(self, owner: RuntimeOwner) -> None:
+    def has_owner(self, owner: RuntimeOwner) -> bool:
+        """检查应用当前是否持有 Hybrid 本地模型上下文租约。"""
+        return has_local_owner(self._models, owner)
+
+    def release_owner(self, owner: RuntimeOwner) -> bool:
         """释放应用对上下文的租约，并按依赖关系回收无人持有的原子模型。"""
-        release_local_owner(self._models, owner)
+        return release_local_owner(self._models, owner)
 
 
 def ocr_det_batch_setting() -> bool:
