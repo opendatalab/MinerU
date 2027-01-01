@@ -25,6 +25,7 @@ from ..runtime.ownership import RuntimeOwner, current_runtime_owner, runtime_ini
 from ..runtime.platform import is_mac_os_version_supported
 from .async_runtime import AsyncVlmPredictor
 from .engine_utils import (
+    configure_vllm_runtime_env,
     enable_custom_logits_processors,
     ensure_vllm_transformers_compatibility,
     mod_kwargs_by_device_type,
@@ -326,6 +327,7 @@ class ModelSingleton:
                 os.environ["OMP_NUM_THREADS"] = "1"
 
             if backend == "vllm-async-engine":
+                configure_vllm_runtime_env(device=get_device())
                 try:
                     from vllm.config import CompilationConfig
                     from vllm.engine.arg_utils import AsyncEngineArgs
