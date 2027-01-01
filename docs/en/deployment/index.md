@@ -44,7 +44,7 @@
 
 2. **Choose a runtime**
 
-    The base package can parse native documents directly. For model inference, select the [optional modules](../quick_start/extension_modules.md) or an [NVIDIA Docker image](../quick_start/docker_deployment.md) for the target device. For multi-GPU assignments, see [GPU and engine parameters](../usage/advanced_cli_parameters.md).
+    The base package can parse native documents directly. For model inference, select the [optional modules](../quick_start/extension_modules.md), an [NVIDIA Docker image](../quick_start/docker_deployment.md), or the [Ascend NPU deployment guide](ascend.md) for the target device. For multi-GPU assignments, see [GPU and engine parameters](../usage/advanced_cli_parameters.md).
 
 3. **Prepare models**
 

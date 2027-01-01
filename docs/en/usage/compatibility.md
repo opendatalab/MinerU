@@ -2,6 +2,9 @@
 
 The following 12 platforms retain their existing adaptations, **for MinerU <4 only**. Mainline 4.0 dependency, model, and command changes do not extend these platforms' compatibility coverage.
 
+!!! tip "MinerU 4.x on Huawei Ascend NPU"
+    For MinerU 4.x deployment on Ascend 910B and Ascend 950PR, see [Ascend NPU Deployment](../deployment/ascend.md).
+
 The nine dedicated Dockerfiles retain their original extras and use `>=3.4.0,<4`, for example:
 
 ```bash
