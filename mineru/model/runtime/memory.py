@@ -95,12 +95,13 @@ def reclaim_device_cache() -> None:
 
     if "torch" in sys.modules:
         decision = cached_runtime_device()
-        if decision is not None:
-            _empty_torch_cache(decision.model_device, allow_import=False)
-        else:
+        device = decision.model_device if decision is not None else "cpu"
+        if str(device).startswith("cpu"):
+            # 小模型使用 ONNX 时 model_device 固定为 cpu，但同进程可能运行 Torch/vLLM 加速设备。
             from .device import get_device
 
-            _empty_torch_cache(get_device(), allow_import=False)
+            device = get_device()
+        _empty_torch_cache(device, allow_import=False)
     trim_process_heap()
 
 

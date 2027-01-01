@@ -460,6 +460,28 @@ def test_has_runtime_owner_models_tracks_local_and_vlm_owners(
     assert not ownership.has_runtime_owner_models(owner)
 
 
+def test_reclaim_device_cache_falls_back_to_torch_device_when_small_model_is_cpu(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ONNX 小模型快照为 cpu 但进程已加载 Torch 加速器时，仍应清理 Torch 设备缓存。"""
+    import sys
+
+    from mineru.model.runtime import device as runtime_device
+    from mineru.model.runtime import device_state
+
+    emptied: list[str] = []
+    trimmed: list[bool] = []
+    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace())
+    monkeypatch.setattr(device_state, "cached_runtime_device", lambda: SimpleNamespace(model_device="cpu"))
+    monkeypatch.setattr(runtime_device, "get_device", lambda: "cuda:0")
+    monkeypatch.setattr(memory, "_empty_torch_cache", lambda dev, *, allow_import=True: emptied.append(dev))
+    monkeypatch.setattr(memory, "trim_process_heap", lambda: trimmed.append(True) or True)
+
+    memory.reclaim_device_cache()
+    assert emptied == ["cuda:0"]
+    assert trimmed == [True]
+
+
 def test_cli_and_router_model_idle_timeout_forwarding(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """CLI 参数优先于环境变量，Router 将配置稳定透传到托管 api-server worker。"""
     captured: list[list[str]] = []

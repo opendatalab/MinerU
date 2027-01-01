@@ -2054,6 +2054,9 @@ def create_app(
         单文件取得执行名额后的最大执行秒数，默认 3600；上传、排队和启动预加载不计入。
     execution_reporter:
         托管宿主可显式接收实际执行与清理生命周期；普通内嵌调用无需提供。
+    model_idle_timeout_seconds:
+        空闲自动卸载缓存模型的秒数，默认 0（禁用）；未传时读取环境变量
+        ``MINERU_MODEL_IDLE_TIMEOUT_SECONDS``。
     """
     task_timeout_seconds = validate_timeout(task_timeout_seconds, "task_timeout_seconds")
     retention_seconds = resolve_retention_seconds(retention_seconds)
